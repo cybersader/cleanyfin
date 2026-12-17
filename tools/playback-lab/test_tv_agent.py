@@ -160,10 +160,25 @@ class ProjectionTests(unittest.TestCase):
         title['text']=title['text'].replace('abcd','…')
         with self.assertRaises(ValueError):projection_button([title,warning,cancel,share],self.label)
 
+    def test_android_14_google_tv_start_now(self):
+        title,warning,cancel,share=self.nodes[1:3]+self.nodes[-2:]
+        title.update({'resource-id':'android:id/alertTitle','text':f'Start recording or casting with {self.label}?'})
+        message=f'{self.label} will have access to all of the information that is visible on your screen or played from your device while recording or casting. This includes information such as passwords, payment details, photos, messages, and audio that you play.'
+        warning.update({'resource-id':'android:id/message','text':message})
+        cancel.update({'resource-id':'android:id/button3','text':'Cancel'})
+        share.update(text='Start now',focused='true')
+        nodes=[title,warning,cancel,share]
+        self.assertEqual(projection_button(nodes,self.label),('80','40'))
+        with self.assertRaises(ValueError):projection_button(nodes+[{**cancel,'resource-id':'android:id/button2'}],self.label)
+        for text in (message[:-1],message.replace('you play','you record')):
+            warning['text']=text
+            with self.assertRaises(ValueError):projection_button(nodes,self.label)
+
     def test_wrong_duplicate_truncated_or_overlapping_ui(self):
         for index,key,value in [(0,'package','other'),(1,'text','Share your screen with CF Lab 123456…?'),
                                 (2,'text','visible to '+self.label+'.'),(3,'text','Share one app'),(4,'text','OTHER'),
-                                (4,'bounds','[0,0][100,100]'),(5,'enabled','false'),(5,'bounds','[0,0][0,0]'),(5,'clickable','false')]:
+                                (4,'resource-id','android:id/button3'),(4,'bounds','[0,0][100,100]'),(5,'enabled','false'),
+                                (5,'bounds','[0,0][0,0]'),(5,'clickable','false')]:
             nodes=deepcopy(self.nodes);nodes[index][key]=value
             with self.assertRaises(ValueError):projection_button(nodes,self.label)
         for n in self.nodes:
@@ -179,6 +194,30 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(self.ui.tree.call_count,2)
         self.assertEqual(p._call.call_args.args[0],('shell','input','tap','80','40'))
         with self.assertRaises(adb_lab.LabError):p.approve_projection(self.ui,self.label)
+
+    def test_waits_only_for_initial_systemui_appearance(self):
+        self.ui.tree.side_effect=[[{'package':'org.cleanyfin.fixture'}],self.nodes,self.nodes]
+        with patch('adb_lab_playback.time.sleep') as wait:
+            CombinedCapture.start_consent(None,self.h,self.tv,self.port.projection)
+        wait.assert_called_once_with(0.25)
+        self.assertEqual(self.port._call.call_args.args[0],('shell','input','tap','80','40'))
+
+    def test_malformed_systemui_or_lost_dialog_never_retried(self):
+        for trees in ([self.nodes[:-1]],[self.nodes,[{'package':'other'}]]):
+            self.ui.tree.side_effect=trees
+            with patch('adb_lab_playback.time.sleep') as wait,self.assertRaises(ValueError):
+                CombinedCapture.start_consent(None,self.h,self.tv,self.port.projection)
+            wait.assert_not_called()
+            self.assertEqual(self.port._call.call_args.args[0],('shell','am','force-stop','org.cleanyfin.fixture'))
+        self.assertFalse(any('input' in call.args[0] for call in self.port._call.call_args_list))
+
+    def test_initial_dialog_timeout_stops_without_tap(self):
+        self.ui.tree.return_value=[{'package':'other'}]
+        with patch('adb_lab_playback.time.monotonic',side_effect=[0,8]),patch('adb_lab_playback.time.sleep') as wait:
+            with self.assertRaises(adb_lab.LabError):CombinedCapture.start_consent(None,self.h,self.tv,self.port.projection)
+        wait.assert_not_called()
+        self.assertEqual(self.port._call.call_args.args[0],('shell','am','force-stop','org.cleanyfin.fixture'))
+        self.assertFalse(any('input' in call.args[0] for call in self.port._call.call_args_list))
 
     def test_focus_change_stops_helper_without_touching_foreign_ui(self):
         p=self.port

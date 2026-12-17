@@ -105,17 +105,14 @@ def projection_button(nodes,label):
     """Only stock English whole-screen layouts. No text search or focus navigation."""
     if not re.fullmatch('CF Lab [a-f0-9]{10}',label) or any(n.get('package')!='com.android.systemui' for n in nodes):
         raise ValueError('unexpected projection caller or foreground package')
-    def one(resource):
-        hits=[n for n in nodes if n.get('resource-id')==resource]
+    def one(*resources):
+        hits=[n for n in nodes if n.get('resource-id') in resources]
         if len(hits)!=1:raise ValueError('missing or ambiguous stock consent control')
         return hits[0]
-    share=one('android:id/button1');cancel=one('android:id/button2')
-    buttons=[n for n in nodes if n.get('class')=='android.widget.Button']
-    if (len(buttons)!=2 or any(n not in buttons or n.get('enabled')!='true' or n.get('clickable')!='true'
-                               for n in (share,cancel)) or cancel.get('text') not in ('CANCEL','Cancel')):
-        raise ValueError('unexpected stock consent buttons')
+    share=one('android:id/button1')
     prefix='com.android.systemui:id/'
     if share.get('text') in ('SHARE SCREEN','Share screen'):
+        cancel=one('android:id/button2')
         one(prefix+'screen_share_permission_dialog')
         title=one(prefix+'screen_share_dialog_title');warning=one(prefix+'text_warning')
         if (title.get('text')!=f'Share your screen with {label}?' or
@@ -123,11 +120,18 @@ def projection_button(nodes,label):
                 warning.get('text')!=f'When you’re sharing your entire screen, anything on your screen is visible to {label}. So be careful with things like passwords, payment details, messages, photos, and audio and video.'):
             raise ValueError('unexpected or truncated whole-screen consent text')
     elif share.get('text') in ('START NOW','Start now'):
+        # Android 14 Google TV uses the neutral AlertDialog button for Cancel.
+        cancel=one('android:id/button2','android:id/button3')
         title=one('android:id/alertTitle');warning=one('android:id/message')
+        message=f'{label} will have access to all of the information that is visible on your screen or played from your device while recording or casting. This includes information such as passwords, payment details, photos, messages, and audio'
         if (title.get('text')!=f'Start recording or casting with {label}?' or
-                warning.get('text')!=f'{label} will have access to all of the information that is visible on your screen or played from your device while recording or casting. This includes information such as passwords, payment details, photos, messages, and audio.'):
+                warning.get('text') not in (message+'.',message+' that you play.')):
             raise ValueError('unexpected or truncated recording consent text')
     else:raise ValueError('unknown stock projection action')
+    buttons=[n for n in nodes if n.get('class')=='android.widget.Button']
+    if (len(buttons)!=2 or any(n not in buttons or n.get('enabled')!='true' or n.get('clickable')!='true'
+                               for n in (share,cancel)) or cancel.get('text') not in ('CANCEL','Cancel')):
+        raise ValueError('unexpected stock consent buttons')
     callers=[n for n in nodes if 'CF Lab' in n.get('text','')]
     if len(callers)!=2 or title not in callers or warning not in callers:raise ValueError('ambiguous projection caller')
     def bounds(node):

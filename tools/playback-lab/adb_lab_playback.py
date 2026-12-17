@@ -290,11 +290,17 @@ class Playback:
                 self.helper_installed and request and getattr(self,'consent_attempt',None)!=request and
                 ui.tv.transport is self and ui.tv.agent_consent and ui.tv.capture_helper_label==label):refused()
         self.consent_attempt=request
-        def observe():
-            point=projection_button(ui.tree(),label)
+        def observe(deadline=None):
+            nodes=ui.tree()
+            # am start is asynchronous. Never retry a visible SystemUI dialog or the recheck.
+            while deadline is not None and not any(n.get('package')=='com.android.systemui' for n in nodes):
+                if time.monotonic()>=deadline:refused()
+                time.sleep(0.25)
+                nodes=ui.tree()
+            point=projection_button(nodes,label)
             foreground=projection_window(self._call(('shell','dumpsys','window'),timeout=8).decode(errors='replace'))
             return point,foreground
-        point,foreground=observe()
+        point,foreground=observe(time.monotonic()+8)
         if observe()!=(point,foreground) or request!=self.projection_request_id:refused()
         self._call(('shell','input','tap',*point),timeout=5)
 
