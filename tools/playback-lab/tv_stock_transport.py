@@ -3,6 +3,11 @@ from fractions import Fraction
 from uuid import UUID
 
 
+# Remote control is advertised asynchronously. Budget this paused wait in
+# the recorder too, without extending unrelated takes or the fixture itself.
+REMOTE_READY_SECONDS = 25
+
+
 class TransportLimit(ValueError):pass
 
 
@@ -22,7 +27,7 @@ class StockTransport:
             if item:rows=[s for s in rows if s.get('NowPlayingItem',{}).get('Id','').replace('-','')==item]
             f=info['session']={'matches':len(rows),'supportsRemoteControl':len(rows)==1 and rows[0].get('SupportsRemoteControl') is True,'canSeek':len(rows)==1 and rows[0].get('PlayState',{}).get('CanSeek') is True}
             return rows[0] if len(rows)==1 and (not seek or f['canSeek'] and f['supportsRemoteControl']) else None
-        return self.wait(poll,12,'exact Wholphin session not ready for the requested operation')
+        return self.wait(poll,REMOTE_READY_SECONDS if seek else 12,'exact Wholphin session not ready for the requested operation')
 
     def start_at(self,ms,info):
         # IntentService.kt in v1.1.2 reads an Android long called position, in ms.
@@ -32,9 +37,12 @@ class StockTransport:
 
     def seek_and_resume(self,target,mark,landings,info):
         h,tv,lab,ui=self.h,self.tv,self.lab,self.ui
-        h.play(tv,lab,lab.pointer);s=self.session(info,item=lab.pointer,seek=True)
+        h.play(tv,lab,lab.pointer);self.session(info,item=lab.pointer)
+        info['remoteReadyBeforePause']=info['session']['supportsRemoteControl']
         if not ui.action('pause'):raise TransportLimit('stock pause unavailable')
         self.wait(ui.paused,8,'stock pause not acknowledged')
+        s=self.session(info,item=lab.pointer,seek=True)
+        if not ui.paused():raise TransportLimit('stock pause lost before seek')
         for ms in (target+200 if mark.landing(Fraction(target+200,1000)) is not None else max(0,target-200),target):
             wanted=mark.landing(Fraction(ms,1000));before=h.shown_frame(tv,self.scorer)
             if wanted is None or before is None or before==wanted:raise TransportLimit('no distinct readable origin for seek')

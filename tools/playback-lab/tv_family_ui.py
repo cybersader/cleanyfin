@@ -7,6 +7,10 @@ from tv_device import APP
 from tv_update import Profile
 
 
+class NavigationTimeout(RuntimeError):
+    """A stock UI focus/label deadline, not an identity or mutation failure."""
+
+
 def labels(nodes):
     return [n.get('text') for n in nodes if n.get('package')==APP and n.get('text')]
 
@@ -214,9 +218,16 @@ class FamilyUI:
         # from a previous session, even when restoring the app-wide switch.
         if not self.lab_user or not self.lab_name or self.tv.family.receipt.get('liveLabProfileVerified') is not True:
             raise ValueError('lab profile not verified')
-        if self.focus_profile()!=(self.lab_name,self.lab_user):raise ValueError('not in owned lab profile')
-        self.select_user(self.lab_name,self.lab_user)
-        self.ui.enter_advanced()
+        for attempt in range(2):
+            # focus_profile cold-restarts and re-identifies the profile every time.
+            # Retry only navigation, never a toggle, save, or server deletion.
+            if self.focus_profile()!=(self.lab_name,self.lab_user):raise ValueError('not in owned lab profile')
+            self.select_user(self.lab_name,self.lab_user)
+            try:
+                self.ui.enter_advanced()
+                return
+            except NavigationTimeout:
+                if attempt:raise
 
     def focus_verbose(self,cap=42):
         for i in range(cap+1):

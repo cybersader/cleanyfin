@@ -113,6 +113,42 @@ class VerboseLogging(unittest.TestCase):
 
     def test_backend_failure_cannot_skip_logging_restore(self):self.assert_logging_restored_after_error(self.ui.read_backend)
 
+    def test_restore_retries_navigation_not_player_or_logging_writes(self):
+        from tv_family_ui import NavigationTimeout
+        self.tx.start_settings();self.tx.enable_logging('hwdec=no')
+        del self.ui.read_settings,self.ui.read_backend  # exercise real restoration reads
+        self.screen.focus_backend.return_value='MPV'
+        self.screen.editor_options.side_effect=['hwdec=no','speed=1']
+        self.ui.focus_profile.reset_mock();self.ui.select_user.reset_mock()
+        self.ui.inventory.return_value=BASE.servers+(self.ui.lab_name,)
+        # Initial option read, saved option readback, backend check, logging
+        # read and logging readback each start from a newly verified profile.
+        self.screen.enter_advanced.side_effect=[NavigationTimeout(),None]*5
+        self.tx.finish()
+        self.assertEqual(self.ui.focus_profile.call_count,10)
+        self.assertEqual(self.ui.select_user.call_count,10)
+        self.screen.save_mpv.assert_called_once_with('speed=1',current='hwdec=no')
+        self.assertFalse(self.on);self.assertEqual(self.screen.key.call_count,2)
+        self.ui.server_entries.assert_any_call(self.ui.lab_name,delete=True)
+        self.assertEqual(self.tx.receipt['labSettingsBefore'],self.tx.receipt['labSettingsAfter'])
+        self.assertTrue(self.tx.receipt['visibleStateRestored'])
+
+    def test_restore_navigation_retry_is_bounded_and_rechecks_profile(self):
+        from tv_family_ui import NavigationTimeout
+        self.tx.start_settings();self.tx.enable_logging('hwdec=no')
+        self.ui.read_settings.side_effect=None;self.ui.read_settings.return_value=('MPV','speed=1')
+        self.screen.enter_advanced.side_effect=NavigationTimeout()
+        for wrong_profile in (False,True):
+            with self.subTest(wrong_profile=wrong_profile):
+                self.screen.enter_advanced.reset_mock();self.ui.focus_profile.reset_mock()
+                lab=(self.ui.lab_name,self.ui.lab_user)
+                self.ui.focus_profile.side_effect=[lab,(BASE.active,BASE.user) if wrong_profile else lab]
+                with self.assertRaises(ValueError if wrong_profile else NavigationTimeout):self.tx.finish()
+                self.assertEqual(self.ui.focus_profile.call_count,2)
+                self.assertEqual(self.screen.enter_advanced.call_count,1 if wrong_profile else 2)
+                self.assertTrue(self.on);self.ui.inventory.assert_not_called()
+                self.assertNotIn('labSettingsAfter',self.tx.receipt)
+
     def test_restore_must_persist_or_stop_before_leaving_lab(self):
         self.tx.start_settings();self.tx.enable_logging('hwdec=no')
         self.ui.read_verbose=Mock(return_value=True)  # both before toggle and after restart

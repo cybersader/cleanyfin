@@ -24,6 +24,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0,str(HERE))
 from tv_update import MPV_LOG_LEVEL, safe_editor_line
+from tv_family_ui import NavigationTimeout
 
 APK = 'Wholphin-x86_64.apk'
 DIGEST = '60305215500d033ffd55333adc0066a8ab15dc146f2262735cbb6e7e60ce692d'
@@ -156,7 +157,7 @@ def owned(cmd, env, logfile):
             proc.wait(timeout=5)
 
 
-def eventually(fn, limit, reason):
+def eventually(fn, limit, reason, *, timeout_error=RuntimeError):
     end = time.monotonic()+limit
     while time.monotonic() < end:
         try:
@@ -166,7 +167,7 @@ def eventually(fn, limit, reason):
         except (sp.CalledProcessError, sp.TimeoutExpired):
             pass
         time.sleep(.25)
-    raise RuntimeError(reason)
+    raise timeout_error(reason)
 
 
 def owned_sink(work):
@@ -444,13 +445,17 @@ class Screen:
         import xml.etree.ElementTree as ET
         # A new remote filename for each snapshot; do not overwrite another session's UI
         # dump or leave profile/settings text behind when a parse fails. Never log the XML.
-        path=self.tv.transport.ui_path() if hasattr(self.tv,'transport') else '/data/local/tmp/cleanyfin-ui-'+os.urandom(12).hex()+'.xml'
-        try:
-            self.tv.adb('shell','uiautomator','dump',path,timeout=12)
-            nodes=list(ET.fromstring(self.tv.adb('exec-out','cat',path)).iter('node'))
-        finally:self.tv.adb('shell','rm','-f',path,timeout=4)
-        self.nodes=nodes
-        return nodes
+        for attempt in range(2):
+            path=self.tv.transport.ui_path() if hasattr(self.tv,'transport') else '/data/local/tmp/cleanyfin-ui-'+os.urandom(12).hex()+'.xml'
+            try:
+                self.tv.adb('shell','uiautomator','dump',path,timeout=12)
+                self.nodes=list(ET.fromstring(self.tv.adb('exec-out','cat',path)).iter('node'))
+                return self.nodes
+            except ET.ParseError:
+                # A transitioning screen can yield an incomplete dump. Re-read
+                # once from scratch, never repeat the preceding key or use stale UI.
+                if attempt:raise
+            finally:self.tv.adb('shell','rm','-f',path,timeout=4)
 
     def get(self,*labels,edit=None):
         nodes=self.tree()
@@ -495,7 +500,7 @@ class Screen:
             texts=([s for x in focus.iter() for s in (x.get('text',''),x.get('content-desc','')) if s] if focus is not None else [])
             if label.casefold() in [s.casefold() for s in texts]:
                 self.key('DPAD_CENTER');print(f'Focused {label} after {i} {step} moves',file=sys.stderr,flush=True);return
-            if i==cap:raise RuntimeError(f'No focused {label} row after {i} {step} moves')
+            if i==cap:raise NavigationTimeout(f'No focused {label} row after {i} {step} moves')
             self.key(step)
 
     def focus_backend(self,cap=42,*,step='DPAD_DOWN'):
@@ -515,7 +520,7 @@ class Screen:
         return False
 
     def wait_label(self,label):
-        eventually(lambda:self.get(label) is not None,18,'Wholphin did not display '+label)
+        eventually(lambda:self.get(label) is not None,18,'Wholphin did not display '+label,timeout_error=NavigationTimeout)
 
     def key(self,key): self.tv.adb('shell','input','keyevent',key)
     def text(self,text):
@@ -579,10 +584,25 @@ class Screen:
     def enter_settings(self):
         self.wait_label('Home')
         def sidebar():
-            nodes=self.tree();f=next((n for n in nodes if n.get('package')==APP and n.get('focused')=='true'),None)
-            if f is not None and any((n.get('text') or n.get('content-desc')) in ('Home','Search','Favorites','Settings','Original') for n in f.iter()) and any(n.get('text')=='Settings' for n in nodes):return True
-            self.key('DPAD_LEFT');return False
-        eventually(sidebar,40,'D-pad did not enter the navigation drawer');self.dpad('Settings',cap=14)
+            nodes=[n for n in self.tree() if n.get('package')==APP]
+            focus=[n for n in nodes if n.get('focused')=='true']
+            def rect(n):return tuple(map(int,re.findall(r'-?\d+',n.get('bounds',''))))
+            def anchor(label):
+                hits=[rect(n) for n in nodes if n.get('text')==label]
+                return hits[0] if len(hits)==1 else ()
+            f=rect(focus[0]) if len(focus)==1 else ()
+            home,settings=anchor('Home'),anchor('Settings')
+            # Drawer captions can be visible behind a focused film tile. Only
+            # walk vertically within their column, including the profile header
+            # and unnamed library rows. Geometry never authorizes activation.
+            if (len(f)==len(home)==len(settings)==4 and home[3]<=settings[1] and
+                    all(f[0]<=r[0]<r[2]<=f[2] for r in (home,settings))):
+                if f[1]<settings[3]:return True  # dpad walks down to the exact Settings row
+                self.key('DPAD_UP')
+            else:self.key('DPAD_LEFT')
+            return False
+        eventually(sidebar,40,'D-pad did not enter the navigation drawer',timeout_error=NavigationTimeout)
+        self.dpad('Settings',cap=14)
         self.wait_label('Remember selected tabs')
 
     def enter_advanced(self):
@@ -838,9 +858,12 @@ def observe_presentations(tv, stop, receipt):
             largestGapsNs=sorted(intervals,reverse=True)[:5],actualPresentNs=rows))
 
 
-def record(tv,lab,item,label,speed,info,begin=None,*,display=True,sound=True):
+def record(tv,lab,item,label,speed,info,begin=None,*,display=True,sound=True,paused_seek=False):
     duration=getattr(lab,'r24_duration',14.96) if item==lab.pointer else 20
     limit=duration/speed+MEDIA_MARGIN_SECONDS
+    if paused_seek:
+        from tv_stock_transport import REMOTE_READY_SECONDS
+        limit+=REMOTE_READY_SECONDS
     info.update(speed=speed,fixtureDurationS=duration,wallCeilingS=limit,endSignal='fixture duration plus startup margin (no end signal)')
     with ExitStack() as s:
         video,audio=tv.begin_capture(s,label,limit,info,sound=sound,display=display)

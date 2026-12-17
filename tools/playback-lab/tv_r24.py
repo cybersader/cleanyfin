@@ -110,10 +110,10 @@ def measure(h,tv,lab,ui,out,matrix):
     out['plannedPositions']=matrix.POSITIONS;out['tuple']=lab.stub_register()['rows'][0]['tuple'];out['positions']=[]
     out['admitted']=False
 
-    def take(label,item,begin=None):
+    def take(label,item,begin=None,*,paused_seek=False):
         info={};out['lastTake']={'label':label,'runtime':info};routes=h.handoff(lab)[0];tv.clear_log();video=audio=None
         try:
-            video,audio=h.record(tv,lab,item,label,1,info,begin,display=True,sound=True)
+            video,audio=h.record(tv,lab,item,label,1,info,begin,display=True,sound=True,paused_seek=paused_seek)
             info['grantRouteDeltas']=[b-a for a,b in zip(routes,h.handoff(lab)[0])]
             info['observedCodec']=spec['audio'][0][0] in info.get('libmpvAudioCodecs',[])
             frames=(picture(video,scorer,include_samples=True) if video and video.is_file() and video.stat().st_size else
@@ -185,7 +185,8 @@ def measure(h,tv,lab,ui,out,matrix):
             def witnessed_begin():
                 try:begin(command_info)
                 except TransportLimit as exc:command_info['limit']=str(exc)
-            info,pic,raw=take('r24-take',lab.pointer,witnessed_begin if begin else None);ids=pic.pop('samples')
+            info,pic,raw=take('r24-take',lab.pointer,witnessed_begin if begin else None,paused_seek=key=='seek-resume')
+            ids=pic.pop('samples')
             present=set(i for i in ids if i is not None); marked=len(present & mark.marked_frames)
             evidence=pos['takes'][key]=dict(markedPictures=marked,first=pic['first'],last=pic['last'],verified=False,clear=False,
                 fullMaxGapMs=pic.get('fullCaptureMaxGapMs'),captured=pic['captured'],unreadable=pic.get('unreadableFrames'),flatFrames=pic.get('flatFrames'))

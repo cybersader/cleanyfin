@@ -33,6 +33,56 @@ def fixture():
 
 
 class SafetyTests(unittest.TestCase):
+    def test_truncated_tree_is_replaced_once_without_replaying_input(self):
+        from xml.etree.ElementTree import ParseError
+        for second in (b'<node/>',b'<node'):
+            tv=Mock(ui_scale=(1,1));screen=h.Screen(tv)
+            tv.transport.ui_path.side_effect=['first.xml','second.xml']
+            tv.adb.side_effect=[None,b'<node',None,None,second,None]
+            if second==b'<node':
+                with self.assertRaises(ParseError):screen.tree()
+            else:self.assertEqual(len(screen.tree()),1)
+            self.assertEqual([c.args for c in tv.adb.call_args_list],
+                [command for path in ('first.xml','second.xml') for command in (
+                    ('shell','uiautomator','dump',path),('exec-out','cat',path),('shell','rm','-f',path))])
+
+    def test_settings_walks_from_either_end_of_drawer_without_activating_other_rows(self):
+        import xml.etree.ElementTree as ET
+        rows=['profile','Search','Home','Movies','Settings','other']
+        for start,steps in [(0,['DOWN']*4),(3,['DOWN']),(5,['UP']),(-1,['LEFT','DOWN','DOWN'])]:
+            with self.subTest(start=start),patch.object(h.time,'sleep'):
+                screen=h.Screen(Mock(ui_scale=(1,1)));screen.wait_label=Mock()
+                index=start;keys=[]
+                def tree():
+                    root=ET.Element('node')
+                    for i,name in enumerate(rows):
+                        y=80*i
+                        row=ET.SubElement(root,'node',package=APP,focused=str(i==index).lower(),bounds=f'[0,{y}][298,{y+75}]')
+                        for text in (['Lab','one'] if i==0 else [name]):
+                            ET.SubElement(row,'node',package=APP,text=text,bounds=f'[75,{y+25}][155,{y+50}]')
+                    if index==-1:ET.SubElement(root,'node',package=APP,focused='true',bounds='[117,403][420,573]')
+                    return list(root.iter())
+                def key(value):
+                    nonlocal index
+                    self.assertLess(len(keys),len(steps)+1)
+                    keys.append(value)
+                    if value=='DPAD_CENTER':self.assertEqual(index,4)
+                    elif value=='DPAD_LEFT':index=2
+                    else:index+=1 if value=='DPAD_DOWN' else -1
+                screen.tree=tree;screen.key=key;screen.enter_settings()
+                self.assertEqual(keys,['DPAD_'+s for s in steps+['CENTER']])
+
+    def test_seek_recorder_includes_paused_wait_but_other_takes_do_not(self):
+        from tv_stock_transport import REMOTE_READY_SECONDS
+        tv=Mock();tv.begin_capture.side_effect=RuntimeError('before capture')
+        for seek in (True,False):
+            info={}
+            with self.assertRaisesRegex(RuntimeError,'before capture'):
+                h.record(tv,SimpleNamespace(pointer='p',r24_duration=15),'p','take',1,info,paused_seek=seek)
+            expected=15+h.MEDIA_MARGIN_SECONDS+(REMOTE_READY_SECONDS if seek else 0)
+            self.assertEqual(tv.begin_capture.call_args.args[2],expected)
+            self.assertEqual(info['wallCeilingS'],expected)
+
     def test_scoped_logging_is_the_only_new_comma_separated_editor_input(self):
         from adb_lab_playback import Playback
         from tv_update import PlayerSettings

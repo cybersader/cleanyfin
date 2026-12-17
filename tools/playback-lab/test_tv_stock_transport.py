@@ -28,6 +28,43 @@ class StockTests(unittest.TestCase):
             with self.assertRaises(TransportLimit):self.s.session({},item='p',seek=True)
         self.lab.api.return_value=[self.session];self.assertEqual(self.s.session({},item='p',seek=True),self.session)
 
+    def test_pause_before_delayed_remote_control_then_verify_both_seeks(self):
+        # One simulated poll per second. The socket only appears after the
+        # original 12 s deadline and the entire unpaused clip would be over.
+        def eventually(fn,limit,reason):
+            for _ in range(limit):
+                value=fn()
+                if value:return value
+            raise RuntimeError(reason)
+        self.h.eventually=eventually
+        polls=[];posts=[]
+        def api(path,method='GET',*,user):
+            self.assertEqual(user,'admin')
+            if method=='POST':posts.append(path);return
+            self.assertEqual(path,'/Sessions')
+            if polls:
+                self.ui.action.assert_called_once_with('pause')
+                self.ui.paused.assert_called()
+            polls.append(path)
+            return [dict(self.session,Id='exact',SupportsRemoteControl=len(polls)>18)]
+        self.lab.api.side_effect=api
+        mark=SimpleNamespace(landing=lambda t:int(t*25));landings=[];info={}
+        self.h.shown_frame.side_effect=[2,3,105,105,100]
+        self.s.seek_and_resume(4000,mark,landings,info)
+        self.assertIs(info['remoteReadyBeforePause'],False)
+        self.assertIs(info['session']['supportsRemoteControl'],True)
+        self.assertEqual(posts,['/Sessions/exact/Playing/Seek?seekPositionTicks='+str(t) for t in (42000000,40000000)])
+        self.assertEqual(landings,[105,100]);self.ui.action.assert_called_with('play')
+
+    def test_no_seek_if_pause_lost_or_origin_already_at_target(self):
+        self.lab.api.return_value=[dict(self.session,Id='exact')]
+        for paused,error in [(False,'pause lost'),(True,'distinct readable origin')]:
+            self.ui.paused.side_effect=[True,paused];self.h.shown_frame.return_value=105
+            with self.assertRaisesRegex(TransportLimit,error):
+                self.s.seek_and_resume(4000,SimpleNamespace(landing=lambda t:int(t*25)),[],{})
+            self.assertFalse(any('POST' in c.args for c in self.lab.api.call_args_list))
+            self.ui.action.assert_called_with('pause')
+
     def test_bounded_millisecond_extra_on_exact_playback_intent_only(self):
         with tempfile.TemporaryDirectory() as w:
             port=Playback(Mock(),Path(w),guest=False,family=True);port.qualify('armeabi-v7a');port._call=Mock(return_value=b'')
