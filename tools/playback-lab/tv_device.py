@@ -62,6 +62,30 @@ def lan_address(text, label):
     return f'{ip}:{port}'
 
 
+def advertised_endpoints(host):
+    """Resolve only the two debugging services at the operator's exact private IPv4."""
+    import subprocess as sp
+    from adb_lab import endpoint
+    if endpoint(host+':1024')[0]!=host:raise ValueError('Invalid expected box address')
+    records=[]
+    for service in ('_adb-tls-pairing._tcp','_adb-tls-connect._tcp'):
+        try:
+            data=sp.run(['avahi-browse','-rtp',service],stdin=sp.DEVNULL,stdout=sp.PIPE,
+                        stderr=sp.DEVNULL,check=True,timeout=10).stdout.decode('utf-8')
+        except (OSError,sp.SubprocessError,UnicodeError):
+            raise RuntimeError('Wireless debugging discovery failed; supply both ports privately') from None
+        matches=set()
+        for line in data.splitlines():
+            fields=line.split(';',9)
+            if (len(fields)==10 and fields[0]=='=' and fields[2]=='IPv4' and fields[4:6]==[service,'local']
+                    and fields[7]==host and fields[1] and fields[6] and re.fullmatch('[0-9]{1,5}',fields[8])):
+                matches.add((fields[1],fields[6],host+':'+fields[8]))
+        if len(matches)!=1:raise RuntimeError('Missing or ambiguous debugging service at expected box; supply both ports privately')
+        records.append(matches.pop())
+    if records[0][:2]!=records[1][:2]:raise RuntimeError('Debugging advertisements disagree on interface or host')
+    return records[0][2],records[1][2]
+
+
 def pair_file(path):
     """Consume one owner-only JSON record. Never report parser input or a path."""
     import json
@@ -78,14 +102,17 @@ def pair_file(path):
             raw = stream.read(1025)
         if len(raw) > 1024:raise ValueError
         def fields(pairs):
-            if len(pairs) != 3:raise ValueError
+            if len(pairs) != len(dict(pairs)):raise ValueError
             return dict(pairs)
         row = json.loads(raw.decode('utf-8'), object_pairs_hook=fields)
-        if not (isinstance(row, dict) and set(row) == {'pair_endpoint','code','connect_endpoint'}
-                and all(isinstance(v, str) for v in row.values())):raise ValueError
-        pair, code, address = row['pair_endpoint'], row['code'], row['connect_endpoint']
+        if not (isinstance(row, dict) and all(isinstance(v, str) for v in row.values())
+                and re.fullmatch('[0-9]{6}',row.get('code',''))):raise ValueError
+        code=row['code']
+        if set(row)=={'host','code'}:pair,address=advertised_endpoints(row['host'])
+        elif set(row)=={'pair_endpoint','code','connect_endpoint'}:pair,address=row['pair_endpoint'],row['connect_endpoint']
+        else:raise ValueError
         first, second = endpoint(pair), endpoint(address)
-        if first[0] != second[0] or first == second or not re.fullmatch('[0-9]{6}', code):raise ValueError
+        if first[0] != second[0] or first == second:raise ValueError
         return pair.strip(), code, address.strip()
     except (OSError, ValueError, TypeError, RecursionError):
         raise ValueError('Expected a private, single-use mode-0600 Wireless debugging JSON file') from None

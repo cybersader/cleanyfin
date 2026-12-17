@@ -1,4 +1,4 @@
-"""Wholphin in-place upgrade checks. Never clear, downgrade, uninstall, or back up app data.
+"""Wholphin in-place keep and upgrade checks. Never clear, downgrade, uninstall, or back up app data.
 
 The Android package executable and its signing certificate are public program code. User
 settings may only come from Wholphin's visible controls, never its private files or database.
@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import secrets
 
-from tv_device import APP
+from tv_device import APP, ASSETS
 
 OLD_SHA='ad5b37285b6ba12c1abdc713e35a492d4a505e0a6ec5112519b6c2f33b06ae14'
 OFFICIAL_CERT='e54fda99b452214b3522deb5de14e2dddc06da8de5db1fa7591dce2d80af96a8'
@@ -23,6 +23,7 @@ class Build:
     version: str
     code: int
     certificate: str
+    sha256: str = ''
 
     @classmethod
     def inspect(cls,apk,tools,run):
@@ -32,14 +33,26 @@ class Build:
         pkg=re.search(rb"^package: name='([^']+)' versionCode='([0-9]+)' versionName='([^']+)'",
                       run(tools/'aapt2','dump','badging',apk),re.M)
         if len(certs)!=1 or not pkg:raise ValueError('cannot establish a unique signed APK identity')
-        return cls(pkg[1].decode(),pkg[3].decode(),int(pkg[2]),certs[0].decode())
+        return cls(pkg[1].decode(),pkg[3].decode(),int(pkg[2]),certs[0].decode(),hashlib.sha256(apk.read_bytes()).hexdigest())
+
+
+# Only reviewed GitHub release assets with the matching private rehearsal. A new
+# release must be pinned and rehearsed, not inferred from a version comparison.
+KEEP_RELEASES = {(TARGET,63): {abi:asset[1] for abi,asset in ASSETS.items()}}
+
+
+def check_keep(build,abi):
+    if build.package!=APP or build.certificate!=OFFICIAL_CERT:raise ValueError('package or signer mismatch; refusing keep')
+    expected=KEEP_RELEASES.get((build.version,build.code),{}).get(abi)
+    if not expected or build.sha256!=expected:
+        raise ValueError(f'Wholphin {build.version} (code {build.code}) is not a pinned release for {abi}; no changes or downgrade')
 
 
 def check_upgrade(before,target,*,authorized):
     if not authorized:raise ValueError('family Wholphin requires the explicit update flag')
     if before.package!=APP or target.package!=APP:raise ValueError('package mismatch')
     if before.certificate!=target.certificate or target.certificate!=OFFICIAL_CERT:raise ValueError('signer mismatch; no reinstall fallback')
-    if before.version not in ('1.0.9','1.0.9-0-g2d87d526') or before.code!=60:raise ValueError('installed app is not the approved 1.0.9 build')
+    if before.version not in ('1.0.9','1.0.9-0-g2d87d526') or before.code!=60:raise ValueError(f'Wholphin {before.version} is not the approved 1.0.9 update source; no downgrade')
     if target.version!=TARGET or target.code!=63 or target.code<=before.code:raise ValueError('not the approved strict version increase')
 
 
@@ -57,7 +70,7 @@ def installed_build(tv,work,tools,run):
     # Never read from /data/data, /data/user, shared preferences, profiles or a backup.
     paths=tv.adb('shell','pm','path',APP,timeout=12).decode().splitlines()
     bases=[line[8:] for line in paths if re.fullmatch(r'package:/data/app/(?:[\w~+=.-]+/)*'+re.escape(APP)+r'-[\w~+=.-]+/base\.apk',line)]
-    if len(bases)!=1:raise ValueError('installed base APK path not uniquely verified')
+    if len(paths)!=1 or len(bases)!=1:raise ValueError('installed base APK path not uniquely verified')
     local=work/('installed-public-code-'+secrets.token_hex(8)+'.apk')
     try:
         tv.adb('pull',bases[0],local,timeout=60)
@@ -112,15 +125,27 @@ class Update:
         self.tv,self.ui,self.work,self.tools,self.run,self.receipt=tv,ui,work,tools,run,receipt
         self.original=None;self.target=None;self.salt=secrets.token_bytes(32);self.lab_added=False
 
-    def begin(self,apk,manifest,*,authorized):
-        if not authorized:raise ValueError('family update not requested')
+    def begin(self,apk,manifest,*,authorized,mode='update'):
+        if not authorized or mode not in ('update','keep'):raise ValueError('family operation not requested')
+        self.receipt['operation']=mode
+        version=manifest['wholphinVersion']
+        if mode=='keep' and not any(version==v for v,_ in KEEP_RELEASES):
+            raise ValueError(f'Wholphin {version} is not pinned for keep; no changes or downgrade')
         old=installed_build(self.tv,self.work,self.tools,self.run)
         if manifest['wholphinVersion']!=old.version or manifest['packages'].get(APP)!=str(old.code):raise ValueError('installed binary disagrees with Android package manifest')
-        self.target=Build.inspect(apk,self.tools,self.run)
-        check_upgrade(old,self.target,authorized=authorized)
+        if mode=='keep':
+            check_keep(old,self.tv.found['abi'])
+            self.target=old
+        else:
+            self.target=Build.inspect(apk,self.tools,self.run)
+            check_upgrade(old,self.target,authorized=authorized)
         self.original=self.ui.snapshot().validate();self.receipt.update(beforeBuild=vars(old),beforeUI=self.original.proof(self.salt))
         if getattr(self.tv,'emulator',False) is None:
             private_labels(self.original,Path.home()/'.local/state/cleanyfin/family-proof')
+        if mode=='keep':
+            self.receipt['keptInPlace']=True
+            self.check('afterKeep')
+            return
         # -r preserves app data. Never authorize -d, -g, uninstall, clear or a fresh install.
         if self.tv.adb('install','-r','--no-streaming',apk,timeout=240).strip().splitlines()[-1:]!=[b'Success']:
             raise ValueError('in-place update not confirmed; will not reinstall')
@@ -129,7 +154,7 @@ class Update:
         self.check('afterUpdate')
 
     def check(self,phase):
-        if installed_build(self.tv,self.work,self.tools,self.run)!=self.target:raise ValueError('installed build after update differs from verified target')
+        if installed_build(self.tv,self.work,self.tools,self.run)!=self.target:raise ValueError('installed build differs from verified target')
         self.receipt[phase+'Build']=vars(self.target)
         if self.ui.inventory()!=self.original.servers:raise ValueError('original server inventory not retained')
         self.receipt[phase]={'servers':self.original.proof(self.salt)['servers'],'profileAuthentication':'not tested'}
@@ -146,6 +171,6 @@ class Update:
         self.ui.restart()
 
     def finish(self):
-        if not self.receipt.get('inPlaceUpdateReported'):return
+        if not (self.receipt.get('inPlaceUpdateReported') or self.receipt.get('keptInPlace')):return
         if self.lab_added:self.ui.restore(self.original,getattr(self,'lab_settings',None),getattr(self,'lab_backend',None))
         self.check('afterRestore');self.receipt['visibleStateRestored']=True

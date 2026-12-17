@@ -35,14 +35,15 @@ READS.update(('shell','settings','get',ns,key) for ns,key in TOUCHED+CONTEXT)
 def refused(): raise LabError('Operation is outside the playback session scope.')
 
 class Playback:
-    def __init__(self,lab,work,*,guest,family):
+    def __init__(self,lab,work,*,guest,family,keep=False):
+        self.keep=keep
         self.lab,self.work,self.guest,self.family=lab,Path(work).resolve(),guest,family
         self.capture=set();self.xml=set();self.public=set();self.ports=set();self.owned_install=False
         self.logpid=None;self.timing_layers=set();self.active=False;self.source_abi=None
         self.projection_helper=False;self.local_inputs=set();self.baseline_lines=frozenset()
 
     @classmethod
-    def guest_session(cls,stack,work,sdk,*,family=False,receipt=None):
+    def guest_session(cls,stack,work,sdk,*,family=False,receipt=None,keep=False):
         # Each dry run has its own disposable neutral key, not the profile worker's persistent key/lock.
         # Bind the observation to the actual namespace keeper, not a reusable PID.
         state={}
@@ -54,7 +55,7 @@ class Playback:
         stack.callback(observed_exit)
         lab=stack.enter_context(AdbLab(state=Path(work)/'adb-state',adb=Path(sdk)/'platform-tools/adb'))
         if receipt is not None:state['fd']=os.pidfd_open(int(lab.ns[lab.ns.index('-t')+1]))
-        return cls(lab,work,guest=True,family=family)
+        return cls(lab,work,guest=True,family=family,keep=keep)
 
     def boot_guest(self,tv):
         if not self.guest or self.lab.connected:refused()
@@ -183,15 +184,18 @@ class Playback:
         expected=OLD_SHA if old else ASSETS[self.source_abi][1]
         if not self.active or args[1:-1] not in (('--no-streaming',),('-r','--no-streaming')):refused()
         updating='-r' in args
-        if updating and (old or not (self.family or helper)):refused()
-        if not updating and self.family and not old:refused()
+        if updating and (self.keep or old or not (self.family or helper)):refused()
+        if not updating and self.family:
+            # Exactly one seed on an empty private AVD. Neither family mode may
+            # fresh-install on the box. Keep cannot install -r even on the guest.
+            if not self.guest or helper or old==self.keep:refused()
         dest=self.work/('verified-input-'+secrets.token_hex(8)+'.apk')
         try:
             with dest.open('xb') as f,src.open('rb') as inp:shutil.copyfileobj(inp,f)
             if not helper and hashlib.sha256(dest.read_bytes()).hexdigest()!=expected:refused()
             if not updating:
                 if self.guest:
-                    # Includes the disposable old-version seed, never a family reinstall.
+                    # Includes the disposable family seed, never a family reinstall.
                     # A filtered pm list can exit nonzero with no matches. Require a
                     # successful, recognizable stock inventory and the exact app absent.
                     rows=self._call(('shell','pm','list','packages')).splitlines()

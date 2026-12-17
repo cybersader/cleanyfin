@@ -62,6 +62,23 @@ class SafetyTests(unittest.TestCase):
         for parent,field,bad in [('afterUpdate','servers','9'*64),('labSettingsAfter','options','9'*64),('afterRestoreBuild','version','other'),('beforeBuild','certificate','unrecognized')]:
             row=fixture();row['familyUpdate'][parent]=dict(row['familyUpdate'][parent],**{field:bad});self.assertFalse(safety_proof(row,'1'*64))
 
+    def test_release_requires_same_operation_and_unchanged_pinned_keep_build(self):
+        from tv_device import ASSETS
+        row=fixture();d=row['captureHarnessSha256'];self.assertFalse(safety_proof(row,d,mode='keep'))
+        sha=ASSETS['x86_64'][1];row.update(apkSha256=sha,manifestDiff=[]);row['device']['abi']='x86_64'
+        f=row['familyUpdate'];del f['inPlaceUpdateReported'];build=dict(f.pop('afterUpdateBuild'),sha256=sha)
+        f.update(operation='keep',keptInPlace=True,afterKeep=f.pop('afterUpdate'),beforeBuild=build,afterKeepBuild=build,afterRestoreBuild=build)
+        row['observations']['idleCapture']['verifiedAgentTap']=True
+        self.assertFalse(safety_proof(row,d));self.assertTrue(safety_proof(row,d,mode='keep'))
+        for change in ({'inPlaceUpdateReported':True},{'keptInPlace':False},{'operation':'update'},
+                       {'beforeBuild':dict(build,sha256='0'*64)},{'afterRestoreBuild':dict(build,sha256='0'*64)}):
+            self.assertFalse(safety_proof(dict(row,familyUpdate=dict(f,**change)),d,mode='keep'))
+        self.assertFalse(safety_proof(dict(row,manifestDiff=['changed']),d,mode='keep'))
+        with tempfile.TemporaryDirectory() as w:
+            runs=Path(w);s=runs/'tv-keep';s.mkdir();(s/'summary.json').write_text(json.dumps(row))
+            self.assertEqual(prior_safety(runs,d,mode='keep',agent_consent=True),s.name)
+            with self.assertRaises(ValueError):prior_safety(runs,d,mode='update')
+
     def test_measurement_limits_neither_arm_nor_veto(self):
         with tempfile.TemporaryDirectory() as w:
             runs=Path(w);m=runs/'tv-z';m.mkdir();d='1'*64

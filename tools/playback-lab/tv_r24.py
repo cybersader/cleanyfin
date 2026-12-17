@@ -37,7 +37,8 @@ def make_lab(matrix, directory, line, layout, tv, origin):
         from tv_channel_control import generate
         generate(fixtures,ff.LAYOUTS[layout]['audio'][0][0])
     lab=WholphinLab(directory/'server', line, fixtures, [layout], (tv.app_digest, '1.1.2'))
-    lab.client='Wholphin'; lab.version=lab.wholphin['tuple']['appVersion']; lab.work.mkdir(); lab.public_origin=origin
+    lab.client='Wholphin'; lab.work.mkdir(); lab.public_origin=origin
+    lab.version=tv.family.target.version if getattr(tv,'family',None) else lab.wholphin['tuple']['appVersion']
     lab.r24_layout=layout; lab.r24_fixture=facts; lab.r24_mode=mode
     return lab
 

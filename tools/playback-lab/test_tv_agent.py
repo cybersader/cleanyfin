@@ -37,6 +37,26 @@ class PairTests(unittest.TestCase):
         self.assertEqual(args[:4],['--unit-slice','heavy-builds.slice','--max-runtime','14400'])
         self.assertEqual(args[-5:],['--existing-wholphin','update','--pair-file',str(self.path),'--agent-consent'])
         for flag in ('--device','--r24','--no-capture'):self.assertIn(flag,args)
+        keep=invoke('--existing-wholphin=keep','--pair-file',self.path,'--agent-consent')
+        args[-4]='keep';self.assertEqual(keep.stdout.splitlines(),args)
+        self.assertNotEqual(invoke('--existing-wholphin=other','--pair-file',self.path,'--agent-consent').returncode,0)
+
+    def test_discovery_confined_to_expected_address_and_matching_service_pair(self):
+        def row(service,port):return f'=;en1;IPv4;adb-test;_adb-tls-{service}._tcp;local;box.local;192.168.9.23;{port};""\n'
+        pair=row('pairing',45811);connect=row('connect',45612)
+        for second,ok in ((connect,True),(connect.replace('9.23','9.24'),False),(connect.replace('en1','eth0'),False),
+                          (connect.replace('box.local','other.local'),False),(connect+row('connect',48888),False),
+                          (row('connect',5555),False),(row('connect',45811),False),(pair,False),('',False)):
+            self.write(json.dumps(dict(host='192.168.9.23',code='001234')))
+            with patch('subprocess.run',side_effect=[Mock(stdout=s.encode()) for s in (pair,second)]) as run:
+                if ok:self.assertEqual(pair_file(self.path),tuple(self.values.values()))
+                else:
+                    with self.assertRaises((RuntimeError,ValueError)):pair_file(self.path)
+                self.assertNotIn('001234',str(run.call_args_list));self.assertFalse(self.path.exists())
+        for host,code in (('8.8.8.8','001234'),('192.168.9.23','12345')):
+            self.write(json.dumps(dict(host=host,code=code)))
+            with patch('subprocess.run') as run,self.assertRaises((RuntimeError,ValueError)):pair_file(self.path)
+            run.assert_not_called()
 
     def test_single_use_private_file(self):
         self.write(json.dumps(self.values))

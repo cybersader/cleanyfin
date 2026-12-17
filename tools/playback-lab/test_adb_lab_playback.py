@@ -115,6 +115,20 @@ class PlaybackScope(TestCase):
         for path in ('/data/user/0/'+APP+'/settings','/data/app/else/base.apk'):
             with self.assertRaises(LabError):self.p.run('pull',path,dst)
 
+    def test_keep_allows_seed_only_on_empty_guest_and_never_reinstall(self):
+        from hashlib import sha256
+        app=self.work/'Wholphin-x86_64.apk';app.write_bytes(b'current')
+        for guest,rows,allowed in ((True,b'package:android',True),(True,b'package:android\npackage:'+APP.encode(),False),(False,b'package:android',False)):
+            p=Playback(self.lab,self.work,guest=guest,family=True,keep=True);p.qualify('x86_64' if guest else 'armeabi-v7a')
+            p._call=Mock(side_effect=[rows,b'Success'])
+            with patch.dict('adb_lab_playback.ASSETS',{p.source_abi:(app.name,sha256(b'current').hexdigest())}):
+                with self.assertRaises(LabError):p.run('install','-r','--no-streaming',app)
+                if allowed:p.run('install','--no-streaming',app)
+                else:
+                    with self.assertRaises(LabError):p.run('install','--no-streaming',app)
+            self.assertFalse(p.owned_install)
+            if not guest:p._call.assert_not_called()
+
     def test_seed_old_version_uses_guest_inventory_but_cannot_become_reinstall(self):
         from hashlib import sha256
         old=self.work/'v1.0.9'/'Wholphin-x86_64.apk';old.parent.mkdir();old.write_bytes(b'old')

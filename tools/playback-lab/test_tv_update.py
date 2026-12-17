@@ -20,6 +20,29 @@ class FamilyProtection(unittest.TestCase):
                                 (OLD,replace(NEW,version='1.2.0'),True)):
             with self.subTest(),self.assertRaises(ValueError):check_upgrade(before,new,authorized=flag)
 
+    def test_keep_rechecks_signed_bytes_and_restores_without_install(self):
+        from tv_device import ASSETS
+        tv=Mock(found={'abi':'armeabi-v7a'});ui=Mock();ui.snapshot.return_value=BASE;ui.inventory.return_value=BASE.servers
+        build=replace(NEW,sha256=ASSETS['armeabi-v7a'][1]);receipt={};tx=Update(tv,ui,None,None,None,receipt)
+        manifest={'wholphinVersion':TARGET,'packages':{APP:'63'}}
+        with patch('tv_update.installed_build',return_value=build) as inspect:
+            tx.begin(None,manifest,authorized=True,mode='keep');tx.lab_added=True;tx.finish()
+        tv.adb.assert_not_called();self.assertEqual(inspect.call_count,3);ui.restore.assert_called_once_with(BASE,None,None)
+        self.assertTrue(receipt['keptInPlace']);self.assertNotIn('inPlaceUpdateReported',receipt)
+        self.assertEqual(receipt['afterKeepBuild'],receipt['afterRestoreBuild']);self.assertTrue(receipt['visibleStateRestored'])
+
+    def test_keep_refuses_unpinned_or_mismatched_before_ui(self):
+        from tv_device import ASSETS
+        approved=replace(NEW,sha256=ASSETS['armeabi-v7a'][1])
+        for build in (replace(approved,certificate='0'*64),replace(approved,sha256=ASSETS['x86_64'][1]),
+                      replace(approved,package='other'),replace(approved,code=64),NEW,OLD,
+                      replace(approved,version='1.1.1'),replace(approved,version='2.0.0',code=94)):
+            tv=Mock(found={'abi':'armeabi-v7a'});ui=Mock();tx=Update(tv,ui,None,None,None,{})
+            with self.subTest(build=build),patch('tv_update.installed_build',return_value=build),self.assertRaises(ValueError) as exc:
+                tx.begin(None,{'wholphinVersion':build.version,'packages':{APP:str(build.code)}},authorized=True,mode='keep')
+            if build.version!=TARGET:self.assertIn(build.version,str(exc.exception))
+            tx.finish();self.assertFalse(ui.mock_calls);tv.adb.assert_not_called()
+
     def test_family_flag_does_not_authorize_another_onn_or_a_real_rehearsal(self):
         from tv_update import check_update_target
         box=dict(emulator=False,device='jarvis2',sdk='34',abi='armeabi-v7a',abiList=['armeabi-v7a','armeabi'])

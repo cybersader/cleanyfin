@@ -3,7 +3,7 @@ from contextlib import ExitStack
 import json
 import re
 import time
-from tv_update import Build, check_upgrade
+from tv_update import Build, check_keep, check_upgrade
 
 
 def remove_scratch(work):
@@ -43,7 +43,7 @@ def rehearse(h,tv,obs):
         raise PlannedSafetyStop() from None  # unwind the complete family transaction, not just the recording
 
 
-def safety_proof(row,digest):
+def safety_proof(row,digest,*,mode='update'):
     """Only an isolated safety receipt. Measurement reports neither arm nor veto a box."""
     def yes(obj,*keys):return all(obj.get(k) is True for k in keys)
     def hashes(obj,keys):return isinstance(obj,dict) and set(obj)==set(keys) and all(isinstance(v,str) and re.fullmatch('[a-f0-9]{64}',v) for v in obj.values())
@@ -52,21 +52,30 @@ def safety_proof(row,digest):
             and yes(row,'dryRun','restored','scratchRemoved','privateAdbExited','privateNamespaceExited','emulatorExited','defaultSinkUnchanged','defaultSourceUnchanged','ownedHostAudioAbsent')):return False
     f=row.get('familyUpdate',{});r=row.get('internalRestore',{});o=row.get('observations',{});before=f.get('beforeUI');settings=f.get('labSettingsBefore')
     try:
-        old=Build(**f['beforeBuild']);new=Build(**f['afterUpdateBuild']);check_upgrade(old,new,authorized=True)
+        if mode not in ('keep','update') or f.get('operation','update')!=mode:return False
+        phase='afterKeep' if mode=='keep' else 'afterUpdate'
+        old=Build(**f['beforeBuild']);new=Build(**f[phase+'Build'])
+        if mode=='keep':
+            check_keep(old,'x86_64')
+            if not (old==new and yes(f,'keptInPlace') and 'inPlaceUpdateReported' not in f and row.get('manifestDiff')==[]
+                    and row['device'].get('abi')=='x86_64' and row.get('apkSha256')==old.sha256):return False
+        else:
+            if not yes(f,'inPlaceUpdateReported') or 'keptInPlace' in f:return False
+            check_upgrade(old,new,authorized=True)
     except (KeyError,ValueError,TypeError):return False
-    return bool(yes(f,'authenticatedSyntheticSession','syntheticBaselineSeeded','inPlaceUpdateReported','liveLabProfileVerified','restoreAttempted','exactLabDeleteActivated','labAbsentAfter','visibleStateRestored')
-        and hashes(before,('servers','active','user')) and before['servers']==f.get('afterUpdate',{}).get('servers')==f.get('afterRestore',{}).get('servers')
-        and f['afterUpdateBuild']==f.get('afterRestoreBuild') and hashes(settings,('backend','options')) and settings==f.get('labSettingsAfter')
+    return bool(yes(f,'authenticatedSyntheticSession','syntheticBaselineSeeded','liveLabProfileVerified','restoreAttempted','exactLabDeleteActivated','labAbsentAfter','visibleStateRestored')
+        and hashes(before,('servers','active','user')) and before['servers']==f.get(phase,{}).get('servers')==f.get('afterRestore',{}).get('servers')
+        and f[phase+'Build']==f.get('afterRestoreBuild') and hashes(settings,('backend','options')) and settings==f.get('labSettingsAfter')
         and o.get('verifiedSettings',{}).get('backend')=='MPV' and o.get('verifiedSettings',{}).get('mpvOptions')
         and yes(o,'interruptedRecordingRemoved','familyTransactionUnwound') and yes(o.get('idleCapture',{}),'freshProjectionCallback','videoRemoved')
         and r.get('wholphinAbsentBefore') is False and yes(r,'combinedCleanupVerified','screenrecordAbsentBefore','helperAbsentBefore','stop','revoke-audio','remove','helperAbsentAfter','screenrecordRemoved'))
 
 
-def prior_safety(runs,digest,*,agent_consent=False):
+def prior_safety(runs,digest,*,agent_consent=False,mode='update'):
     for path in sorted(runs.glob('tv-*/summary.json'),reverse=True):
         try:
             row=json.loads(path.read_bytes())
             if agent_consent and row.get('observations',{}).get('idleCapture',{}).get('verifiedAgentTap') is not True:continue
-            if safety_proof(row,digest):return path.parent.name
+            if safety_proof(row,digest,mode=mode):return path.parent.name
         except (ValueError,TypeError,OSError,AttributeError):continue
-    raise ValueError('No current signed-update, consent and full restoration rehearsal; no device contacted')
+    raise ValueError(f'No current {mode}, consent and full restoration rehearsal; no device contacted')
