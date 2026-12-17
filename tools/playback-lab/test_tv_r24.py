@@ -41,3 +41,134 @@ class ExternalDolbyTap(unittest.TestCase):
         self.assertFalse(resolution({'fullCaptureMaxGapMs':17.1},info))
         self.assertFalse(resolution({'fullCaptureMaxGapMs':8,'interiorUnreadable':1},info))
         self.assertFalse(resolution({'fullCaptureMaxGapMs':8},{}))
+
+
+class WirelessGate(unittest.TestCase):
+    def test_seek_requires_only_the_landed_segment(self):
+        from fractions import Fraction
+        from format_measure import Mark
+        from tv_r24 import picture_coverage
+        from tv_score import frame_summary
+        mark=Mark(dict(videoAnchorMs=0,durationMs=20000),5480,10520)
+        landing=mark.landing(Fraction(5480,1000));self.assertEqual(landing,263)
+        ids=[0,1,268,*range(263,500)];pic=frame_summary(ids)
+        def check(frames,landings):return picture_coverage(pic,set(frames),mark,landing,landings)
+        self.assertEqual(check(ids,[268,263]),(0,True))
+        self.assertEqual(check(set(ids)-{300},[268,263]),(1,False))
+        self.assertEqual(check(ids,[268]),(0,False))
+        self.assertEqual(check(ids,[268,264]),(0,False))
+        pic['last']=498;self.assertEqual(check(ids,[268,263]),(0,False))
+
+    def test_bounded_retries_keep_every_attempt_and_never_retry_a_hit(self):
+        from tv_r24 import attempts,material_claims
+        for key in ('sound','soundControl'):
+            for leak in ('none','picture','sound','exhausted','no-counter'):
+                def capture(row):
+                    i=row['attempt'];bad=i<3 or leak=='exhausted'
+                    sound=dict(markedSoundDetections=int(i==2 and leak=='sound'),
+                               unidentifiedBlocks=int(i==1),maxKeptResidualLSB=2 if i==2 else .7)
+                    if leak=='no-counter':sound['markedSoundDetections']=None
+                    row.update(markedPictures=int(i==2 and leak=='picture'),clear=not bad,
+                               retryable=bad,missingKeptPictures=int(i==2),**{key:sound})
+                result={};attempts(result,capture,True)
+                self.assertEqual(len(result['attempts']),{'picture':2,'sound':2,'no-counter':1}.get(leak,3))
+                self.assertEqual(result['clear'],leak=='none')
+                self.assertEqual(result['attempts'][0][key]['unidentifiedBlocks'],1)
+                if leak in ('picture','sound'):
+                    # Even a forged last result cannot erase a prior detection.
+                    result['markedPictures']=0;result[key]=dict(markedSoundDetections=0)
+                    obs={'positions':[{'takes':{'straight':result}}]}
+                    self.assertEqual(verdict(obs,'stopped')[0],'FAIL')
+                    self.assertEqual(material_claims(obs,None)['marked '+leak][0],'FAIL')
+            leak='none';result={};attempts(result,capture,False);self.assertEqual(len(result['attempts']),1)
+
+    def test_interruption_does_not_hide_a_retry_hit(self):
+        from tv_r24 import attempts
+        receipt={}
+        def capture(row):
+            row.update(markedPictures=0,sound=dict(markedSoundDetections=0),retryable=True,clear=False)
+            if row['attempt']==2:
+                row['markedPictures']=1
+                raise RuntimeError('interrupted while scoring audio')
+        with self.assertRaises(RuntimeError):attempts(receipt,capture,True)
+        self.assertEqual(len(receipt['attempts']),2)
+        obs={'positions':[{'takes':{'straight':receipt}}]}
+        self.assertEqual(verdict(obs,'interrupted')[0],'FAIL')
+
+    def test_full_wireless_sweep_with_real_matrix_and_mock_taps(self):
+        from fractions import Fraction
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock,patch
+        from format_measure import Mark
+        from test_tv_safety import h
+        from tv_score import frame_summary
+        from tv_sound import VERSION
+        from tv_r24 import measure,material_claims,SOUND_SCOPE
+        matrix=h.module('format-matrix');obs={};counts={}
+        with TemporaryDirectory() as work:
+            lab=Mock(item='source',pointer='filtered',r24_layout='mp4-h264-eac351',r24_anchor=0,
+                     r24_binding={'durationMs':20000},r24_fixture={'audioSignature':VERSION})
+            lab.stub_register.return_value={'rows':[{'tuple':{}}]}
+            tv=Mock(work=Path(work),combined=True,emulator=None);host=Mock()
+            host.picture_calibrated=h.picture_calibrated;host.handoff.return_value=([0,0,0],)
+            def arm(item,binding,a,b):lab.mark=Mark(dict(videoAnchorMs=0,durationMs=20000),a,b)
+            lab.arm.side_effect=arm
+            def start(ms,info):lab.first=lab.mark.landing(Fraction(ms,1000))
+            def seek(target,mark,landings,info):
+                start(target,info);lab.other=mark.landing(Fraction(target+200,1000)) or mark.landing(Fraction(target-200,1000))
+                landings.extend([lab.other,lab.first])
+            def record(tv,lab,item,label,speed,info,begin,**opts):
+                control=item==lab.item
+                if not control:
+                    lab.first=lab.mark.kept_frames[0]
+                    if begin:begin()
+                frames=list(range(500)) if control else [n for n in lab.mark.kept_frames if n>=lab.first]
+                if opts['paused_seek']:frames=[lab.mark.kept_frames[0],lab.other]+frames
+                counts[label]=counts.get(label,0)+1
+                if label=='positive' and counts[label]==1:frames.pop(33)
+                if not control and counts[label]==1:frames.pop()
+                lab.ids=frames;lab.label=label
+                info.update(audioRouteVerified=True,runtimeVerified=True,libmpvAudioCodecs=['eac3'],
+                            transferComplete=True,freshProjectionCallback=True,libmpvEof=True,
+                            speed=1,fixtureDurationS=20,presentationTiming=dict(failedPolls=0,
+                            layers=[dict(periodNs=16683333,presentCount=len(frames),possibleLostRing=False)]))
+                video=tv.work/'test.mp4';audio=tv.work/'test.pcm';video.write_bytes(b'x');audio.write_bytes(bytes(4))
+                return video,audio
+            host.record.side_effect=record
+            def picture(*args,**kw):
+                return dict(frame_summary(lab.ids),samples=lab.ids,witnessSpanS=19.96,fullCaptureMaxGapMs=900)
+            def score(raw,mark=None,start=0,**opts):
+                self.assertEqual(opts['eof_slack'],192)
+                if opts.get('seek'):
+                    self.assertEqual(start,round(lab.mark.frame_time(lab.first)*48000))
+                    self.assertEqual(opts['start_slack'],1536)
+                short=mark and mark[1]-mark[0]<480
+                glitch=lab.label=='held-out' and counts['held-out']<=2
+                return dict(markedSoundDetections=0,unidentifiedBlocks=int(glitch),continuousCoverage=not glitch,
+                            maxKeptResidualLSB=1.,residualWithinLSB=True,clear=not (short or glitch),
+                            outcome='unmeasured' if short or glitch else 'pass',reason='mark below resolution' if short else '')
+            with patch('tv_dolby_control.read',return_value=(b'',b'',{'discardedBeforeOrigin':0})), \
+                 patch('tv_dolby_control.playback_mix_reference',return_value=(None,'hash')), \
+                 patch('tv_sound.Witness') as witness, patch('tv_r24.StockTransport') as stock, \
+                 patch('tv_sound.route_challenge',side_effect=lambda w,c,m:{'passed':m[1]-m[0]>=480}), \
+                 patch('tv_r24.picture',side_effect=picture),patch('tv_marked.seam_observation',return_value={}):
+                stock.return_value.bookmark.return_value=10000000
+                stock.return_value.resume.side_effect=lambda info:start(1000,info)
+                stock.return_value.start_at.side_effect=start;stock.return_value.seek_and_resume.side_effect=seek
+                witness.return_value.score.side_effect=score
+                measure(host,tv,lab,Mock(),obs,matrix)
+        self.assertEqual((counts['positive'],counts['held-out']),(2,3))
+        self.assertEqual(len(obs['positions'][0]['takes']['straight']['attempts']),2)
+        self.assertTrue(obs['admitted']);self.assertEqual(verdict(obs,None)[0],'PASS')
+        self.assertIn(SOUND_SCOPE,verdict(obs,None)[1]);self.assertIn('not physical HDMI',verdict(obs,None)[1])
+        self.assertEqual(material_claims(obs,None)['marked sound'],('PASS',SOUND_SCOPE))
+        short=[p for p in obs['positions'] if not p['soundEligible']];self.assertEqual(len(short),2)
+        s=short[0]['takes']['straight']['sound'];self.assertFalse(s['clear'])
+        for name,value in (('unidentifiedBlocks',1),('continuousCoverage',False),('maxKeptResidualLSB',1.01),('clear',True)):
+            with patch.dict(s,{name:value}):self.assertEqual(verdict(obs,None)[0],'not-measured')
+        long=obs['positions'][0]
+        with patch.dict(long['soundRouteChallenge'],passed=False):self.assertEqual(verdict(obs,None)[0],'not-measured')
+        with patch.dict(long['takes']['straight']['sound'],clear=False,outcome='unmeasured'):
+            self.assertEqual(verdict(obs,None)[0],'not-measured')
+        with patch.dict(s,markedSoundDetections=1):self.assertEqual(verdict(obs,None)[0],'FAIL')

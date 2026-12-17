@@ -1429,7 +1429,9 @@ class DeviceTV:
             who=('dry-run emulator' if self.emulator is not None else 'physical box')
             # Put the tap first. Do not silently truncate device identity to fit the register.
             fingerprint=hashlib.sha256(f['build'].encode()).hexdigest()
-            return register_label(f'{self.capture.label}, {who} {f["model"]}, build sha256 {fingerprint}, vo-gpu GLES')
+            label=('Android VFR screenrecord + SurfaceFlinger, not HDMI; playback mix s16 stereo 48 kHz'
+                   if self.combined else self.capture.label)
+            return register_label(f'{label}, {who} {f["model"]}, build sha256 {fingerprint}, vo-gpu GLES')
         if self.emulator is not None:
             return register_label(f"DRY RUN Google TV API 36 x86_64 emulator over adb TCP, capture {self.capture.label}")
         return register_label(f"{f.get('manufacturer')} {f.get('model')}, Android {f.get('android')} build {f.get('build')}, "
@@ -2113,7 +2115,7 @@ def main():
                        recording=('Synthetic Android screenrecord with per-frame PTS and libmpv ao=pcm decoded WAV; no AudioTrack, HDMI or passthrough witness' if opts.no_capture else 'DRY RUN: recorded files through the device capture path' if opts.capture_file else
                                   'Synthetic fixture only; box HDMI output via USB capture adapter: UVC video stored 320x180 gray FFV1, UAC s16le stereo 48000 Hz'))
     if opts.no_capture:summary.update(captureHarnessSha256=digest,emulatorProof=proof)
-    if opts.existing_wholphin:summary.update(mode='device-combined',recording='Android screenrecord + Wholphin UID/USAGE_MEDIA playback mix; no shared clock or HDMI')
+    if opts.existing_wholphin:summary.update(mode='device-combined',recording='Android compositor VFR screenrecord + SurfaceFlinger --latency and Wholphin UID/USAGE_MEDIA AudioPlaybackCapture; no shared clock or physical HDMI')
     if opts.private_transport_only:summary.update(mode='private-transport-only',recording='no capture takes; synthetic fixture barcode observations only')
     if opts.family_safety_only:summary.update(mode='family-safety-only',recording='short idle capture on synthetic lab profile; no movie or R24 measurement')
     if opts.lab_removal_only:summary.update(mode='lab-removal-only',recording='none; private stock server cleanup only')

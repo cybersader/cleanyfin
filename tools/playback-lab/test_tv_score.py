@@ -32,6 +32,21 @@ class TvScoreTests(unittest.TestCase):
         self.assertEqual(result['marked'], 0)
         self.assertFalse(score.frame_summary(filtered[:137] + [None] + filtered[137:])['filteredComplete'])
 
+    def test_vfr_checks_only_active_barcodes_and_clean_surface_timing(self):
+        from tv_r24 import resolution
+        pic=score.frame_summary([None,None,*range(500),None]);pic['fullCaptureMaxGapMs']=3500
+        layer=dict(periodNs=16683333,presentCount=487,possibleLostRing=False)
+        timing=dict(failedPolls=0,layers=[layer]);info=dict(presentationTiming=timing)
+        self.assertEqual(pic['interiorUnreadable'],0);self.assertTrue(pic['controlComplete'])
+        self.assertTrue(score.picture_vfr_resolved(pic,info));self.assertFalse(resolution(pic,info))
+        broken=score.frame_summary([None,*range(20),None,*range(20,500),None])
+        self.assertEqual(broken['interiorUnreadable'],1);self.assertFalse(score.picture_vfr_resolved(broken,info))
+        for bad in (dict(incomplete=True),dict(failedPolls=1),dict(layers=[]),
+                    *(dict(layers=[dict(layer,**change)]) for change in
+                      (dict(periodNs=0),dict(presentCount=1),dict(presentCount=10),
+                       dict(presentCount=900),dict(possibleLostRing=True)))):
+            self.assertFalse(score.picture_vfr_resolved(pic,dict(presentationTiming=dict(timing,**bad))))
+
     def test_stereo_diff_counts_position_and_energy(self):
         a = stereo([(800, 507), (1000, -1023), (1050, 1090)])
         b = stereo([(800, 507), (1002, -1020), (1050, 1095)])
