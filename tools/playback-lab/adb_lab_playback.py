@@ -100,6 +100,16 @@ class Playback:
     def ui_path(self):
         path='/data/local/tmp/cleanyfin-ui-'+secrets.token_hex(12)+'.xml';self.xml.add(path);return path
 
+    def bind_fixture(self, lab):
+        """Freeze the only allowed family playback intents, including stock Resume."""
+        from uuid import UUID
+        if not (self.active and self.family and not hasattr(self,'fixture_targets') and
+                lab.items == {lab.r24_layout:lab.item} and lab.item != lab.pointer and
+                lab.r24_binding['sha256'] == lab.r24_fixture['sha256'] and
+                lab.r24_binding['itemId'].replace('-','') == lab.item):refused()
+        self.fixture_targets = frozenset((str(UUID(item)),str(UUID(lab.viewer)),str(UUID(lab.server_ref)))
+                                         for item in (lab.item,lab.pointer))
+
     def bind_capture(self,paths):
         m=re.fullmatch(r'/data/local/tmp/(cleanyfin-[a-f0-9]{24})\.mp4',paths.video)
         if not m or paths.wav not in {d+'/'+m[1]+'.wav' for d in PCM_DIRS}:refused()
@@ -229,6 +239,7 @@ class Playback:
         if s in (('am','force-stop',APP),('am','start','-n',ACT),('am','start','-W','-n',ACT),('input','keycombination','113','29')):safe=True
         if len(s) in (15,18) and s[:5]==('am','start','-n',ACT,'-a') and s[5] in (APP+'.PLAYBACK','android.intent.action.VIEW'):
             safe=(s[6:8]==('--es','itemId') and s[9:11]==('--es','userId') and s[12:14]==('--es','serverId') and all(re.fullmatch('[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',s[i]) for i in (8,11,14)) and (len(s)==15 or s[5]==APP+'.PLAYBACK' and s[15:17]==('--el','position') and re.fullmatch(r'(?:0|[1-9][0-9]{0,4})',s[17]) and int(s[17])<=20000))
+            if self.family and (s[8],s[11],s[14]) not in getattr(self,'fixture_targets',()):refused()
         if s[:2]==('input','keyevent'):safe=s[2:] in [(k,) for k in KEYS] or s[2:]==('--longpress','DPAD_CENTER')
         if s[:2]==('input','text') and len(s)==3:safe=self.permitted_text(s[2])
         if len(s)==3 and s[:2]==('uiautomator','dump'):safe=s[2] in self.xml
@@ -263,6 +274,22 @@ class Playback:
             result=self._call(('install','--no-streaming','/payload.apk'),timeout=60,bind=Path(f.name))
         if result.strip().splitlines()[-1:]!=[b'Success']:refused()
         self.family_capture_helper=True;self.helper_installed=True;self.projection_helper=True
+
+    def approve_projection(self, ui, label):
+        """Single guarded action, never expose arbitrary taps through run()."""
+        from tv_combined import projection_button, projection_window
+        request=getattr(self,'projection_request_id',None)
+        if not (self.active and self.family and self.projection_helper and self.family_capture_helper and
+                self.helper_installed and request and getattr(self,'consent_attempt',None)!=request and
+                ui.tv.transport is self and ui.tv.agent_consent and ui.tv.capture_helper_label==label):refused()
+        self.consent_attempt=request
+        def observe():
+            point=projection_button(ui.tree(),label)
+            foreground=projection_window(self._call(('shell','dumpsys','window'),timeout=8).decode(errors='replace'))
+            return point,foreground
+        point,foreground=observe()
+        if observe()!=(point,foreground) or request!=self.projection_request_id:refused()
+        self._call(('shell','input','tap',*point),timeout=5)
 
     def projection(self,op):
         # Only an owned freshly installed helper. The family route never sets PROJECT_MEDIA via shell.

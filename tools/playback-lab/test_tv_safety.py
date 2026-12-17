@@ -33,6 +33,22 @@ def fixture():
 
 
 class SafetyTests(unittest.TestCase):
+    def test_cleanup_refuses_foreign_or_mounted_children(self):
+        from tv_safety import remove_scratch
+        with tempfile.TemporaryDirectory() as parent,patch('tempfile.gettempdir',return_value=parent):
+            root=Path(parent);work=root/'cleanyfin-tv-abc12345';work.mkdir()
+            self.assertFalse(remove_scratch(root))
+            with patch.object(Path,'read_text',return_value=f'1 2 0:4 / {work}/nested rw - tmpfs tmpfs rw\n'):
+                self.assertFalse(remove_scratch(work))
+            self.assertTrue(work.is_dir());self.assertTrue(remove_scratch(work))
+
+    def test_agent_and_pair_file_cannot_select_other_device_paths(self):
+        for options in (['--agent-consent'],['--pair-file','unused'],['--device','--agent-consent','--r24','--no-capture','--existing-wholphin','update','--frame-rate-match','leave'],
+                        ['--device','--dry-run-emulator','--pair-file','unused','--r24','--no-capture','--existing-wholphin','update','--frame-rate-match','leave']):
+            with patch.object(sys,'argv',['h',*options]),patch('adb_lab.AdbLab.__enter__') as enter,redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):h.main()
+                enter.assert_not_called()
+
     def test_each_missing_fact_blocks(self):
         row=fixture();self.assertTrue(safety_proof(row,'1'*64));self.assertFalse(safety_proof(row,'2'*64))
         for parent in ('','familyUpdate','internalRestore','observations','observations.idleCapture'):
@@ -54,6 +70,10 @@ class SafetyTests(unittest.TestCase):
             with self.assertRaises(ValueError):prior_safety(runs,d)
             s=runs/'tv-a';s.mkdir();(s/'summary.json').write_text(json.dumps(fixture()));self.assertEqual(prior_safety(runs,d),'tv-a')
             with self.assertRaises(ValueError):prior_safety(runs,'2'*64)
+            with self.assertRaises(ValueError):prior_safety(runs,d,agent_consent=True)
+            rehearsed=fixture();rehearsed['observations']['idleCapture']['verifiedAgentTap']=True
+            (s/'summary.json').write_text(json.dumps(rehearsed))
+            self.assertEqual(prior_safety(runs,d,agent_consent=True),'tv-a')
 
     def test_interlocks_precede_any_pairing_prompt_or_relay(self):
         args=['h','--device','--r24','--existing-wholphin','update','--no-capture','--frame-rate-match','leave']
