@@ -1551,7 +1551,7 @@ def device_session(opts,work,sdk,stack,summary,history):
         capture=(CombinedCapture if opts.existing_wholphin else InternalCapture)(Paths(os.urandom(12).hex()))
     elif opts.capture_file:capture=FileCapture(work,dev.capture_files(opts.capture_file))
     else:capture=adapter_capture(work,opts,summary)
-    from adb_lab import AdbLab
+    from adb_lab import AdbLab, LabError
     from adb_lab_playback import Playback
     if opts.dry_run_emulator:
         emu=None
@@ -1577,7 +1577,14 @@ def device_session(opts,work,sdk,stack,summary,history):
             with warnings.catch_warnings():
                 warnings.simplefilter('error',getpass.GetPassWarning)
                 pair,code,address=dev.connection({},input,getpass.getpass)
-        client.pair(pair,code);del code;client.connect(address)
+        standing=pair is None and code is None
+        if not standing:client.pair(pair,code)
+        del code
+        try:client.connect(address)
+        except LabError as exc:
+            if not standing or not str(exc).startswith('Connection not accepted.'):raise
+            time.sleep(2)
+            client.connect(address)
         tv=DeviceTV(work,sdk,stack,prefix=(),env=dev.env_without_secrets(os.environ),port=None,capture=capture)
         tv.bind(Playback(client,work,guest=False,family=bool(opts.existing_wholphin),keep=opts.existing_wholphin=='keep'))
     tv.agent_consent=opts.agent_consent
@@ -1612,6 +1619,9 @@ def device_session(opts,work,sdk,stack,summary,history):
         if not opts.dry_run_emulator:
             # Restore first. Turning off wireless debugging closes the live connection.
             def closed():
+                if standing:
+                    summary['debugEndpointAfterOff']='standing-pairing-kept'
+                    return
                 from tv_internal import closed_endpoint
                 import select
                 print('Forget this PC under Paired devices (cleanyfin@lab), turn Wireless debugging OFF'+

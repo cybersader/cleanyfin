@@ -18,13 +18,12 @@ import tempfile
 
 from adb_lab import AdbLab, LabError, PRIVATE_PORT
 from tv_device import APP, ASSETS, TOUCHED, CONTEXT
-from tv_update import OLD_SHA
+from tv_update import OLD_SHA, PUBLIC, public_apks
 
 ACT = APP+'/.MainActivity'
 EXTERNAL = '/sdcard/Android/data/'+APP
 PCM_DIRS = (EXTERNAL+'/files', EXTERNAL+'/cache', EXTERNAL)
 KEYS = {'DPAD_UP','DPAD_DOWN','DPAD_LEFT','DPAD_RIGHT','DPAD_CENTER','BACK','ENTER','DEL'}
-PUBLIC = re.compile(r'/data/app/(?:[\w~+=.-]+/)*'+re.escape(APP)+r'-[\w~+=.-]+/base\.apk')
 READS = {('get-state',),('shell','getprop'),('shell','getprop','sys.boot_completed'),('shell','getprop','ro.build.fingerprint'),
          ('shell','wm','size'),('shell','pm','list','features'),('shell','pm','list','packages'),
          ('shell','pm','list','packages','--show-versioncode'),('shell','dumpsys','package',APP),('shell','pm','path',APP),
@@ -163,16 +162,17 @@ class Playback:
             if tuple(args) in READS:exc.playback_read=' '.join(args)
             raise
 
-    def _receive_base_apk(self,src,dst,size,timeout):
+    def _receive_public_apk(self,src,dst,size,timeout):
         # ADB sync transfers the exact package-manager-proven public executable, not
         # shell text. Only a new empty output directory is writable for this transfer.
         if not (self.active and self.lab.connected and self.lab.server.poll() is None
                 and src in self.public and PUBLIC.fullmatch(src) and 0<size<=80_000_000):refused()
         with tempfile.TemporaryDirectory(dir=self.work) as temp:
             cmd=self.lab.bin[:-2]+['--bind',temp,'/transfer','--','/adb','-H','127.0.0.1','-P',str(PRIVATE_PORT)]
-            sp.run(cmd+self.lab.target+['pull',src,'/transfer/base.apk'],env={'PATH':'/usr/bin:/bin'},stdin=sp.DEVNULL,
+            name=Path(src).name
+            sp.run(cmd+self.lab.target+['pull',src,'/transfer/'+name],env={'PATH':'/usr/bin:/bin'},stdin=sp.DEVNULL,
                    stdout=sp.DEVNULL,stderr=sp.DEVNULL,timeout=min(240,timeout),check=True)
-            output=Path(temp)/'base.apk'
+            output=Path(temp)/name
             if (output.is_symlink() or not output.is_file() or output.stat().st_size!=size):raise LabError('Incomplete public APK transfer.')
             # Publish without overwriting an existing destination. Build.inspect verifies
             # the APK signature before there can be an install -r.
@@ -211,7 +211,10 @@ class Playback:
     def run(self,*args,timeout=30):
         a=tuple(map(str,args));s=a[1:] if a[:1]==('shell',) else ();safe=a in READS
         if a==('shell','pm','path',APP):
-            data=self._call(a,timeout=timeout);self.public={t[8:] for t in data.decode().splitlines() if t.startswith('package:') and PUBLIC.fullmatch(t[8:])};return data
+            self.public=set()
+            data=self._call(a,timeout=timeout)
+            self.public={str(p) for p in public_apks(data)}
+            return data
         if a==('shell','pidof',APP):
             data=self._call(a,timeout=timeout);self.logpid=data.decode().strip();return data
         if a==('shell','dumpsys','SurfaceFlinger','--list'):
@@ -224,7 +227,7 @@ class Playback:
             size=int(self._call(('shell','stat','-c','%s',src)))
             if not 0<size<=80_000_000:refused()
             if src in self.public:
-                self._receive_base_apk(src,dst,size,timeout);return b''
+                self._receive_public_apk(src,dst,size,timeout);return b''
             data=self._call(('exec-out','cat',shlex.quote(src)),timeout=timeout)
             if len(data)!=size:raise LabError('Incomplete owned file transfer.')
             with dst.open('xb') as f:f.write(data)

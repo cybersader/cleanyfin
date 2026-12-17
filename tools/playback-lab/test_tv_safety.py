@@ -74,6 +74,9 @@ class SafetyTests(unittest.TestCase):
                        {'beforeBuild':dict(build,sha256='0'*64)},{'afterRestoreBuild':dict(build,sha256='0'*64)}):
             self.assertFalse(safety_proof(dict(row,familyUpdate=dict(f,**change)),d,mode='keep'))
         self.assertFalse(safety_proof(dict(row,manifestDiff=['changed']),d,mode='keep'))
+        split=dict(build,split_abi='x86_64')
+        forged=dict(f,beforeBuild=split,afterKeepBuild=split,afterRestoreBuild=split)
+        self.assertFalse(safety_proof(dict(row,familyUpdate=forged),d,mode='keep'))
         with tempfile.TemporaryDirectory() as w:
             runs=Path(w);s=runs/'tv-keep';s.mkdir();(s/'summary.json').write_text(json.dumps(row))
             self.assertEqual(prior_safety(runs,d,mode='keep',agent_consent=True),s.name)
@@ -91,6 +94,34 @@ class SafetyTests(unittest.TestCase):
             rehearsed=fixture();rehearsed['observations']['idleCapture']['verifiedAgentTap']=True
             (s/'summary.json').write_text(json.dumps(rehearsed))
             self.assertEqual(prior_safety(runs,d,agent_consent=True),'tv-a')
+
+    def test_standing_connect_and_teardown_preserve_pairing_and_restore_result(self):
+        found=dict(emulator=False,device='jarvis2',sdk='34',abi='armeabi-v7a',abiList=['armeabi-v7a','armeabi'],build='test')
+        opts=SimpleNamespace(no_capture=True,existing_wholphin='keep',dry_run_emulator=False,pair_file='test',agent_consent=True,expect_model=None)
+        address='192.168.9.23:45612';transient=LabError('Connection not accepted. Use the separate debugging port.')
+        for attempts,restored in (([None],True),([transient,None],False),([transient,transient],None),([LabError('Unpaired')],None)):
+            summary={'captureHarnessSha256':harness_digest(HERE),'emulatorProof':{'familySafety':'private'},'restored':restored}
+            with self.subTest(attempts=attempts),ExitStack() as mocks:
+                def mock(name,**kw):return mocks.enter_context(patch(name,**kw))
+                client=mock('adb_lab.AdbLab').return_value.__enter__.return_value
+                client.connect.side_effect=attempts
+                mock('tv_device.pair_file',return_value=(None,None,address))
+                mock('tv_device.identity',return_value=(True,found,''))
+                mock('tv_device.manifest',return_value=dict(packages={APP:'63'},settings={},musicVolume=1,wholphinVersion=TARGET))
+                mock('tv_update.Update');mock('adb_lab_playback.Playback');closed=mock('tv_internal.closed_endpoint')
+                delay=mock('time.sleep');stderr=mocks.enter_context(redirect_stderr(io.StringIO()))
+                for name in ('release','finish_family','DeviceTV'):mocks.enter_context(patch.object(h,name))
+                tv=h.DeviceTV.return_value;tv.found={};tv.ui_scale=(1,1);tv.initial_read.return_value=b''
+                with ExitStack() as session:
+                    if restored is None:
+                        with self.assertRaises(LabError):h.device_session(opts,HERE,HERE,session,summary,[])
+                    else:h.device_session(opts,HERE,HERE,session,summary,[])
+                client.pair.assert_not_called();closed.assert_not_called()
+                self.assertEqual(client.connect.call_count,len(attempts));client.connect.assert_called_with(address)
+                if len(attempts)==2:delay.assert_called_once_with(2)
+                else:delay.assert_not_called()
+                self.assertNotIn('Forget this PC',stderr.getvalue());self.assertIs(summary['restored'],restored)
+                if restored is not None:self.assertEqual(summary['debugEndpointAfterOff'],'standing-pairing-kept')
 
     def test_interlocks_precede_any_pairing_prompt_or_relay(self):
         args=['h','--device','--r24','--existing-wholphin','update','--no-capture','--frame-rate-match','leave']

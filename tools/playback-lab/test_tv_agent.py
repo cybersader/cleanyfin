@@ -58,6 +58,32 @@ class PairTests(unittest.TestCase):
             with patch('subprocess.run') as run,self.assertRaises((RuntimeError,ValueError)):pair_file(self.path)
             run.assert_not_called()
 
+    def test_standing_connect_only_discovery(self):
+        host='192.168.9.23';address=self.values['connect_endpoint']
+        row=f'=;en1;IPv4;adb-test;_adb-tls-connect._tcp;local;box.local;{host};45612;""\n'
+        noise=row.replace('IPv4','IPv6')+row.replace(host,'192.168.9.230')+row.replace('connect','pairing')
+        for records,ok in ((row+noise,True),(row+row,True),(noise,False),('',False),
+                           (row+row.replace('45612','45613'),False),(row.replace('45612','5555'),False)):
+            self.write(json.dumps(dict(standing=True,host=host)))
+            with self.subTest(records=records),patch('subprocess.run',return_value=Mock(stdout=records.encode())) as run:
+                if ok:self.assertEqual(pair_file(self.path),(None,None,address))
+                else:
+                    with self.assertRaises((RuntimeError,ValueError)):pair_file(self.path)
+                self.assertFalse(self.path.exists());self.assertEqual(run.call_count,1)
+                self.assertEqual(run.call_args.args[0],['avahi-browse','-rtp','_adb-tls-connect._tcp'])
+
+    def test_standing_requires_exact_shape_and_explicit_true(self):
+        address=self.values['connect_endpoint'];valid=dict(standing=True,connect_endpoint=address)
+        with patch('subprocess.run') as run:
+            self.write(json.dumps(valid));self.assertEqual(pair_file(self.path),(None,None,address));self.assertFalse(self.path.exists())
+            for invalid in (dict(valid,standing=1),dict(valid,standing='true'),dict(valid,standing=False),
+                            dict(valid,code='001234'),dict(valid,host='192.168.9.23'),dict(valid,connect_endpoint=123),
+                            dict(valid,connect_endpoint='192.168.9.23:5555'),dict(host='8.8.8.8',standing=True)):
+                self.write(json.dumps(invalid))
+                with self.assertRaises((ValueError,adb_lab.LabError)) as error:pair_file(self.path)
+                self.assertFalse(self.path.exists());self.assertNotIn('192.168',str(error.exception))
+            run.assert_not_called()
+
     def test_single_use_private_file(self):
         self.write(json.dumps(self.values))
         self.assertEqual(pair_file(self.path),tuple(self.values.values()))

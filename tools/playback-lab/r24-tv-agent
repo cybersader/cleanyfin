@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # No positional media, adb target, code or device options. Only the qualified family run.
 set -euo pipefail
+# A standing record opts into connect-only reuse; the same private file is consumed once.
 mode=update
 if [[ ${1-} == --existing-wholphin=keep ]]; then mode=keep; shift; fi
 if [[ $# != 3 || $1 != --pair-file || ! -n $2 || $3 != --agent-consent ]]; then

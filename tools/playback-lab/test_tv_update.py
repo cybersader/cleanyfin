@@ -12,6 +12,86 @@ NEW=Build(APP,TARGET,63,OFFICIAL_CERT)
 BASE=Profile(('A','B'),'B','synthetic')
 
 
+class SplitRelease(unittest.TestCase):
+    directory='/data/app/~~abc==/'+APP+'-ab==/'
+    names=('base.apk','split_config.armeabi_v7a.apk','split_config.en.apk','split_config.xhdpi.apk')
+
+    def setUp(self):
+        import io,zipfile
+        root=tempfile.TemporaryDirectory();self.addCleanup(root.cleanup);self.work=Path(root.name)
+        self.files={};self.identities={};self.pulled=[];self.checked=[]
+        self.paths=[self.directory+name for name in self.names]
+        for name in self.names:
+            data=io.BytesIO()
+            with zipfile.ZipFile(data,'w') as z:
+                z.writestr('AndroidManifest.xml',name)
+                if name==self.names[1]:z.writestr('lib/armeabi-v7a/libmpv.so',b'synthetic')
+            self.files[name]=data.getvalue();self.identities[name]=NEW
+        self.tv=Mock(found={'abi':'armeabi-v7a'});self.tv.adb.side_effect=self.adb
+
+    def adb(self,*args,timeout):
+        if args==('shell','pm','path',APP):return ''.join('package:'+p+'\n' for p in self.paths).encode()
+        op,src,local=args;self.assertEqual(op,'pull');self.assertIn(src,self.paths)
+        self.pulled.append(Path(src).name);local.write_bytes(self.files[self.pulled[-1]])
+
+    def run_tool(self,tool,*args):
+        name=self.pulled[-1];build=self.identities[name]
+        self.assertEqual(args[-1].read_bytes(),self.files[name]);self.checked.append((name,tool.name))
+        if tool.name=='apksigner':
+            self.assertEqual(args[:-1],('verify','--print-certs'))
+            return f'Signer #1 certificate SHA-256 digest: {build.certificate}\n'.encode()
+        self.assertEqual((tool.name,*args[:-1]),('aapt2','dump','badging'))
+        version=f" versionName='{build.version}'" if name=='base.apk' else " split='config'"
+        return f"package: name='{build.package}' versionCode='{build.code}'{version}\n".encode()
+
+    def inspect(self):
+        try:return installed_build(self.tv,self.work,Path('tools'),self.run_tool)
+        finally:self.assertEqual(list(self.work.iterdir()),[])
+
+    def test_complete_split_keep_rechecks_each_byte_without_install(self):
+        import json
+        from tv_update import check_keep
+        ui=Mock();ui.snapshot.return_value=BASE;ui.inventory.return_value=BASE.servers
+        receipt={};tx=Update(self.tv,ui,self.work,Path('tools'),self.run_tool,receipt)
+        tx.begin(None,{'wholphinVersion':TARGET,'packages':{APP:'63'}},authorized=True,mode='keep')
+        self.paths.reverse();tx.finish()
+        self.assertEqual(self.checked,[(name,tool) for name in self.names for tool in ('apksigner','aapt2')]*3)
+        self.assertEqual(receipt['beforeBuild'],receipt['afterKeepBuild'])
+        self.assertEqual(receipt['beforeBuild'],receipt['afterRestoreBuild'])
+        build=Build(**json.loads(json.dumps(receipt['beforeBuild'])))
+        check_keep(build,'armeabi-v7a')
+        with self.assertRaises(ValueError):check_keep(build,'x86_64')
+        with self.assertRaises(ValueError):check_upgrade(OLD,build,authorized=True)
+        with self.assertRaises(ValueError):check_upgrade(replace(OLD,split_abi='armeabi-v7a'),NEW,authorized=True)
+        self.files[self.names[-1]]=self.files[self.names[-2]]
+        with self.assertRaisesRegex(ValueError,'differs'):tx.finish()
+
+    def test_split_identity_is_checked_on_every_part(self):
+        for name in self.names:
+            for bad in (replace(NEW,package='other'),replace(NEW,code=62),replace(NEW,certificate='0'*64)):
+                with self.subTest(name=name,bad=bad),patch.dict(self.identities,{name:bad}),self.assertRaises(ValueError):self.inspect()
+        self.identities['base.apk']=replace(NEW,version='other')
+        with self.assertRaises(ValueError):self.inspect()
+
+    def test_split_requires_native_library_for_exact_abi(self):
+        self.tv.found['abi']='arm64-v8a'
+        with self.assertRaisesRegex(ValueError,'libmpv'):self.inspect()
+
+    def test_inventory_is_validated_before_pull(self):
+        base,split,*_=self.paths
+        for paths in ([],[split],[base,base],[base,split,split],[base,split.replace('~~abc','~~def')],
+                      [base,split.replace('/data/app','/data/user')],[base,split.replace('~~abc==','..')],
+                      [base,split.replace('split_config','unexpected')]):
+            self.paths=paths
+            with self.subTest(paths=paths),self.assertRaises(ValueError):self.inspect()
+        self.assertFalse(self.pulled)
+
+    def test_monolithic_digest_still_hashes_the_file(self):
+        import hashlib
+        self.paths=self.paths[:1]
+        self.assertEqual(self.inspect(),replace(NEW,sha256=hashlib.sha256(self.files['base.apk']).hexdigest()))
+
+
 class FamilyProtection(unittest.TestCase):
     def test_exact_update_scope_requires_flag_versions_and_matching_signer(self):
         check_upgrade(OLD,NEW,authorized=True)

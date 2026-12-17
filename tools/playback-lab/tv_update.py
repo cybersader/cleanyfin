@@ -3,12 +3,13 @@
 The Android package executable and its signing certificate are public program code. User
 settings may only come from Wholphin's visible controls, never its private files or database.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 from pathlib import Path
 import re
 import secrets
+import zipfile
 
 from tv_device import APP, ASSETS
 
@@ -24,16 +25,17 @@ class Build:
     code: int
     certificate: str
     sha256: str = ''
+    split_abi: str | None = None  # set only after verifying the complete package set
 
     @classmethod
     def inspect(cls,apk,tools,run):
         # apksigner's successful exit verifies the signed bytes, not just the manifest.
         certs=re.findall(rb'^Signer #[0-9]+ certificate SHA-256 digest: ([a-f0-9]{64})$',
                          run(tools/'apksigner','verify','--print-certs',apk),re.M)
-        pkg=re.search(rb"^package: name='([^']+)' versionCode='([0-9]+)' versionName='([^']+)'",
+        pkg=re.search(rb"^package: name='([^']+)' versionCode='([0-9]+)'(?: versionName='([^']*)')?",
                       run(tools/'aapt2','dump','badging',apk),re.M)
         if len(certs)!=1 or not pkg:raise ValueError('cannot establish a unique signed APK identity')
-        return cls(pkg[1].decode(),pkg[3].decode(),int(pkg[2]),certs[0].decode(),hashlib.sha256(apk.read_bytes()).hexdigest())
+        return cls(pkg[1].decode(),(pkg[3] or b'').decode(),int(pkg[2]),certs[0].decode(),hashlib.sha256(apk.read_bytes()).hexdigest())
 
 
 # Only reviewed GitHub release assets with the matching private rehearsal. A new
@@ -44,12 +46,17 @@ KEEP_RELEASES = {(TARGET,63): {abi:asset[1] for abi,asset in ASSETS.items()}}
 def check_keep(build,abi):
     if build.package!=APP or build.certificate!=OFFICIAL_CERT:raise ValueError('package or signer mismatch; refusing keep')
     expected=KEEP_RELEASES.get((build.version,build.code),{}).get(abi)
-    if not expected or build.sha256!=expected:
+    if build.split_abi is not None:
+        if ((build.version,build.code)!=(TARGET,63) or not expected or build.split_abi!=abi
+                or not re.fullmatch('[a-f0-9]{64}',build.sha256)):
+            raise ValueError('unverified split release or ABI; refusing keep')
+    elif not expected or build.sha256!=expected:
         raise ValueError(f'Wholphin {build.version} (code {build.code}) is not a pinned release for {abi}; no changes or downgrade')
 
 
 def check_upgrade(before,target,*,authorized):
     if not authorized:raise ValueError('family Wholphin requires the explicit update flag')
+    if before.split_abi is not None or target.split_abi is not None:raise ValueError('update requires monolithic APKs')
     if before.package!=APP or target.package!=APP:raise ValueError('package mismatch')
     if before.certificate!=target.certificate or target.certificate!=OFFICIAL_CERT:raise ValueError('signer mismatch; no reinstall fallback')
     if before.version not in ('1.0.9','1.0.9-0-g2d87d526') or before.code!=60:raise ValueError(f'Wholphin {before.version} is not the approved 1.0.9 update source; no downgrade')
@@ -66,16 +73,46 @@ def check_update_target(found,*,rehearsal):
     raise ValueError('family upgrade is restricted to the verified onn. userspace or its private rehearsal')
 
 
+PUBLIC = re.compile(r'/data/app/(?:(?!\.{1,2}/)[\w~+=.-]+/)*'+re.escape(APP)+
+                    r'-[\w~+=.-]+/(?:base|split_[A-Za-z0-9_.-]+)\.apk',re.ASCII)
+
+
+def public_apks(data):
+    """Validate the entire pm inventory before allowing even the first pull."""
+    paths=[]
+    for line in data.decode().splitlines():
+        if not line.startswith('package:') or not PUBLIC.fullmatch(line[8:]):
+            raise ValueError('unexpected public APK path')
+        paths.append(Path(line[8:]))
+    if (len({p.parent for p in paths})!=1 or len(set(paths))!=len(paths)
+            or not any(p.name=='base.apk' for p in paths)):
+        raise ValueError('installed public APK set not uniquely verified')
+    return sorted(paths)  # base first, then splits in stable filename order
+
+
 def installed_build(tv,work,tools,run):
     # Never read from /data/data, /data/user, shared preferences, profiles or a backup.
-    paths=tv.adb('shell','pm','path',APP,timeout=12).decode().splitlines()
-    bases=[line[8:] for line in paths if re.fullmatch(r'package:/data/app/(?:[\w~+=.-]+/)*'+re.escape(APP)+r'-[\w~+=.-]+/base\.apk',line)]
-    if len(paths)!=1 or len(bases)!=1:raise ValueError('installed base APK path not uniquely verified')
-    local=work/('installed-public-code-'+secrets.token_hex(8)+'.apk')
-    try:
-        tv.adb('pull',bases[0],local,timeout=60)
-        return Build.inspect(local,tools,run)
-    finally:local.unlink(missing_ok=True)
+    paths=public_apks(tv.adb('shell','pm','path',APP,timeout=12))
+    manifest=[];has_mpv=False
+    for path in paths:
+        local=work/('installed-public-code-'+secrets.token_hex(8)+'.apk')
+        try:
+            tv.adb('pull',str(path),local,timeout=60)
+            part=Build.inspect(local,tools,run)
+            if len(paths)==1:return part
+            abi=tv.found['abi']
+            if path.name=='base.apk':
+                base=part
+                if (base.version,base.code)!=(TARGET,63):raise ValueError('unexpected split release')
+            if part.package!=APP or part.certificate!=OFFICIAL_CERT or part.code!=base.code:
+                raise ValueError('split package, signer or version code mismatch')
+            with zipfile.ZipFile(local) as archive:
+                if f'lib/{abi}/libmpv.so' in archive.namelist():has_mpv=True
+            manifest.append((path.name,part.sha256))
+        finally:local.unlink(missing_ok=True)
+    if not has_mpv:raise ValueError('split release lacks libmpv for device ABI')
+    digest=hashlib.sha256(json.dumps(manifest,separators=(',',':')).encode()).hexdigest()
+    return replace(base,sha256=digest,split_abi=abi)
 
 
 class Redacted:

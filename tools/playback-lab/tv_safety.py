@@ -56,6 +56,7 @@ def safety_proof(row,digest,*,mode='update'):
         phase='afterKeep' if mode=='keep' else 'afterUpdate'
         old=Build(**f['beforeBuild']);new=Build(**f[phase+'Build'])
         if mode=='keep':
+            if old.split_abi is not None:return False  # guest must rehearse the pinned monolithic APK
             check_keep(old,'x86_64')
             if not (old==new and yes(f,'keptInPlace') and 'inPlaceUpdateReported' not in f and row.get('manifestDiff')==[]
                     and row['device'].get('abi')=='x86_64' and row.get('apkSha256')==old.sha256):return False

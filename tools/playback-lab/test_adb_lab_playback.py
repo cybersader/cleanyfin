@@ -115,6 +115,23 @@ class PlaybackScope(TestCase):
         for path in ('/data/user/0/'+APP+'/settings','/data/app/else/base.apk'):
             with self.assertRaises(LabError):self.p.run('pull',path,dst)
 
+    def test_split_sync_requires_current_single_directory_inventory(self):
+        directory='/data/app/~~ab==/'+APP+'-ab==/'
+        src=directory+'split_config.en.apk';dst=self.work/'public.apk'
+        self.lab.server.poll.return_value=None;self.lab.bin=['bwrap','--','/adb'];self.lab.target=['-s','synthetic']
+        pm=('shell','pm','path',APP)
+        self.p._call.return_value=f'package:{directory}base.apk\npackage:{src}\n'.encode()
+        self.p.run(*pm);self.p._call.return_value=b'4'
+        def sync(cmd,**kw):
+            self.assertEqual(cmd[-3:],['pull',src,'/transfer/split_config.en.apk'])
+            temp=Path(cmd[cmd.index('--bind')+1]);self.assertEqual(list(temp.iterdir()),[])
+            (temp/'split_config.en.apk').write_bytes(b'code')
+        with patch('adb_lab_playback.sp.run',side_effect=sync):self.p.run('pull',src,dst)
+        self.assertEqual(dst.read_bytes(),b'code');dst.unlink()
+        self.p._call.return_value=f'package:{directory}base.apk\npackage:/data/user/0/{APP}/split_config.en.apk\n'.encode()
+        with self.assertRaises(ValueError):self.p.run(*pm)
+        with self.assertRaises(LabError):self.p.run('pull',src,dst)
+
     def test_keep_allows_seed_only_on_empty_guest_and_never_reinstall(self):
         from hashlib import sha256
         app=self.work/'Wholphin-x86_64.apk';app.write_bytes(b'current')
