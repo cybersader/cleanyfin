@@ -32,7 +32,17 @@ class StockTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             port=Playback(Mock(),Path(w),guest=False,family=True);port.qualify('armeabi-v7a');port._call=Mock(return_value=b'')
             uuid='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';args=['shell','am','start','-n',ACT,'-a',APP+'.PLAYBACK','--es','itemId',uuid,'--es','userId',uuid,'--es','serverId',uuid,'--el','position','5480']
+            with self.assertRaises(LabError):port.run(*args)
+            lab=SimpleNamespace(items={'test':'a'*32},r24_layout='test',item='a'*32,pointer='b'*32,viewer=uuid,server_ref=uuid,
+                                r24_fixture={'sha256':'1'*64},r24_binding={'sha256':'2'*64,'itemId':uuid})
+            with self.assertRaises(LabError):port.bind_fixture(lab)
+            lab.r24_binding['sha256']='1'*64;port.bind_fixture(lab)
             port.run(*args);port._call.assert_called_once();port._call.reset_mock()
+            for index in (9,12,15):
+                changed=args[:];changed[index]=uuid.replace('a','c')
+                with self.assertRaises(LabError):port.run(*changed)
+                changed[6]='android.intent.action.VIEW'
+                with self.assertRaises(LabError):port.run(*changed[:-3])
             for i,bad in [(16,'--es'),(17,'offset'),(18,'20001'),(18,'-1'),(18,'5480; echo'),(6,'android.intent.action.VIEW'),(9,'not-a-uuid')]:
                 changed=args[:];changed[i]=bad
                 with self.assertRaises(LabError):port.run(*changed)

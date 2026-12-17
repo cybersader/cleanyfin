@@ -12,6 +12,7 @@ import fcntl
 import getpass
 import hashlib
 import ipaddress
+import json
 import os
 from pathlib import Path
 import re
@@ -83,8 +84,8 @@ def _run(args, *, data=None, timeout=12):
     return r.stdout
 
 
-def _spawn(stack, argv):
-    p = sp.Popen(['setpriv', '--pdeathsig', 'TERM', '--', *argv], stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL,
+def _spawn(stack, argv, *, stdin=sp.DEVNULL):
+    p = sp.Popen(['setpriv', '--pdeathsig', 'TERM', '--', *argv], stdin=stdin, stdout=sp.DEVNULL, stderr=sp.DEVNULL,
                  start_new_session=True, env={'PATH': '/usr/bin:/bin'})
     def close():
         for sig in (signal.SIGTERM, signal.SIGKILL):
@@ -108,6 +109,14 @@ def _wait(pred, proc):
             return
         time.sleep(.05)
     raise LabError('Private lab process failed to start.')
+
+
+def loopback_only(links):
+    return (len(links) in (1, 2) and links[0].get('ifname') == 'lo'
+            and links[0].get('link_type') == 'loopback' and 'UP' in links[0]['flags']
+            and (len(links) == 1 or (links[1].get('ifname') == 'tunl0' and links[1].get('link_type') == 'ipip'
+                 and links[1].get('operstate') == 'DOWN' and links[1].get('flags') == ['NOARP']
+                 and links[1].get('addr_info') == [] and links[1].get('address') == '0.0.0.0')))
 
 
 class AdbLab:
@@ -150,7 +159,10 @@ class AdbLab:
         _wait(lambda: os.readlink(f'/proc/{ns.pid}/ns/net') != os.readlink('/proc/self/ns/net'), ns)
         self.ns = ['nsenter', '--preserve-credentials', '-t', str(ns.pid), '-U', '-n', '--']
         _wait(lambda: b'127.0.0.1' in _run(self.ns + ['ip', '-4', 'addr', 'show', 'lo']), ns)
-        if _run(self.ns + ['ip', '-o', 'link', 'show']).count(b'\n') != 1:
+        # With ipip loaded the kernel creates tunl0 even in a new empty namespace.
+        # Accept only that dormant, unaddressed fallback in addition to loopback.
+        links = json.loads(_run(self.ns + ['ip', '-j', 'address', 'show']))
+        if not loopback_only(links):
             raise LabError('Expected a loopback-only namespace.')
         (self.tmp/'passwd').write_text('cleanyfin:x:0:0:Lab:/lab:/bin/false\n')
         sandbox = self.ns + ['bwrap', '--die-with-parent', '--unshare-uts', '--hostname', 'lab',
@@ -182,8 +194,11 @@ class AdbLab:
     def _relay(self, stack, host, port, local, *, outer=()):
         # Only the outside relay has a route. No DNS, broadcast, scan or USB.
         path = self.tmp/f'{local}.sock'
-        outside = _spawn(stack, [*outer, 'socat', f'UNIX-LISTEN:{path},fork,unlink-early,mode=0600',
-                                 f'TCP4:{host}:{port},connect-timeout=6'])
+        relay = Path(__file__).with_name('adb_relay.py')
+        read, write = os.pipe()
+        with os.fdopen(read, 'rb') as source, os.fdopen(write, 'wb') as target:
+            target.write(f'{host} {port}\n'.encode('ascii'))
+            outside = _spawn(stack, [*outer, 'python3', '-IB', str(relay), str(path)], stdin=source)
         _wait(path.is_socket, outside)
         inside = _spawn(stack, self.ns + ['socat', f'TCP4-LISTEN:{local},bind=127.0.0.1,reuseaddr,fork',
                                           f'UNIX-CONNECT:{path}'])
@@ -192,6 +207,7 @@ class AdbLab:
 
     def _receipt(self, *, harness=None):
         binding=b'wireless-pair-v1\0' + ADB_SHA.encode() + self.public + Path(__file__).read_bytes()
+        binding+=Path(__file__).with_name('adb_relay.py').read_bytes()
         if harness is not None:
             if not re.fullmatch('[0-9a-f]{64}',harness):raise LabError('Invalid harness digest.')
             binding+=b'\0tv-harness\0'+harness.encode()

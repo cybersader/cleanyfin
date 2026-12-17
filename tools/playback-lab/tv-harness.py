@@ -194,7 +194,8 @@ class TV:
                         ANDROID_USER_HOME=str(self.home/'.android'),
                         ANDROID_EMULATOR_HOME=str(self.home/'.android'),
                         ANDROID_AVD_HOME=str(self.home/'.android/avd'),
-                        XDG_RUNTIME_DIR=str(self.runtime),
+                        # Isolate only the audio servers. Never relocate desktop portals into scratch.
+                        PIPEWIRE_RUNTIME_DIR=str(self.runtime), PULSE_RUNTIME_PATH=str(self.runtime/'pulse'),
                         PULSE_SERVER='unix:'+str(self.runtime/'pulse/native'), PULSE_SINK=self.sink,
                         DBUS_SESSION_BUS_ADDRESS='unix:path=/dev/null',
                         DISPLAY='', ADB_MDNS_AUTO_CONNECT='0', ADB_LOCAL_TRANSPORT_MAX_PORT='0')
@@ -1566,12 +1567,16 @@ def device_session(opts,work,sdk,stack,summary,history):
         digest=harness_digest(HERE)
         if digest!=summary.get('captureHarnessSha256') or not summary.get('emulatorProof',{}).get('familySafety'):raise ValueError('safety proof no longer current; no device contacted')
         client=stack.enter_context(AdbLab());client._witnessed();client._witnessed(harness=digest)
-        with warnings.catch_warnings():
-            warnings.simplefilter('error',getpass.GetPassWarning)
-            pair,code,address=dev.connection({},input,getpass.getpass)
+        if opts.pair_file:
+            pair,code,address=dev.pair_file(opts.pair_file)
+        else:
+            with warnings.catch_warnings():
+                warnings.simplefilter('error',getpass.GetPassWarning)
+                pair,code,address=dev.connection({},input,getpass.getpass)
         client.pair(pair,code);del code;client.connect(address)
         tv=DeviceTV(work,sdk,stack,prefix=(),env=dev.env_without_secrets(os.environ),port=None,capture=capture)
         tv.bind(Playback(client,work,guest=False,family=bool(opts.existing_wholphin)))
+    tv.agent_consent=opts.agent_consent
     tv.host_history=history
     text=lambda *a:tv.adb(*a,timeout=30).decode(errors='replace')
     initial=lambda *a:tv.initial_read(*a).decode(errors='replace')
@@ -1605,9 +1610,16 @@ def device_session(opts,work,sdk,stack,summary,history):
             def closed():
                 from tv_internal import closed_endpoint
                 import select
-                print('Forget this PC under Paired devices (cleanyfin@lab), turn Wireless debugging OFF, then press Enter (2 minute limit).',file=sys.stderr,flush=True)
+                print('Forget this PC under Paired devices (cleanyfin@lab), turn Wireless debugging OFF'+
+                      ('. Checking for refusal for two minutes; no terminal input needed.' if opts.pair_file else ', then press Enter (2 minute limit).'),file=sys.stderr,flush=True)
                 status='unverified'
-                if sys.stdin.isatty() and select.select([sys.stdin],[],[],120)[0] and sys.stdin.readline():status=closed_endpoint(address)
+                if opts.pair_file:
+                    deadline=time.monotonic()+120
+                    while time.monotonic()<deadline:
+                        time.sleep(5)
+                        status=closed_endpoint(address)
+                        if status=='refused':break
+                elif sys.stdin.isatty() and select.select([sys.stdin],[],[],120)[0] and sys.stdin.readline():status=closed_endpoint(address)
                 summary['debugEndpointAfterOff']=status
                 if status!='refused':summary['restored']=False
             stack.callback(closed)
@@ -1968,7 +1980,9 @@ def main():
     parser.add_argument('--layout',choices=('mp4-h264-eac351','mkv-h264-ac351','mkv-h264-eac351'))
     parser.add_argument('--jellyfin',choices=('12.4','10.11'),help='R24 default: 12.4; legacy AAC default: 10.11')
     box=parser.add_argument_group('real TV box (HDMI capture adapter on this PC)')
-    box.add_argument('--device',action='store_true',help='measure the Google TV box over wireless debugging; pairing details are prompted or read from CLEANYFIN_TV_PAIR, CLEANYFIN_TV_CODE, CLEANYFIN_TV_CONNECT for this run only')
+    box.add_argument('--device',action='store_true',help='measure the Google TV box over Wireless debugging; prompt privately by default')
+    box.add_argument('--pair-file',type=Path,help='consume a single-use mode-0600 JSON file instead of prompting')
+    box.add_argument('--agent-consent',action='store_true',help='approve only a verified stock projection prompt for this run’s exact helper')
     box.add_argument('--existing-wholphin',choices=('update',),help='explicit signed 1.0.9 to 1.1.2 in-place update; requires separate preservation rehearsal')
     box.add_argument('--no-capture',action='store_true',help='synthetic Android screenrecord + decoded mpv PCM file, not HDMI output')
     box.add_argument('--preflight',action='store_true',help='list local capture adapters; no adb or device connection')
@@ -1982,6 +1996,11 @@ def main():
     box.add_argument('--frame-rate-match',choices=('leave','never','seamless','always'),default='never',help='box "match content frame rate" for the run (default never: a constant 60 Hz signal for the adapter; restored afterwards)')
     box.add_argument('--after',choices=('keep','uninstall'),help='Wholphin at the end, if the harness installed it (default: ask; keep)')
     opts=parser.parse_args()
+    if opts.pair_file and (opts.dry_run_emulator or not opts.device or not opts.existing_wholphin or opts.preflight):
+        parser.error('--pair-file requires the physical family-update run')
+    if opts.agent_consent and (not opts.existing_wholphin or opts.lab_removal_only or opts.private_transport_only or
+                               not (opts.family_safety_only if opts.dry_run_emulator else opts.pair_file)):
+        parser.error('--agent-consent requires the family safety rehearsal or physical --pair-file update')
     if opts.private_transport_only and (opts.family_safety_only or opts.lab_removal_only or not (opts.device and opts.dry_run_emulator and opts.existing_wholphin and opts.no_capture and opts.r24)):parser.error('transport probe requires the private update emulator')
     if opts.family_safety_only and (opts.lab_removal_only or not (opts.device and opts.dry_run_emulator and opts.existing_wholphin and opts.no_capture and opts.r24)):parser.error('family safety rehearsal requires a private update emulator')
     if opts.lab_removal_only and not (opts.device and opts.dry_run_emulator and opts.existing_wholphin and opts.no_capture and opts.r24):parser.error('standalone removal requires the private signed-update rehearsal')
@@ -2016,7 +2035,7 @@ def main():
         digest=harness_digest(HERE)
         if not opts.dry_run_emulator:
             runs=HERE.parents[1]/'delivery/evidence/runs'
-            try:proof={'familySafety':prior_safety(runs,digest)}
+            try:proof={'familySafety':prior_safety(runs,digest,agent_consent=opts.agent_consent)}
             except ValueError as exc:parser.error(str(exc))
     if opts.r24:
         from tv_device import ASSETS
@@ -2041,7 +2060,7 @@ def main():
     if opts.private_transport_only:summary.update(mode='private-transport-only',recording='no capture takes; synthetic fixture barcode observations only')
     if opts.family_safety_only:summary.update(mode='family-safety-only',recording='short idle capture on synthetic lab profile; no movie or R24 measurement')
     if opts.lab_removal_only:summary.update(mode='lab-removal-only',recording='none; private stock server cleanup only')
-    from tv_safety import PlannedSafetyStop
+    from tv_safety import PlannedSafetyStop,remove_scratch
     from collections import deque
     raw=summary['observations']={};row=None;error=None;peak=0;over=threading.Event();done=threading.Event()
     history=deque(maxlen=5);worst_io=host_health()
@@ -2125,6 +2144,10 @@ def main():
             row=lab.stub_register()['rows'][0];row['controls']=[];row['status']='experimental'
             raw['milestone']='Wholphin login, enrollment and MPV settings'
             if getattr(tv,'family',None):
+                tv.transport.bind_fixture(lab)
+                summary['playbackPolicy']={'syntheticOnly':True,'layout':opts.layout,
+                    'allowed':'generated test pattern and its filtered pointer, lab viewer and server only',
+                    'fixtureSha256':summary['fixtureSha256']}
                 name='Cleanyfin Lab '+uid
                 cfg=lab.api('/System/Configuration',user=lab.admin);cfg['ServerName']=name;lab.api('/System/Configuration','POST',cfg,user=lab.admin)
                 if lab.api('/System/Info/Public').get('ServerName')!=name:raise RuntimeError('unique lab server identity not verified')
@@ -2192,7 +2215,7 @@ def main():
         if emu is not None and hasattr(emu,'emu'):summary['emulatorExited']=emu.emu.poll() is not None
         if 'label' in locals():summary['ownedContainersRemaining']=len(run(docker,'ps','-aq','--filter','label='+label).split())
         if opts.keep:summary['privateScratch']=str(work)
-        else:shutil.rmtree(work)
+        elif not remove_scratch(work):error='Scratch ownership or mount check failed; cleanup refused'
         summary['scratchRemoved']=not work.exists()
     if opts.no_capture and harness_digest(HERE)!=digest:error=error or 'harness changed during rehearsal; cannot arm a physical run'
     summary.update(elapsedSeconds=round(time.monotonic()-start,1),blocker=error)

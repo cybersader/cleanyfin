@@ -60,12 +60,18 @@ The [completed ordinary MP4 rehearsal](../../delivery/evidence/runs/tv-20261126T
 
 - Model `onn 4K Pro Streaming Device` (jarvis2), Android 14 (SDK 34), patch 2026-06-01, Amlogic S905X5M.
 - **32-bit userspace** (`armeabi-v7a`): install `Wholphin-armeabi-v7a.apk`, not arm64.
-- The read-only probe used Wireless debugging. Do not pair for playback yet. When authorized, use only the displayed explicit endpoints and enter the pairing code at the private prompt; no discovery or code in a command.
+- The read-only probe used Wireless debugging. Use only the two displayed endpoints and a private prompt or single-use file, never discovery or values in a command. Follow the [operator runbook](common-formats-2026-11-24/04-tv-test-runbook.md#operator-assisted-wireless-debugging-explicit-opt-in-only) for the signed family update, manual default and explicitly delegated consent.
 - Legacy unencrypted adb was also open on port 5555. Turn it off after testing.
 - The family's own Wholphin (1.0.9) and Jellyfin Android TV (0.20.0) are installed. A future family run requires a signer-verified in-place update, never clear/uninstall/reinstall.
 - Output is 4K at 59.94 Hz; `encoded_surround_output=1`.
 
 The [signed-in update rehearsal](../../delivery/evidence/runs/tv-20261126T062510Z-327a0f1ff3/summary.json) verified a complete visible 1.0.9 baseline and installed 1.1.2 in place. After the update the emulator displayed **Select Server**, not authenticated Home. It showed the synthetic server, but did not prove preservation of the active user or settings. The only package-manifest difference was the expected version increase. No household playback or upgrade is released by this result.
+
+### Rehearsing delegated screen sharing
+
+`tv-consent-rehearsal.py --agent-consent` tests the guarded tap on a fresh, offline Android TV guest with no account or media. The [stock callback result](../../delivery/evidence/runs/tv-consent-20261217T011920Z-ea2abd9648/summary.json) shows a verified tap, a fresh stereo recorder, closure and cleanup. This is not a household release check. A SystemUI window alone is not enough: the focused activity must also match Android MediaProjection, and the title and warning must both identify the full short helper label. English stock layouts only. The API 36 guest exercised **Share screen**, not the Android 14 box’s possible **Start now** variant.
+
+Physical automated consent requires **two current checks**: the signed-update, interrupted-idle-recording and restore rehearsal with `--agent-consent`, and the private wireless pairing proof for the exact code, pinned executable and neutral key. Neither demonstrates household playback. In the actual run, `playbackPolicy` identifies the generated source by SHA-256. The playback adapter restricts both playback and resume intents to that source or its filtered pointer on the disposable server and viewer. No family media is selected. The owner still manages Wireless debugging and forgetting the pairing.
 
 ## Outside tools worth knowing (owner-flagged, 2026-11-25)
 

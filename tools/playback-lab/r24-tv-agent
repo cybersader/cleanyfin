@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# No positional media, adb target, code or device options. Only the qualified family run.
+set -euo pipefail
+if [[ $# != 3 || $1 != --pair-file || ! -n $2 || $3 != --agent-consent ]]; then
+    printf '%s\n' 'Usage: r24-tv-agent --pair-file PATH --agent-consent' >&2
+    exit 2
+fi
+here=$(cd -- "$(dirname -- "$0")" && pwd)
+exec heavy-run --unit-slice heavy-builds.slice --max-runtime 14400 --term-grace 900 --label cleanyfin-tv-r24 -- \
+    python3 -BEP "$here/tv-harness.py" --device --r24 --no-capture --frame-rate-match leave \
+    --jellyfin 12.4 --existing-wholphin update --pair-file "$2" --agent-consent </dev/null

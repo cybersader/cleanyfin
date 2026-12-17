@@ -6,6 +6,22 @@ import time
 from tv_update import Build, check_upgrade
 
 
+def remove_scratch(work):
+    """Only a direct, owned mkdtemp child, with no mounts at or under it."""
+    import os
+    from pathlib import Path
+    import shutil
+    import tempfile
+    if (work.parent.resolve()!=Path(tempfile.gettempdir()).resolve() or work.is_symlink() or
+            not re.fullmatch(r'cleanyfin-tv-[a-z0-9_]{8}',work.name) or work.stat().st_uid!=os.getuid()):return False
+    root=work.resolve()
+    for line in Path('/proc/self/mountinfo').read_text().splitlines():
+        mount=Path(re.sub(r'\\([0-7]{3})',lambda m:chr(int(m[1],8)),line.split()[4]))
+        if mount.is_relative_to(root):return False
+    shutil.rmtree(work)
+    return not work.exists()
+
+
 class PlannedSafetyStop(Exception):pass
 
 
@@ -46,9 +62,11 @@ def safety_proof(row,digest):
         and r.get('wholphinAbsentBefore') is False and yes(r,'combinedCleanupVerified','screenrecordAbsentBefore','helperAbsentBefore','stop','revoke-audio','remove','helperAbsentAfter','screenrecordRemoved'))
 
 
-def prior_safety(runs,digest):
+def prior_safety(runs,digest,*,agent_consent=False):
     for path in sorted(runs.glob('tv-*/summary.json'),reverse=True):
         try:
-            if safety_proof(json.loads(path.read_bytes()),digest):return path.parent.name
+            row=json.loads(path.read_bytes())
+            if agent_consent and row.get('observations',{}).get('idleCapture',{}).get('verifiedAgentTap') is not True:continue
+            if safety_proof(row,digest):return path.parent.name
         except (ValueError,TypeError,OSError,AttributeError):continue
     raise ValueError('No current signed-update, consent and full restoration rehearsal; no device contacted')
