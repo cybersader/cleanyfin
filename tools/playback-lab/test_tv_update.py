@@ -12,6 +12,116 @@ NEW=Build(APP,TARGET,63,OFFICIAL_CERT)
 BASE=Profile(('A','B'),'B','synthetic')
 
 
+class VerboseLogging(unittest.TestCase):
+    def setUp(self):
+        from tv_family_ui import FamilyUI
+        self.on=False;self.screen=Mock();self.ui=FamilyUI(self.screen)
+        self.ui.lab_name='Cleanyfin Lab 0123456789';self.ui.lab_user='one'
+        self.ui.focus_profile=Mock(return_value=(self.ui.lab_name,self.ui.lab_user));self.ui.select_user=Mock()
+        self.ui.inventory=Mock(return_value=BASE.servers);self.ui.server_entries=Mock(return_value=BASE.servers)
+        self.ui.read_backend=Mock(return_value='MPV')
+        self.ui.read_settings=Mock(side_effect=[('MPV','speed=1'),('MPV','hwdec=no'),('MPV','speed=1')])
+        self.tx=Update(self.screen.tv,self.ui,None,None,None,{'keptInPlace':True,'liveLabProfileVerified':True})
+        self.screen.tv.family=self.tx;self.tx.original=BASE;self.tx.lab_added=True;self.tx.check=Mock()
+        self.screen.tree.side_effect=self.switch
+        self.screen.key.side_effect=self.toggle
+
+    def switch(self):
+        import xml.etree.ElementTree as ET
+        # The release's focusable parent is always unchecked, even when ON.
+        attrs=dict(package=APP,enabled='true',clickable='true',checkable='true')
+        row=ET.Element('node',dict(attrs,focused='true',checked='false'))
+        ET.SubElement(row,'node',dict(package=APP,text='Verbose logging'))
+        ET.SubElement(row,'node',dict(attrs,checked=str(self.on).lower()))
+        return list(row.iter())
+
+    def toggle(self,key):
+        self.assertEqual(key,'DPAD_CENTER');self.on=not self.on
+
+    def assert_round_trip(self,original):
+        self.on=original
+        self.tx.start_settings();self.tx.enable_logging('hwdec=no');self.assertTrue(self.on)
+        self.tx.finish();self.assertIs(self.on,original)
+        self.assertEqual(self.screen.key.call_count,0 if original else 2)
+        self.assertEqual(self.ui.focus_profile.call_count,4)  # before + after restart, twice
+        proof=self.tx.receipt;self.assertIs(proof['labSettingsBefore']['verboseLogging'],original)
+        self.assertEqual(proof['labSettingsBefore'],proof['labSettingsAfter'])
+        self.assertTrue(proof['verboseLoggingRestored']);self.assertNotIn('speed=1',str(proof))
+
+    def test_off_enabled_then_restored(self):self.assert_round_trip(False)
+
+    def test_on_left_alone(self):self.assert_round_trip(True)
+
+    def test_missing_ambiguous_or_disabled_switch_never_pressed(self):
+        self.tx.start_settings();self.screen.tree.side_effect=None
+        for change in ('absent','duplicate','disabled','invalid','multiple-focus','duplicate-label'):
+            with self.subTest(change=change):
+                row,label,switch=self.switch()
+                if change=='absent':row.remove(switch)
+                if change=='duplicate':row.append(switch)
+                if change=='disabled':switch.set('enabled','false')
+                if change=='invalid':switch.set('checked','unknown')
+                if change=='multiple-focus':switch.set('focused','true')
+                if change=='duplicate-label':row.append(label)
+                self.screen.tree.return_value=list(row.iter())
+                with self.assertRaises(ValueError):self.tx.enable_logging('hwdec=no')
+                self.assertIsNone(self.tx.verbose_before);self.screen.key.assert_not_called()
+
+    def test_no_verified_lab_or_restart_in_household_refuses_before_settings(self):
+        del self.tx.receipt['liveLabProfileVerified']
+        with self.assertRaises(ValueError):self.tx.start_settings()
+        self.ui.read_backend.assert_not_called()
+        self.tx.receipt['liveLabProfileVerified']=True;self.tx.start_settings()
+        self.ui.focus_profile.return_value=(BASE.active,BASE.user)
+        with self.assertRaises(ValueError):self.tx.enable_logging('hwdec=no')
+        self.screen.enter_advanced.assert_not_called();self.screen.key.assert_not_called()
+
+    def test_compare_before_toggle_refuses_drift(self):
+        self.tx.start_settings();off=self.switch();self.on=True;self.screen.tree.side_effect=[off,self.switch()]
+        with self.assertRaisesRegex(ValueError,'before toggle'):self.tx.enable_logging('hwdec=no')
+        self.screen.key.assert_not_called()
+
+    def test_lost_toggle_reply_still_unwinds(self):
+        self.tx.start_settings()
+        def lost(key):self.toggle(key);raise RuntimeError('lost reply')
+        self.screen.key.side_effect=lost
+        with self.assertRaises(RuntimeError):self.tx.enable_logging('hwdec=no')
+        self.assertTrue(self.on);self.screen.key.side_effect=self.toggle
+        self.ui.read_settings.side_effect=[('MPV','speed=1')]
+        self.tx.finish();self.assertFalse(self.on);self.assertTrue(self.tx.receipt['verboseLoggingRestored'])
+
+    def test_setup_rejects_logging_lost_across_restart(self):
+        self.tx.start_settings();self.ui.read_verbose=Mock(return_value=False)
+        with self.assertRaisesRegex(ValueError,'after restart'):self.tx.enable_logging('hwdec=no')
+        self.ui.read_settings.assert_called_once_with(at_backend=True)
+
+    def test_setup_rejects_mpv_drift_after_restart_and_rolls_back(self):
+        self.ui.read_settings.side_effect=[('MPV',''),('MPV','wrong=1'),('MPV','')]
+        self.tx.start_settings()
+        with self.assertRaisesRegex(ValueError,'after restart'):self.tx.enable_logging('hwdec=no')
+        self.ui.read_settings.assert_called_with(from_verbose=True)
+        self.tx.finish();self.assertFalse(self.on);self.assertTrue(self.tx.receipt['verboseLoggingRestored'])
+
+    def assert_logging_restored_after_error(self,stage):
+        self.tx.start_settings();self.tx.enable_logging('hwdec=no')
+        stage.side_effect=RuntimeError('player failure')
+        with self.assertRaises(RuntimeError):self.tx.finish()
+        self.assertFalse(self.on);self.assertTrue(self.tx.receipt['verboseLoggingRestored'])
+        self.assertNotIn('labSettingsAfter',self.tx.receipt);self.tx.check.assert_not_called()
+
+    def test_mpv_failure_cannot_skip_logging_restore(self):self.assert_logging_restored_after_error(self.ui.read_settings)
+
+    def test_backend_failure_cannot_skip_logging_restore(self):self.assert_logging_restored_after_error(self.ui.read_backend)
+
+    def test_restore_must_persist_or_stop_before_leaving_lab(self):
+        self.tx.start_settings();self.tx.enable_logging('hwdec=no')
+        self.ui.read_verbose=Mock(return_value=True)  # both before toggle and after restart
+        with self.assertRaisesRegex(ValueError,'after restart'):self.tx.finish()
+        self.screen.tv.adb.assert_called_once_with('shell','am','force-stop',APP)
+        self.ui.inventory.assert_not_called();self.assertNotIn('verboseLoggingRestored',self.tx.receipt)
+        self.assertNotIn('labSettingsAfter',self.tx.receipt);self.tx.check.assert_not_called()
+
+
 class SplitRelease(unittest.TestCase):
     directory='/data/app/~~abc==/'+APP+'-ab==/'
     names=('base.apk','split_config.armeabi_v7a.apk','split_config.en.apk','split_config.xhdpi.apk')
@@ -107,7 +217,7 @@ class FamilyProtection(unittest.TestCase):
         manifest={'wholphinVersion':TARGET,'packages':{APP:'63'}}
         with patch('tv_update.installed_build',return_value=build) as inspect:
             tx.begin(None,manifest,authorized=True,mode='keep');tx.lab_added=True;tx.finish()
-        tv.adb.assert_not_called();self.assertEqual(inspect.call_count,3);ui.restore.assert_called_once_with(BASE,None,None)
+        tv.adb.assert_not_called();self.assertEqual(inspect.call_count,3);ui.restore.assert_called_once_with(BASE,None,None,None)
         self.assertTrue(receipt['keptInPlace']);self.assertNotIn('inPlaceUpdateReported',receipt)
         self.assertEqual(receipt['afterKeepBuild'],receipt['afterRestoreBuild']);self.assertTrue(receipt['visibleStateRestored'])
 
@@ -148,7 +258,7 @@ class FamilyProtection(unittest.TestCase):
         with patch('tv_update.installed_build',side_effect=[OLD,NEW,NEW]),patch.object(Build,'inspect',return_value=NEW):
             tx.begin('test.apk',manifest,authorized=True);tx.lab_added=True;tx.finish()
         tv.adb.assert_called_once_with('install','-r','--no-streaming','test.apk',timeout=240)
-        ui.restore.assert_called_once_with(BASE,None,None);self.assertTrue(receipt['visibleStateRestored'])
+        ui.restore.assert_called_once_with(BASE,None,None,None);self.assertTrue(receipt['visibleStateRestored'])
         self.assertEqual(receipt['beforeUI']['servers'],receipt['afterUpdate']['servers']);self.assertEqual(receipt['afterUpdate'],receipt['afterRestore'])
         ui.snapshot.assert_called_once();self.assertEqual(ui.inventory.call_count,2);self.assertIn('re-select',receipt['expectedDifference'])
 
@@ -220,20 +330,23 @@ class FamilyProtection(unittest.TestCase):
             with self.assertRaises(ValueError):private_labels(BASE,root)
 
     def test_lab_baseline_from_active_test_profile_not_preupgrade_family_options(self):
-        tx=Update(Mock(),Mock(),None,None,None,{});tx.original=BASE;tx.ui.read_backend.return_value='MPV';tx.ui.read_settings.return_value=('MPV','speed=1')
+        tx=Update(Mock(),Mock(),None,None,None,{'liveLabProfileVerified':True});tx.original=BASE;tx.lab_added=True
+        tx.ui.read_backend.return_value='MPV';tx.ui.read_settings.return_value=('MPV','speed=1')
         tx.start_settings();self.assertEqual(tx.lab_settings.options,'speed=1');self.assertFalse(hasattr(tx.original,'options'))
         tx.tv.transport.bind_original_options.assert_called_once_with(tx.lab_settings)
         self.assertEqual(set(tx.receipt['labSettingsBefore']),{'options','backend'});self.assertNotIn('speed=1',str(tx.receipt))
 
     def test_change_rechecks_focused_backend_and_restarts_for_persistence(self):
         from tv_family_ui import FamilyUI
-        family=FamilyUI(Mock());family.restart=Mock();s=family.ui
+        family=FamilyUI(Mock());s=family.ui;family.lab_name='Lab';family.lab_user='one'
+        family.tv.family.receipt={'liveLabProfileVerified':True}
+        family.focus_profile=Mock(return_value=('Lab','one'));family.select_user=Mock()
         s.focus_backend.return_value='MPV'
         with self.assertRaises(ValueError):family.change_backend('ExoPlayer','MPV')
-        s.key.assert_not_called();family.restart.assert_not_called()
+        s.key.assert_not_called();family.focus_profile.assert_not_called()
         s.focus_backend.side_effect=['ExoPlayer','ExoPlayer']
         with self.assertRaises(ValueError):family.change_backend('ExoPlayer','MPV')
-        family.restart.assert_called_once();s.enter_advanced.assert_called_once()
+        family.focus_profile.assert_called_once_with();s.enter_advanced.assert_called_once()
 
     def test_restore_reuses_editor_but_never_skips_persisted_readback(self):
         from tv_family_ui import FamilyUI

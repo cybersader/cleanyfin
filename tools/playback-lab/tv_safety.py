@@ -3,7 +3,7 @@ from contextlib import ExitStack
 import json
 import re
 import time
-from tv_update import Build, check_keep, check_upgrade
+from tv_update import Build, MPV_LOG_LEVEL, check_keep, check_upgrade
 
 
 def remove_scratch(work):
@@ -66,8 +66,12 @@ def safety_proof(row,digest,*,mode='update'):
     except (KeyError,ValueError,TypeError):return False
     return bool(yes(f,'authenticatedSyntheticSession','syntheticBaselineSeeded','liveLabProfileVerified','restoreAttempted','exactLabDeleteActivated','labAbsentAfter','visibleStateRestored')
         and hashes(before,('servers','active','user')) and before['servers']==f.get(phase,{}).get('servers')==f.get('afterRestore',{}).get('servers')
-        and f[phase+'Build']==f.get('afterRestoreBuild') and hashes(settings,('backend','options')) and settings==f.get('labSettingsAfter')
-        and o.get('verifiedSettings',{}).get('backend')=='MPV' and o.get('verifiedSettings',{}).get('mpvOptions')
+        and f[phase+'Build']==f.get('afterRestoreBuild') and isinstance(settings,dict) and type(settings.get('verboseLogging')) is bool
+        and hashes({k:v for k,v in settings.items() if k!='verboseLogging'},('backend','options'))
+        and settings==f.get('labSettingsAfter') and f['labSettingsAfter']['verboseLogging'] is settings['verboseLogging']
+        and yes(f,'verboseLoggingRestored') and yes(o.get('verifiedSettings',{}),'verboseLogging')
+        and o['verifiedSettings'].get('backend')=='MPV' and isinstance(o['verifiedSettings'].get('mpvOptions'),list)
+        and MPV_LOG_LEVEL in o['verifiedSettings']['mpvOptions']
         and yes(o,'interruptedRecordingRemoved','familyTransactionUnwound') and yes(o.get('idleCapture',{}),'freshProjectionCallback','videoRemoved')
         and r.get('wholphinAbsentBefore') is False and yes(r,'combinedCleanupVerified','screenrecordAbsentBefore','helperAbsentBefore','stop','revoke-audio','remove','helperAbsentAfter','screenrecordRemoved'))
 

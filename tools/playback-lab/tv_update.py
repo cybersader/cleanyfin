@@ -170,6 +170,7 @@ class Update:
     def __init__(self,tv,ui,work,tools,run,receipt):
         self.tv,self.ui,self.work,self.tools,self.run,self.receipt=tv,ui,work,tools,run,receipt
         self.original=None;self.target=None;self.salt=secrets.token_bytes(32);self.lab_added=False
+        self.verbose_before=None
 
     def begin(self,apk,manifest,*,authorized,mode='update'):
         if not authorized or mode not in ('update','keep'):raise ValueError('family operation not requested')
@@ -207,16 +208,31 @@ class Update:
 
     def start_settings(self):
         # Called only after the lab server has independently witnessed its signed-in session.
+        if not self.lab_added or self.receipt.get('liveLabProfileVerified') is not True or hasattr(self,'lab_backend'):
+            raise ValueError('expected a new verified lab session')
         backend=self.ui.read_backend();self.lab_backend=backend
         if backend=='ExoPlayer':self.ui.change_backend(backend,'MPV')
         observed,options=self.ui.read_settings(at_backend=True)
         if observed!='MPV':raise ValueError('lab MPV backend not verified')
         self.lab_settings=PlayerSettings(backend,options).validate()
         self.tv.transport.bind_original_options(self.lab_settings)
-        self.receipt['labSettingsBefore']={k:self.lab_settings.proof(self.salt)[k] for k in ('backend','options')}
+        self.receipt['labSettingsBefore']=self.lab_settings.proof(self.salt)
         # Leave the verified editor open for setup's compare-before-write.
+
+    def enable_logging(self,options):
+        if not self.lab_added or self.receipt.get('liveLabProfileVerified') is not True or not hasattr(self,'lab_settings') or self.verbose_before is not None:
+            raise ValueError('expected verified lab settings before logging')
+        before=self.ui.read_verbose()
+        if type(before) is not bool:raise ValueError('unreadable Verbose logging switch')
+        # Arm rollback before the first possible press, including lost replies.
+        self.verbose_before=before
+        self.receipt['labSettingsBefore']['verboseLogging']=before
+        self.ui.set_verbose(before,True)
+        # The restart left Verbose logging focused, below Playback Backend.
+        if self.ui.read_settings(from_verbose=True)!=('MPV',options):
+            raise ValueError('MPV settings not verified after restart')
 
     def finish(self):
         if not (self.receipt.get('inPlaceUpdateReported') or self.receipt.get('keptInPlace')):return
-        if self.lab_added:self.ui.restore(self.original,getattr(self,'lab_settings',None),getattr(self,'lab_backend',None))
+        if self.lab_added:self.ui.restore(self.original,getattr(self,'lab_settings',None),getattr(self,'lab_backend',None),self.verbose_before)
         self.check('afterRestore');self.receipt['visibleStateRestored']=True

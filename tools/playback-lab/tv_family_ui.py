@@ -209,8 +209,46 @@ class FamilyUI:
         self.select_user(self.lab_name,user)
         self.tv.family.receipt['liveLabProfileVerified']=True
 
+    def lab_advanced(self):
+        # A restart can land on a different Home. Never infer the active profile
+        # from a previous session, even when restoring the app-wide switch.
+        if not self.lab_user or not self.lab_name or self.tv.family.receipt.get('liveLabProfileVerified') is not True:
+            raise ValueError('lab profile not verified')
+        if self.focus_profile()!=(self.lab_name,self.lab_user):raise ValueError('not in owned lab profile')
+        self.select_user(self.lab_name,self.lab_user)
+        self.ui.enter_advanced()
+
+    def focus_verbose(self,cap=42):
+        for i in range(cap+1):
+            nodes=self.ui.tree();focus=[n for n in nodes if n.get('focused')=='true']
+            if len(focus)!=1 or focus[0].get('package')!=APP:raise ValueError('ambiguous settings focus')
+            row=focus[0]
+            if 'Verbose logging' in labels(row.iter()):
+                # 1.1.2 exposes both the focused row and its nested switch as
+                # checkable. The row stays unchecked even when logging is ON.
+                switches=[n for n in row.iter() if n is not row and n.get('checkable')=='true']
+                if (labels(nodes).count('Verbose logging')!=1 or len(switches)!=1 or switches[0].get('package')!=APP
+                        or any(n.get(k)!='true' for n in (row,switches[0]) for k in ('enabled','clickable','checkable'))
+                        or switches[0].get('checked') not in ('true','false')):
+                    raise ValueError('ambiguous Verbose logging switch')
+                return switches[0].get('checked')=='true'
+            if i<cap:self.ui.key('DPAD_DOWN')
+        raise ValueError('Verbose logging switch not focused')
+
+    def read_verbose(self):
+        self.lab_advanced();return self.focus_verbose()
+
+    def set_verbose(self,current,target):
+        if type(target) is not bool or self.focus_verbose(cap=0) is not current:
+            raise ValueError('Verbose logging changed before toggle')
+        if current is not target:
+            self.ui.key('DPAD_CENTER')
+            if self.focus_verbose(cap=0) is not target:raise ValueError('Verbose logging change not confirmed')
+        if self.read_verbose() is not target:raise ValueError('Verbose logging not verified after restart')
+        return target
+
     def read_backend(self):
-        self.restart();self.ui.enter_advanced();return self.ui.focus_backend()
+        self.lab_advanced();return self.ui.focus_backend()
 
     def change_backend(self,expected,target):
         # read_backend left this row focused. Recheck it in place before activating it,
@@ -219,8 +257,9 @@ class FamilyUI:
         self.ui.key('DPAD_CENTER');self.ui.wait_label('Prefer MPV');self.ui.dpad(target,cap=5)
         if self.read_backend()!=target:raise ValueError('backend change not verified')
 
-    def read_settings(self,*,at_backend=False):
-        backend=self.ui.focus_backend(cap=0) if at_backend else self.read_backend()
+    def read_settings(self,*,at_backend=False,from_verbose=False):
+        if from_verbose:backend=self.ui.focus_backend(step='DPAD_UP')
+        else:backend=self.ui.focus_backend(cap=0) if at_backend else self.read_backend()
         if backend!='MPV':raise ValueError('lab options not accessible')
         self.ui.dpad('Edit mpv.conf');self.ui.wait_label('Save')
         return backend,self.ui.editor_options()
@@ -259,25 +298,33 @@ class FamilyUI:
         if self.inventory()!=original.servers:raise ValueError('server list changed before lab setup')
         self.lab_name=name
 
-    def restore(self,original,baseline,original_backend):
+    def restore(self,original,baseline,original_backend,verbose_before=None):
+        receipt=self.tv.family.receipt
         try:
-            if original_backend is not None:
-                server,user=self.focus_profile()
-                if (server,user)!=(self.lab_name,self.lab_user):raise ValueError('not in owned lab profile')
-                self.select_user(server,user)
-                try:
-                    if baseline is not None:
-                        _,options=self.read_settings()
-                        if options!=baseline.options:
-                            self.ui.save_mpv(baseline.options,current=options)
-                            if self.read_settings()!=('MPV',baseline.options):raise ValueError('changed player options not restored')
-                finally:
+            try:
+                if baseline is not None:
+                    _,options=self.read_settings()
+                    if options!=baseline.options:
+                        self.ui.save_mpv(baseline.options,current=options)
+                        if self.read_settings()!=('MPV',baseline.options):raise ValueError('changed player options not restored')
+            finally:
+                if original_backend is not None:
                     backend=self.read_backend()
                     if backend!=original_backend:self.change_backend(backend,original_backend)
-                if baseline is not None:self.tv.family.receipt['labSettingsAfter']=baseline.proof(self.tv.family.salt)
         finally:
+            # Also unwind an interrupted toggle, before leaving the lab. Do not
+            # navigate into the server picker with unverified app-wide logging.
+            if verbose_before is not None:
+                try:
+                    restored=self.set_verbose(self.read_verbose(),verbose_before)
+                    receipt['verboseLoggingRestored']=True
+                except BaseException:
+                    self.tv.adb('shell','am','force-stop',APP)
+                    raise
             servers=self.inventory()
             if set(servers)==set(original.servers)|{self.lab_name}:
                 self.server_entries(self.lab_name,delete=True);self.ui.wait_label('Select Server')
             if self.server_entries()!=original.servers:raise ValueError('unexpected server inventory after lab cleanup')
-            self.tv.family.receipt['labAbsentAfter']=True
+            receipt['labAbsentAfter']=True
+        if baseline is not None and verbose_before is not None:
+            receipt['labSettingsAfter']=dict(baseline.proof(self.tv.family.salt),verboseLogging=restored)

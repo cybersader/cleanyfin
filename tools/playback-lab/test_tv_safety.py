@@ -23,12 +23,12 @@ spec=importlib.util.spec_from_file_location('test_safety_harness',HERE/'tv-harne
 def fixture():
     yes=lambda keys:dict.fromkeys(keys.split(),True)
     before={'code':60,'version':'1.0.9','certificate':OFFICIAL_CERT,'package':APP};after=dict(before,code=63,version=TARGET)
-    hashes={'servers':'a'*64,'active':'b'*64,'user':'c'*64};settings={'backend':'d'*64,'options':'e'*64}
+    hashes={'servers':'a'*64,'active':'b'*64,'user':'c'*64};settings={'backend':'d'*64,'options':'e'*64,'verboseLogging':False}
     return dict(mode='family-safety-only',captureHarnessSha256='1'*64,device={'emulator':True},unexpectedResidue=[],ownedContainersRemaining=0,
         **yes('dryRun restored scratchRemoved privateAdbExited privateNamespaceExited emulatorExited defaultSinkUnchanged defaultSourceUnchanged ownedHostAudioAbsent'),familyUpdate=dict(
-        **yes('authenticatedSyntheticSession syntheticBaselineSeeded inPlaceUpdateReported liveLabProfileVerified restoreAttempted exactLabDeleteActivated labAbsentAfter visibleStateRestored'),
-        beforeBuild=before,afterUpdateBuild=after,afterRestoreBuild=after,beforeUI=hashes,afterUpdate={'servers':hashes['servers']},afterRestore={'servers':hashes['servers']},labSettingsBefore=settings,labSettingsAfter=settings),
-        observations=dict(verifiedSettings={'backend':'MPV','mpvOptions':['hwdec=no']},interruptedRecordingRemoved=True,familyTransactionUnwound=True,idleCapture=yes('freshProjectionCallback videoRemoved')),
+        **yes('authenticatedSyntheticSession syntheticBaselineSeeded inPlaceUpdateReported liveLabProfileVerified restoreAttempted exactLabDeleteActivated labAbsentAfter visibleStateRestored verboseLoggingRestored'),
+        beforeBuild=before,afterUpdateBuild=after,afterRestoreBuild=after,beforeUI=hashes,afterUpdate={'servers':hashes['servers']},afterRestore={'servers':hashes['servers']},labSettingsBefore=settings,labSettingsAfter=settings.copy()),
+        observations=dict(verifiedSettings={'backend':'MPV','mpvOptions':h.MPV_OPTIONS.splitlines(),'verboseLogging':True},interruptedRecordingRemoved=True,familyTransactionUnwound=True,idleCapture=yes('freshProjectionCallback videoRemoved')),
         internalRestore=dict(wholphinAbsentBefore=False,**yes('combinedCleanupVerified screenrecordAbsentBefore helperAbsentBefore stop revoke-audio remove helperAbsentAfter screenrecordRemoved')))
 
 
@@ -42,7 +42,7 @@ class SafetyTests(unittest.TestCase):
         screen=h.Screen(Mock(ui_scale=(1,1)))
         screen.text(line);screen.tv.adb.assert_called_once_with('shell','input','text',line)
         self.assertTrue(transport.permitted_text(line));PlayerSettings('MPV',line).validate()
-        for bad in (line+',ffmpeg=v','x=y,z','msg-level=all=warn,cplayer=v;id'):
+        for bad in (line+',ffmpeg=v','x=y,z','msg-level=all=warn,cplayer=v;id',line+' ','x=y z',line+'&&id'):
             with self.assertRaises(ValueError):screen.text(bad)
             with self.assertRaises(ValueError):PlayerSettings('MPV',bad).validate()
             self.assertFalse(transport.permitted_text(bad))
@@ -93,6 +93,17 @@ class SafetyTests(unittest.TestCase):
         f.update(operation='keep',keptInPlace=True,afterKeep=f.pop('afterUpdate'),beforeBuild=build,afterKeepBuild=build,afterRestoreBuild=build)
         row['observations']['idleCapture']['verifiedAgentTap']=True
         self.assertFalse(safety_proof(row,d));self.assertTrue(safety_proof(row,d,mode='keep'))
+        for mode,valid in [('keep',row),('update',fixture())]:
+            for path in ('familyUpdate.verboseLoggingRestored','familyUpdate.labSettingsBefore.verboseLogging',
+                         'familyUpdate.labSettingsAfter.verboseLogging','observations.verifiedSettings.verboseLogging'):
+                with self.subTest(mode=mode,path=path):
+                    bad=deepcopy(valid);obj=bad;*parents,key=path.split('.')
+                    for k in parents:obj=obj[k]
+                    previous=obj.pop(key);self.assertFalse(safety_proof(bad,d,mode=mode))
+                    for value in (not previous,int(previous),None,'false'):
+                        obj[key]=value;self.assertFalse(safety_proof(bad,d,mode=mode))
+            bad=deepcopy(valid);bad['observations']['verifiedSettings']['mpvOptions']=['hwdec=no']
+            self.assertFalse(safety_proof(bad,d,mode=mode))
         for change in ({'inPlaceUpdateReported':True},{'keptInPlace':False},{'operation':'update'},
                        {'beforeBuild':dict(build,sha256='0'*64)},{'afterRestoreBuild':dict(build,sha256='0'*64)}):
             self.assertFalse(safety_proof(dict(row,familyUpdate=dict(f,**change)),d,mode='keep'))

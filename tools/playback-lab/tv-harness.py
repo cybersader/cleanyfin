@@ -498,7 +498,7 @@ class Screen:
             if i==cap:raise RuntimeError(f'No focused {label} row after {i} {step} moves')
             self.key(step)
 
-    def focus_backend(self,cap=42):
+    def focus_backend(self,cap=42,*,step='DPAD_DOWN'):
         # Compose does not materialize off-screen rows. Walk the menu without
         # selecting anything, and read the exact value in the focused subtree.
         for i in range(cap+1):
@@ -506,7 +506,7 @@ class Screen:
             values=({c.get(k) for c in focus.iter() for k in ('text','content-desc')} & {'ExoPlayer','MPV'}) if focus is not None else set()
             if len(values)==1:return values.pop()
             if values or i==cap:raise RuntimeError('focused playback backend value is ambiguous or unavailable')
-            self.key('DPAD_DOWN')
+            self.key(step)
 
     def home_drawer(self,cap=4):
         for i in range(cap+1):
@@ -557,6 +557,9 @@ class Screen:
         if getattr(self.tv,'family',None):
             self.tv.family.ui.verify_lab_home(actual.get('UserName'));self.tv.family.start_settings()
             self.save_mpv(options,current=self.tv.family.lab_settings.options)
+            self.tv.family.enable_logging(options)
+            self.tv.adb('shell','am','force-stop',APP)
+            self.verified.update(verboseLogging=True,verification='Verbose logging, MPV and saved mpv.conf read back after restart on verified lab profile')
             return
         self.enter_settings()
         if not hasattr(lab,'r24_layout'):
