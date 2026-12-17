@@ -163,7 +163,9 @@ def measure(h,tv,lab,ui,out,matrix):
     out['requestedPositionCount']=len(positions)
     for rel,end in positions:
         end=min(end,binding['durationMs']-av);mark=fm.Mark(dict(videoAnchorMs=av,durationMs=binding['durationMs']),av+rel,av+end)
-        lab.arm(lab.item,binding,av+rel,av+end);lab.r24_duration=(binding['durationMs']-end+rel)/1000
+        lab.arm(lab.item,binding,av+rel,av+end)
+        if getattr(tv,'family',None):tv.transport.bind_fixture(lab)
+        lab.r24_duration=(binding['durationMs']-end+rel)/1000
         pos={'mark':mark.label(),'takes':{},'clear':False};out['positions'].append(pos)
         bounds=(lead+mark.a if mark.a else 0,lead+mark.b)
         if witness:

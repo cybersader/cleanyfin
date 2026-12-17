@@ -77,7 +77,8 @@ def probe(h,tv,lab,ui,out):
     import format_measure as fm
     if tv.emulator is None or not tv.transport.guest or tv.found.get('emulator') is not True:raise ValueError('transport probe is private only')
     av=lab.r24_anchor;b=lab.r24_binding;mark=fm.Mark(dict(videoAnchorMs=av,durationMs=b['durationMs']),av+5480,av+10520)
-    lab.arm(lab.item,b,av+5480,av+10520);lab.r24_duration=(b['durationMs']-5040)/1000
+    lab.arm(lab.item,b,av+5480,av+10520);tv.transport.bind_fixture(lab)
+    lab.r24_duration=(b['durationMs']-5040)/1000
     stock=StockTransport(h,tv,lab,ui,h.module('analyze-capture'));out['admitted']=False;landings=[]
     def resume(info):stock.bookmark(mark,info);stock.resume(info)
     for name,operation in [('start',lambda i:stock.start_at(5480,i)),('seek-resume',lambda i:stock.seek_and_resume(5480,mark,landings,i)),('persisted-resume',resume)]:

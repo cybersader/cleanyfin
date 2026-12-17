@@ -18,7 +18,7 @@ import tempfile
 
 from adb_lab import AdbLab, LabError, PRIVATE_PORT
 from tv_device import APP, ASSETS, TOUCHED, CONTEXT
-from tv_update import OLD_SHA, PUBLIC, public_apks
+from tv_update import MPV_LOG_LEVEL, OLD_SHA, PUBLIC, public_apks
 
 ACT = APP+'/.MainActivity'
 EXTERNAL = '/sdcard/Android/data/'+APP
@@ -39,6 +39,7 @@ class Playback:
         self.lab,self.work,self.guest,self.family=lab,Path(work).resolve(),guest,family
         self.capture=set();self.xml=set();self.public=set();self.ports=set();self.owned_install=False
         self.logpid=None;self.timing_layers=set();self.active=False;self.source_abi=None
+        self.fixture_scope=None;self.fixture_targets=frozenset()
         self.projection_helper=False;self.local_inputs=set();self.baseline_lines=frozenset()
 
     @classmethod
@@ -101,14 +102,21 @@ class Playback:
         path='/data/local/tmp/cleanyfin-ui-'+secrets.token_hex(12)+'.xml';self.xml.add(path);return path
 
     def bind_fixture(self, lab):
-        """Freeze the only allowed family playback intents, including stock Resume."""
+        """Pin the edition and principals. Only the reconciled pointer may rotate."""
         from uuid import UUID
-        if not (self.active and self.family and not hasattr(self,'fixture_targets') and
-                lab.items == {lab.r24_layout:lab.item} and lab.item != lab.pointer and
-                lab.r24_binding['sha256'] == lab.r24_fixture['sha256'] and
-                lab.r24_binding['itemId'].replace('-','') == lab.item):refused()
-        self.fixture_targets = frozenset((str(UUID(item)),str(UUID(lab.viewer)),str(UUID(lab.server_ref)))
-                                         for item in (lab.item,lab.pointer))
+        self.fixture_targets=frozenset()  # A failed refresh cannot leave the previous mark playable.
+        if not (self.active and self.family):refused()
+        digest=lab.r24_fixture['sha256']
+        scope=(lab.r24_layout,lab.item,lab.viewer,lab.server_ref,digest)
+        if self.fixture_scope is not None and (lab is not self.fixture_lab or scope!=self.fixture_scope):refused()
+        if not (lab.items=={lab.r24_layout:lab.item} and re.fullmatch('[0-9a-f]{64}',digest) and
+                lab.r24_binding['sha256']==digest and lab.r24_binding['itemId'].replace('-','')==lab.item):refused()
+        try:
+            targets=frozenset((str(UUID(item)),str(UUID(lab.viewer)),str(UUID(lab.server_ref)))
+                              for item in (lab.item,lab.pointer))
+        except (ValueError,AttributeError,TypeError):refused()
+        if len(targets)!=2:refused()
+        self.fixture_lab=lab;self.fixture_scope=scope;self.fixture_targets=targets
 
     def bind_capture(self,paths):
         m=re.fullmatch(r'/data/local/tmp/(cleanyfin-[a-f0-9]{24})\.mp4',paths.video)
@@ -137,7 +145,7 @@ class Playback:
         origins={'http://127.0.0.1:18096/labbase'}
         if self.guest:origins.add('http://10.0.2.2:18096/labbase')
         if self.guest and self.family:origins.add('http://127.0.0.1:18097/labbase')
-        options={'hwdec=no','vo=gpu','gpu-context=android','opengl-es=yes','msg-level=all=v',
+        options={'hwdec=no','vo=gpu','gpu-context=android','opengl-es=yes',MPV_LOG_LEVEL,
                  'ad-lavc-o=cons_noisegen=1','ao=pcm','ao-pcm-waveheader=yes','audio-format=s16',
                  'audio-channels=stereo','audio-samplerate=48000'}
         options.update('ao-pcm-file='+p for p in self.capture if p.endswith('.wav'))
@@ -246,7 +254,7 @@ class Playback:
         if s in (('am','force-stop',APP),('am','start','-n',ACT),('am','start','-W','-n',ACT),('input','keycombination','113','29')):safe=True
         if len(s) in (15,18) and s[:5]==('am','start','-n',ACT,'-a') and s[5] in (APP+'.PLAYBACK','android.intent.action.VIEW'):
             safe=(s[6:8]==('--es','itemId') and s[9:11]==('--es','userId') and s[12:14]==('--es','serverId') and all(re.fullmatch('[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',s[i]) for i in (8,11,14)) and (len(s)==15 or s[5]==APP+'.PLAYBACK' and s[15:17]==('--el','position') and re.fullmatch(r'(?:0|[1-9][0-9]{0,4})',s[17]) and int(s[17])<=20000))
-            if self.family and (s[8],s[11],s[14]) not in getattr(self,'fixture_targets',()):refused()
+            if self.family and (s[8],s[11],s[14]) not in self.fixture_targets:refused()
         if s[:2]==('input','keyevent'):safe=s[2:] in [(k,) for k in KEYS] or s[2:]==('--longpress','DPAD_CENTER')
         if s[:2]==('input','text') and len(s)==3:safe=self.permitted_text(s[2])
         if len(s)==3 and s[:2]==('uiautomator','dump'):safe=s[2] in self.xml

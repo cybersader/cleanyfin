@@ -182,7 +182,7 @@ class FamilyProtection(unittest.TestCase):
             card=ET.Element('node',{'package':APP,'focusable':'true','focused':'true','clickable':'true','bounds':'[0,0][100,100]'})
             ui=Mock();ui.tree.return_value=[*nodes,card];ui.home_drawer.return_value=True
             family=FamilyUI(ui);family.server_entries=Mock()
-            if okay:family.select_known_profile('A','person');self.assertEqual(ui.key.call_args.args,('DPAD_CENTER',))
+            if okay:family.select_known_profile('A','person');ui.key.assert_called_once_with('DPAD_CENTER')
             else:
                 with self.assertRaises(ValueError):family.select_known_profile('A','person')
                 self.assertNotIn(('DPAD_CENTER',),[c.args for c in ui.key.call_args_list])
@@ -224,6 +224,29 @@ class FamilyProtection(unittest.TestCase):
         tx.start_settings();self.assertEqual(tx.lab_settings.options,'speed=1');self.assertFalse(hasattr(tx.original,'options'))
         tx.tv.transport.bind_original_options.assert_called_once_with(tx.lab_settings)
         self.assertEqual(set(tx.receipt['labSettingsBefore']),{'options','backend'});self.assertNotIn('speed=1',str(tx.receipt))
+
+    def test_change_rechecks_focused_backend_and_restarts_for_persistence(self):
+        from tv_family_ui import FamilyUI
+        family=FamilyUI(Mock());family.restart=Mock();s=family.ui
+        s.focus_backend.return_value='MPV'
+        with self.assertRaises(ValueError):family.change_backend('ExoPlayer','MPV')
+        s.key.assert_not_called();family.restart.assert_not_called()
+        s.focus_backend.side_effect=['ExoPlayer','ExoPlayer']
+        with self.assertRaises(ValueError):family.change_backend('ExoPlayer','MPV')
+        family.restart.assert_called_once();s.enter_advanced.assert_called_once()
+
+    def test_restore_reuses_editor_but_never_skips_persisted_readback(self):
+        from tv_family_ui import FamilyUI
+        family=FamilyUI(Mock());family.lab_name='Lab';family.lab_user='one'
+        family.focus_profile=Mock(return_value=('Lab','one'));family.select_user=Mock()
+        family.read_backend=Mock(return_value='MPV');family.change_backend=Mock()
+        family.inventory=Mock(return_value=BASE.servers);family.server_entries=Mock(return_value=BASE.servers)
+        family.tv.family.receipt={};family.tv.family.salt=b'salt'
+        family.read_settings=Mock(side_effect=[('MPV','changed=1'),('MPV','stillChanged=1')])
+        with self.assertRaisesRegex(ValueError,'not restored'):family.restore(BASE,PlayerSettings('ExoPlayer',''),'ExoPlayer')
+        family.ui.save_mpv.assert_called_once_with('',current='changed=1')
+        family.change_backend.assert_called_once_with('MPV','ExoPlayer')
+        self.assertNotIn('labSettingsAfter',family.tv.family.receipt)
 
     def test_before_snapshot_reads_labels_only_not_family_settings(self):
         from tv_family_ui import FamilyUI

@@ -23,11 +23,13 @@ HERE = Path(__file__).resolve().parent
 # Permit isolated Python while keeping imports limited to this trusted lab.
 if str(HERE) not in sys.path:
     sys.path.insert(0,str(HERE))
+from tv_update import MPV_LOG_LEVEL, safe_editor_line
+
 APK = 'Wholphin-x86_64.apk'
 DIGEST = '60305215500d033ffd55333adc0066a8ab15dc146f2262735cbb6e7e60ce692d'
 REPO = 'damontecres/Wholphin'
 TAG = 'v1.1.2'
-MPV_OPTIONS = 'hwdec=no\nvo=gpu\ngpu-context=android\nopengl-es=yes\nmsg-level=all=v'
+MPV_OPTIONS = 'hwdec=no\nvo=gpu\ngpu-context=android\nopengl-es=yes\n' + MPV_LOG_LEVEL
 PICTURE_SPEED = .25
 DISPLAY_CAPTURE_SIZE = '320x180'
 MEDIA_MARGIN_SECONDS = 14
@@ -517,7 +519,7 @@ class Screen:
 
     def key(self,key): self.tv.adb('shell','input','keyevent',key)
     def text(self,text):
-        if not re.fullmatch(r'[a-zA-Z0-9:/._=-]+',text): raise ValueError('Unexpected lab text')
+        if not safe_editor_line(text): raise ValueError('Unexpected lab text')
         self.tv.adb('shell','input','text',text)
 
     def add_lab_server(self,lab):
@@ -551,8 +553,11 @@ class Screen:
                          'deviceIdSha256':hashlib.sha256(lab.tv_device.encode()).hexdigest(),
                          'exactDeviceEnrollment':(lab.data/'profiles'/lab.viewer/'device.txt').read_text()==lab.tv_device,
                          'labTuple':lab.stub_register()['rows'][0]['tuple']}
+        options=MPV_OPTIONS + ("\nad-lavc-o=cons_noisegen=1" if hasattr(lab, "r24_layout") else "")
         if getattr(self.tv,'family',None):
             self.tv.family.ui.verify_lab_home(actual.get('UserName'));self.tv.family.start_settings()
+            self.save_mpv(options,current=self.tv.family.lab_settings.options)
+            return
         self.enter_settings()
         if not hasattr(lab,'r24_layout'):
             try:self.seek_settings={'verifiedSkipForwardMs':self.skip_forward_five_seconds()}
@@ -561,7 +566,6 @@ class Screen:
         if self.focus_backend()=='ExoPlayer':
             self.key('DPAD_CENTER');self.wait_label('Prefer MPV');self.dpad('MPV',cap=5)
         self.wait_label('Edit mpv.conf');self.key('BACK');self.dpad('Advanced Settings')
-        options=MPV_OPTIONS + ("\nad-lavc-o=cons_noisegen=1" if hasattr(lab, "r24_layout") else "")
         if getattr(self.tv,'internal',False) and not getattr(self.tv,'combined',False):
             cap=self.tv.capture;cap.choose_pcm_directory(self.tv)
             for path in (cap.paths.wav,cap.paths.video):cap.verify_missing(self.tv,path)
@@ -645,9 +649,17 @@ class Screen:
         time.sleep(5.5)  # Stock controller timeout is five seconds in this clone.
         return {'backend':'MPV','playbackSpeed':.25,'verification':'stock playback settings read back 0.25 while paused'}
 
-    def save_mpv(self, opts):
-        # Verify the persisted MPV-only editor, not the menu's initial focus.
-        self.dpad('Edit mpv.conf');self.wait_label('Save')
+    def editor_options(self):
+        edits=[n for n in self.tree() if n.get('package')==APP and n.get('class')=='android.widget.EditText']
+        if len(edits)!=1:raise ValueError('saved mpv options not uniquely readable')
+        return edits[0].get('text','')
+
+    def save_mpv(self, opts, *, current=None):
+        # Family setup and restore just read this exact editor. Reject drift before writing.
+        if current is None:
+            self.dpad('Edit mpv.conf');self.wait_label('Save')
+        elif self.editor_options()!=current:
+            raise ValueError('mpv options changed before save')
         # Reproduce the validated native TV editor sequence; ACTION_SET_TEXT
         # opened the IME again on a later direction key on this image.
         self.tv.adb('shell','input','keycombination','113','29');self.key('DEL')
@@ -665,7 +677,7 @@ class Screen:
             if not self.action('save',opts):raise RuntimeError('Wholphin did not expose Save for the verified mpv.conf text')
         eventually(lambda:self.get(edit=0) is None,12,'Save did not close the mpv.conf editor')
         self.dpad('Edit mpv.conf');self.wait_label('Save')
-        if not any(n.get('class')=='android.widget.EditText' and n.get('text')==opts for n in self.nodes):raise RuntimeError('Reopened mpv.conf does not match')
+        if self.editor_options()!=opts:raise RuntimeError('Reopened mpv.conf does not match')
         self.tv.adb('shell','am','force-stop',APP);self.verified={'backend':'MPV','mpvOptions':opts.splitlines(),'verification':'MPV-only preferences visible and saved mpv.conf reopened'}
         print('Verified MPV: saved options read back',file=sys.stderr)
 
@@ -782,9 +794,12 @@ def app_runtime(logs,info):
     if v:info['libmpvVO']=' '.join(v[-1])
     decoders=re.findall(r'\bad,\s+(?:Selected codec:|Opening decoder)\s+([a-z0-9_-]+)',logs,re.I)
     tracks=re.findall(r'\bcplayer,\s+(?:\(\+\)|●) Audio[^\r\n]*?\((aac|flac|ac3|eac3)\b',logs,re.I)
-    if decoders or tracks: info['libmpvAudioCodecs']=sorted(set(decoders+tracks))
-    info['audioUnderruns']=logs.count('cplayer, Audio device underrun detected')
-    info['libmpvEof']=bool(re.search(r'\bcplayer,\s+EOF code:\s*1\b|\bMPV_EVENT_END_FILE:\s+0\s+0\b',logs))
+    # Per-PID dumps overlap and can roll past startup or EOF before the final poll.
+    if decoders or tracks:
+        info['libmpvAudioCodecs']=sorted(set(info.get('libmpvAudioCodecs',())).union(c.lower() for c in decoders+tracks))
+    info['audioUnderruns']=max(info.get('audioUnderruns',0),logs.count('cplayer, Audio device underrun detected'))
+    info.setdefault('libmpvEof',False)
+    if re.search(r'\bcplayer,\s+EOF code:\s*1\b|\bMPV_EVENT_END_FILE:\s+0\s+0\b',logs):info['libmpvEof']=True
 
 
 def player_layers(tv):

@@ -33,6 +33,29 @@ def fixture():
 
 
 class SafetyTests(unittest.TestCase):
+    def test_scoped_logging_is_the_only_new_comma_separated_editor_input(self):
+        from adb_lab_playback import Playback
+        from tv_update import PlayerSettings
+        line='msg-level=all=warn,cplayer=v,ad=v'
+        self.assertIn(line,h.MPV_OPTIONS.splitlines())
+        transport=Playback(Mock(),HERE,guest=False,family=True);transport.qualify('armeabi-v7a')
+        screen=h.Screen(Mock(ui_scale=(1,1)))
+        screen.text(line);screen.tv.adb.assert_called_once_with('shell','input','text',line)
+        self.assertTrue(transport.permitted_text(line));PlayerSettings('MPV',line).validate()
+        for bad in (line+',ffmpeg=v','x=y,z','msg-level=all=warn,cplayer=v;id'):
+            with self.assertRaises(ValueError):screen.text(bad)
+            with self.assertRaises(ValueError):PlayerSettings('MPV',bad).validate()
+            self.assertFalse(transport.permitted_text(bad))
+        self.assertFalse(transport.permitted_text('msg-level=all=v'))
+        transport.bind_original_options(PlayerSettings('MPV','msg-level=all=v'))
+        self.assertTrue(transport.permitted_text('msg-level=all=v'))
+
+    def test_editor_compare_before_write_rejects_drift_even_for_empty_baseline(self):
+        screen=h.Screen(Mock(ui_scale=(1,1)))
+        screen.editor_options=Mock(return_value='changed=1')
+        with self.assertRaises(ValueError):screen.save_mpv(h.MPV_OPTIONS,current='')
+        screen.tv.adb.assert_not_called()
+
     def test_cleanup_refuses_foreign_or_mounted_children(self):
         from tv_safety import remove_scratch
         with tempfile.TemporaryDirectory() as parent,patch('tempfile.gettempdir',return_value=parent):

@@ -108,6 +108,11 @@ class FamilyUI:
             if self.ui.home_drawer():return
         raise ValueError('authenticated Home not verified')
 
+    def reopen_lab_home(self):
+        # The previous take already stopped Wholphin. Do not select any profile here.
+        self.tv.adb('shell','am','start','-W','-n',APP+'/.MainActivity',timeout=20)
+        self.ui.wait_label('Home')
+
     def focus_profile(self,*,restart=True):
         if restart:self.restart()
         s=self.ui
@@ -140,7 +145,6 @@ class FamilyUI:
 
     def servers_page(self):
         self.ui.activate('Switch servers');self.ui.wait_label('Select Server')
-        for _ in range(12):self.ui.key('DPAD_LEFT')
 
     def server_entries(self,select=None,delete=False):
         s=self.ui
@@ -176,7 +180,6 @@ class FamilyUI:
         # from this picker stays on Select Server. Re-enter only the independently
         # identified original server and already-signed-in user; never authenticate.
         self.ui.wait_label('Select Server')
-        for _ in range(12):self.ui.key('DPAD_LEFT')
         self.server_entries(server);self.ui.wait_label('Select User');self.select_user(server,user)
 
     def select_user(self,server,user):
@@ -210,15 +213,17 @@ class FamilyUI:
         self.restart();self.ui.enter_advanced();return self.ui.focus_backend()
 
     def change_backend(self,expected,target):
-        if {expected,target}!={'MPV','ExoPlayer'} or self.read_backend()!=expected:raise ValueError('cannot verify backend before change')
+        # read_backend left this row focused. Recheck it in place before activating it,
+        # then restart once to verify the persisted value, not just the dialog choice.
+        if {expected,target}!={'MPV','ExoPlayer'} or self.ui.focus_backend(cap=0)!=expected:raise ValueError('cannot verify backend before change')
         self.ui.key('DPAD_CENTER');self.ui.wait_label('Prefer MPV');self.ui.dpad(target,cap=5)
         if self.read_backend()!=target:raise ValueError('backend change not verified')
 
-    def read_settings(self):
-        self.restart();s=self.ui;s.enter_advanced();backend=s.focus_backend()
-        s.dpad('Edit mpv.conf');s.wait_label('Save');edits=[n for n in s.tree() if n.get('package')==APP and n.get('class')=='android.widget.EditText']
-        if len(edits)!=1:raise ValueError('saved mpv options not uniquely readable')
-        return backend,edits[0].get('text','')
+    def read_settings(self,*,at_backend=False):
+        backend=self.ui.focus_backend(cap=0) if at_backend else self.read_backend()
+        if backend!='MPV':raise ValueError('lab options not accessible')
+        self.ui.dpad('Edit mpv.conf');self.ui.wait_label('Save')
+        return backend,self.ui.editor_options()
 
     def snapshot(self):
         try:
@@ -259,18 +264,16 @@ class FamilyUI:
             if original_backend is not None:
                 server,user=self.focus_profile()
                 if (server,user)!=(self.lab_name,self.lab_user):raise ValueError('not in owned lab profile')
-                self.servers_page();self.select_known_profile(server,user)
+                self.select_user(server,user)
                 try:
                     if baseline is not None:
-                        backend,options=self.read_settings()
-                        if backend!='MPV':raise ValueError('lab options not accessible')
+                        _,options=self.read_settings()
                         if options!=baseline.options:
-                            self.restart();self.ui.enter_advanced();self.ui.save_mpv(baseline.options)
-                        if self.read_settings()!=('MPV',baseline.options):raise ValueError('changed player options not restored')
+                            self.ui.save_mpv(baseline.options,current=options)
+                            if self.read_settings()!=('MPV',baseline.options):raise ValueError('changed player options not restored')
                 finally:
                     backend=self.read_backend()
                     if backend!=original_backend:self.change_backend(backend,original_backend)
-                    if self.read_backend()!=original_backend:raise ValueError('changed player backend not restored')
                 if baseline is not None:self.tv.family.receipt['labSettingsAfter']=baseline.proof(self.tv.family.salt)
         finally:
             servers=self.inventory()

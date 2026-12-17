@@ -79,6 +79,25 @@ class VerdictTests(unittest.TestCase):
         cls.harness = module_from_spec(spec)
         spec.loader.exec_module(cls.harness)
 
+    def test_logcat_rollover_keeps_this_takes_runtime_evidence(self):
+        parse=self.harness.app_runtime
+        for eof in ('cplayer, EOF code: 1','MPV_EVENT_END_FILE: 0 0'):
+            info={'captureUid':123}
+            parse('cplayer, AO: [audiotrack] 48000Hz 5.1 6ch float\n'
+                  'cplayer, VO: [gpu] 1280x720 yuv420p\nad, Opening decoder eac3\n'
+                  'cplayer, Audio device underrun detected.\nMPV_EVENT_END_FILE: 2 0',info)
+            self.assertFalse(info['libmpvEof'])
+            parse('ad, Selected codec: ac3\ncplayer, (+) Audio --aid=1 (AAC 2ch)\n'+eof,info)
+            parse('late threadtime poll after ring rollover',info)
+            self.assertTrue(info['libmpvEof'])
+            self.assertEqual(info['libmpvAudioCodecs'],['aac','ac3','eac3'])
+            self.assertEqual(info['libmpvAO'],'audiotrack 48000Hz 5.1 6ch float')
+            self.assertEqual(info['libmpvVO'],'gpu 1280x720 yuv420p')
+            self.assertEqual(info['audioUnderruns'],1)
+            # A contradictory new output is not the same as a missing startup line.
+            parse('cplayer, AO: [pcm] 48000Hz stereo 2ch s16',info)
+            self.assertNotIn('libmpvAO',info)
+
     def test_split_picture_requires_its_own_filtered_receipts(self):
         control = score.frame_summary(range(500))
         control.update(witnessSpanS=19.96, maxCaptureGapMs=20)

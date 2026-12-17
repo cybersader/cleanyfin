@@ -31,9 +31,20 @@ class CombinedCapture(InternalCapture):
 
     def begin(self,h,tv,s,label,limit,info,*,sound,display):
         if not sound or not display:raise ValueError('combined capture requires both taps')
-        ui=tv.family.ui;server,user=ui.focus_profile()
-        if (server,user)!=(ui.lab_name,ui.lab_user):raise ValueError('capture not armed on verified lab profile')
-        ui.servers_page();ui.select_known_profile(server,user)
+        ui=tv.family.ui
+        profile=(ui,ui.lab_name,ui.lab_user)
+        if not ui.lab_name or not ui.lab_user:raise ValueError('capture requires a lab profile')
+        if not hasattr(self,'verified_profile'):
+            server,user=ui.focus_profile()
+            if (server,user)!=(ui.lab_name,ui.lab_user):raise ValueError('capture not armed on verified lab profile')
+            ui.select_user(server,user)
+            self.verified_profile=profile
+        elif self.verified_profile!=profile:
+            raise ValueError('capture lab profile changed')
+        else:
+            # Each take force-stops the player. Keep launcher content out of the
+            # recording preroll without revisiting either profile picker.
+            ui.reopen_lab_home()
         self.verify_missing(tv,self.paths.video);call=tv.transport.projection
         self.start_consent(h,tv,call)
         if getattr(tv,'agent_consent',False):info['verifiedAgentTap']=True

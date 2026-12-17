@@ -25,6 +25,32 @@ class PlaybackScope(TestCase):
             with self.subTest(argv=argv),self.assertRaises(LabError):self.p.run(*argv)
         self.p._call.assert_not_called()
 
+    def test_mark_refresh_rotates_only_the_filtered_playback_and_resume_target(self):
+        from types import SimpleNamespace
+        from uuid import UUID
+        lab=SimpleNamespace(item='a'*32,pointer='b'*32,viewer='c'*32,server_ref='d'*32,
+            items={'fixture':'a'*32},r24_layout='fixture',r24_fixture={'sha256':'1'*64},
+            r24_binding={'sha256':'1'*64,'itemId':'a'*32})
+        self.p.bind_fixture(lab)
+        def launch(item,action):
+            self.p.run('shell','am','start','-n',ACT,'-a',action,'--es','itemId',str(UUID(item)),
+                       '--es','userId',str(UUID(lab.viewer)),'--es','serverId',str(UUID(lab.server_ref)))
+        old=lab.pointer
+        launch(old,APP+'.PLAYBACK')
+        lab.pointer='e'*32;self.p.bind_fixture(lab)
+        for action in (APP+'.PLAYBACK','android.intent.action.VIEW'):
+            launch(lab.item,action);launch(lab.pointer,action)
+            with self.assertRaises(LabError):launch(old,action)
+        for change in (dict(viewer='f'*32),dict(server_ref='f'*32),dict(items={'fixture':lab.item,'other':'f'*32}),
+                       dict(r24_layout='other',items={'other':lab.item}),dict(pointer=lab.item),dict(pointer='not-a-uuid'),
+                       dict(item='f'*32,items={'fixture':'f'*32},r24_binding=dict(lab.r24_binding,itemId='f'*32)),
+                       dict(r24_binding=dict(lab.r24_binding,sha256='2'*64)),
+                       dict(r24_binding=dict(lab.r24_binding,sha256='2'*64),r24_fixture={'sha256':'2'*64})):
+            with self.subTest(change=change),patch.dict(vars(lab),change):
+                with self.assertRaises(LabError):self.p.bind_fixture(lab)
+                self.assertFalse(self.p.fixture_targets)
+            self.p.bind_fixture(lab)
+
     def test_metadata_distinguishes_nonexistent_from_unreadable(self):
         import subprocess as sp
         self.lab.server.poll.return_value=None;self.lab.client=['adb'];self.lab.target=['-s','synthetic']

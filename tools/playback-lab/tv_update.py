@@ -132,6 +132,15 @@ class Profile(Redacted):
         return self
 
 
+# Wholphin 1.1.2's libmpv rejects colon-separated msg-level lists. Permit
+# commas only in this exact line, not arbitrary text from the stock editor.
+MPV_LOG_LEVEL='msg-level=all=warn,cplayer=v,ad=v'
+
+
+def safe_editor_line(text):
+    return text==MPV_LOG_LEVEL or bool(re.fullmatch(r'[a-zA-Z0-9:/._=-]+',text))
+
+
 @dataclass(frozen=True,repr=False)
 class PlayerSettings(Redacted):
     backend: str
@@ -139,7 +148,7 @@ class PlayerSettings(Redacted):
 
     def validate(self):
         if self.backend not in ('MPV','ExoPlayer') or not isinstance(self.options,str):raise ValueError('player settings unreadable')
-        if self.options and (len(self.options)>2048 or not all(re.fullmatch(r'[a-zA-Z0-9:/._=-]+',l) for l in self.options.split('\n'))):
+        if self.options and (len(self.options)>2048 or not all(safe_editor_line(l) for l in self.options.split('\n'))):
             raise ValueError('stock editor cannot safely restore these mpv options; nothing changed')
         return self
 
@@ -200,12 +209,12 @@ class Update:
         # Called only after the lab server has independently witnessed its signed-in session.
         backend=self.ui.read_backend();self.lab_backend=backend
         if backend=='ExoPlayer':self.ui.change_backend(backend,'MPV')
-        observed,options=self.ui.read_settings()
+        observed,options=self.ui.read_settings(at_backend=True)
         if observed!='MPV':raise ValueError('lab MPV backend not verified')
         self.lab_settings=PlayerSettings(backend,options).validate()
         self.tv.transport.bind_original_options(self.lab_settings)
         self.receipt['labSettingsBefore']={k:self.lab_settings.proof(self.salt)[k] for k in ('backend','options')}
-        self.ui.restart()
+        # Leave the verified editor open for setup's compare-before-write.
 
     def finish(self):
         if not (self.receipt.get('inPlaceUpdateReported') or self.receipt.get('keptInPlace')):return
