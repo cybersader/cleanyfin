@@ -19,17 +19,17 @@ class CombinedTests(unittest.TestCase):
             ui.lab_name='Lab';ui.lab_user='one';ui.focus_profile.return_value=('Lab','one')
             tv.transport.projection.return_value=b'ready 123 48000 2 2 0 0 0'
             h=Mock();h.eventually.side_effect=lambda fn,*args:fn()
-            def begin():
-                info={};cap.begin(h,tv,Mock(),'take',25,info,sound=True,display=True)
+            def begin(**info):
+                cap.begin(h,tv,Mock(),'take',25,info,sound=True,display=True)
                 self.assertTrue(info['freshProjectionCallback'])
-            begin();begin()
+            begin();begin();begin(labItemReady=True)
             ui.focus_profile.assert_called_once_with();ui.select_user.assert_called_once_with('Lab','one')
             ui.servers_page.assert_not_called();ui.select_known_profile.assert_not_called();ui.reopen_lab_home.assert_called_once_with()
-            self.assertEqual(cap.verify_missing.call_count,2);cap.verify_missing.assert_called_with(tv,cap.paths.video)
-            self.assertEqual(cap.start_consent.call_count,2);self.assertEqual(tv.transport.projection.call_count,2)
+            self.assertEqual(cap.verify_missing.call_count,3);cap.verify_missing.assert_called_with(tv,cap.paths.video)
+            self.assertEqual(cap.start_consent.call_count,3);self.assertEqual(tv.transport.projection.call_count,3)
             ui.lab_user='different'
-            with self.assertRaises(ValueError):begin()
-            self.assertEqual(cap.start_consent.call_count,2)
+            with self.assertRaises(ValueError):begin(labItemReady=True)
+            self.assertEqual(cap.start_consent.call_count,3)
 
     def test_wrong_profile_never_arms_or_caches_capture(self):
         cap=CombinedCapture(Paths('a'*24));cap.start_consent=Mock()

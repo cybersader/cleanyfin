@@ -20,14 +20,55 @@ class StockTransport:
             if str(exc)!=reason:raise
             raise TransportLimit(reason) from None
 
-    def session(self,info,*,item=None,seek=False):
+    def session(self,info,*,item=None,seek=False,remote=False):
         lab=self.lab
         def poll():
             rows=[s for s in lab.api('/Sessions',user=lab.admin) if s.get('DeviceId')==lab.tv_device and s.get('UserId','').replace('-','')==lab.viewer and s.get('Client')==lab.client and s.get('ApplicationVersion')==lab.version]
-            if item:rows=[s for s in rows if s.get('NowPlayingItem',{}).get('Id','').replace('-','')==item]
-            f=info['session']={'matches':len(rows),'supportsRemoteControl':len(rows)==1 and rows[0].get('SupportsRemoteControl') is True,'canSeek':len(rows)==1 and rows[0].get('PlayState',{}).get('CanSeek') is True}
-            return rows[0] if len(rows)==1 and (not seek or f['canSeek'] and f['supportsRemoteControl']) else None
-        return self.wait(poll,REMOTE_READY_SECONDS if seek else 12,'exact Wholphin session not ready for the requested operation')
+            if item:rows=[s for s in rows if (s.get('NowPlayingItem') or {}).get('Id','').replace('-','')==item]
+            f=info['session']={'matches':len(rows),'supportsRemoteControl':len(rows)==1 and rows[0].get('SupportsRemoteControl') is True,'canSeek':len(rows)==1 and (rows[0].get('PlayState') or {}).get('CanSeek') is True}
+            if (remote or seek) and not f['supportsRemoteControl']:return None
+            if seek and not f['canSeek']:return None
+            return rows[0] if len(rows)==1 else None
+        limit=REMOTE_READY_SECONDS if seek else 20 if remote else 12
+        return self.wait(poll,limit,'exact Wholphin session not ready for the requested operation')
+
+    def open_details(self):
+        h,tv,lab=self.h,self.tv,self.lab
+        tv.adb('shell','am','start','-n',h.APP+'/.MainActivity','-a','android.intent.action.VIEW','--es','itemId',str(UUID(lab.pointer)),'--es','userId',str(UUID(lab.viewer)),'--es','serverId',str(UUID(lab.server_ref)))
+
+    def start_choice(self,info):
+        lab=self.lab
+        item=lab.api('/Users/'+lab.viewer+'/Items/'+lab.pointer,user=lab.one)
+        if (item.get('Id','').replace('-','')!=lab.pointer or not item.get('Name')):
+            raise TransportLimit('cannot verify lab item details')
+        def focused():
+            nodes=[n for n in self.ui.tree() if n.get('package')==self.h.APP]
+            focus=[n for n in nodes if n.get('focused')=='true']
+            info['itemTitleMatched']=any(n.get(k)==item['Name'] for n in nodes for k in ('text','content-desc'))
+            info['uniqueFocus']=len(focus)==1
+            if not info['uniqueFocus']:return None
+            labels={n.get(k,'') for n in focus[0].iter() for k in ('text','content-desc')}
+            choices=labels & {'Play','Restart'}
+            if any(label.split()[:1]==['Resume'] for label in labels):choices.add('Resume')
+            info['uniquePlayChoice']=len(choices)==1
+            return choices.pop() if info['itemTitleMatched'] and len(choices)==1 else None
+        choice=self.wait(focused,12,'no focused stock play choice on the lab item')
+        if choice=='Resume':
+            self.ui.key('DPAD_RIGHT')
+            self.wait(lambda:focused()=='Restart',6,'no stock Restart beside Resume')
+            return 'Restart'
+        return choice
+
+    def warm_remote(self,info,*,details=False):
+        # The second .PLAYBACK intent can discard a ready socket on 1.1.2.
+        # For combined capture warm MainActivity on the bound item instead,
+        # so the recorded start is a stock Play/Restart, not a user switch.
+        warm=info.setdefault('warmRemote',{})
+        if details:
+            self.open_details()
+            warm['choice']=self.start_choice(warm)
+        else:self.tv.adb('shell','am','start','-W','-n',self.h.APP+'/.MainActivity')
+        self.session(warm,remote=True)
 
     def start_at(self,ms,info):
         # IntentService.kt in v1.1.2 reads an Android long called position, in ms.
@@ -37,7 +78,12 @@ class StockTransport:
 
     def seek_and_resume(self,target,mark,landings,info):
         h,tv,lab,ui=self.h,self.tv,self.lab,self.ui
-        h.play(tv,lab,lab.pointer);self.session(info,item=lab.pointer)
+        if info.get('warmRemote',{}).get('choice'):
+            # Consent may have moved focus. Re-identify the item and action.
+            info['stockStart']=self.start_choice(info)
+            ui.key('DPAD_CENTER')
+        else:h.play(tv,lab,lab.pointer)
+        self.session(info,item=lab.pointer)
         info['remoteReadyBeforePause']=info['session']['supportsRemoteControl']
         if not ui.action('pause'):raise TransportLimit('stock pause unavailable')
         self.wait(ui.paused,8,'stock pause not acknowledged')
@@ -72,7 +118,7 @@ class StockTransport:
 
     def resume(self,info):
         h,tv,lab,ui=self.h,self.tv,self.lab,self.ui
-        tv.adb('shell','am','start','-n',h.APP+'/.MainActivity','-a','android.intent.action.VIEW','--es','itemId',str(UUID(lab.pointer)),'--es','userId',str(UUID(lab.viewer)),'--es','serverId',str(UUID(lab.server_ref)))
+        self.open_details()
         def unique():
             labels={n.get(k) for n in ui.tree() if n.get('package')==h.APP for k in ('text','content-desc') if n.get(k,'').casefold().split()[:1]==['resume']}
             return labels.pop() if len(labels)==1 else None
@@ -92,6 +138,7 @@ def probe(h,tv,lab,ui,out):
     for name,operation in [('start',lambda i:stock.start_at(5480,i)),('seek-resume',lambda i:stock.seek_and_resume(5480,mark,landings,i)),('persisted-resume',resume)]:
         info=out.setdefault('transportProbe',{}).setdefault(name,{});before=h.handoff(lab)[0];tv.clear_log()
         try:
+            if name=='seek-resume':stock.warm_remote(info,details=True)
             operation(info)
             def presented():
                 f=h.shown_frame(tv,stock.scorer);return (f,) if f is not None else None

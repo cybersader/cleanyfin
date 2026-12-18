@@ -16,8 +16,11 @@ class ExternalDolbyTap(unittest.TestCase):
             targets=[]
             def arm(item,binding,start,end):lab.pointer=f'pointer-{start}'
             lab.arm.side_effect=arm;tv.transport.bind_fixture.side_effect=lambda lab:targets.append(lab.pointer)
-            def record(tv,lab,item,label,speed,info,*args,**kwargs):
+            def record(tv,lab,item,label,speed,info,begin,**kwargs):
                 if item!=lab.item:self.assertEqual(targets[-1],item)
+                if kwargs['paused_seek']:
+                    self.assertIs(begin(),False)
+                    self.assertEqual(stock.return_value.seek_and_resume.call_args.args[-1]['limit'],'paused seek failed')
                 info.update(audioRouteVerified=True,runtimeVerified=True,libmpvAudioCodecs=['eac3'])
                 video=tv.work/'test.mp4';audio=tv.work/'test.pcm';video.write_bytes(b'x');audio.write_bytes(b'x')
                 return video,audio
@@ -25,8 +28,13 @@ class ExternalDolbyTap(unittest.TestCase):
             with patch('tv_dolby_control.read',return_value=(b'',b'',{'discardedBeforeOrigin':0})), \
                  patch('tv_r24.picture',side_effect=lambda *a,**k:dict(distinct=1,controlComplete=False,captured=1,samples=[0],first=0,last=0)), \
                  patch('tv_r24.StockTransport') as stock:
+                from tv_stock_transport import TransportLimit
                 stock.return_value.bookmark.return_value=10000000
+                stock.return_value.seek_and_resume.side_effect=TransportLimit('paused seek failed')
                 measure(h,tv,lab,Mock(),{},matrix)
+                self.assertEqual(stock.return_value.seek_and_resume.call_count,2)
+                self.assertEqual(tv.adb.call_count,h.record.call_count)
+                for call in tv.adb.call_args_list:self.assertEqual(call.args,('shell','am','force-stop',h.APP))
             self.assertEqual(targets,['pointer-5480','pointer-1000'])
 
     def test_positive_before_an_interruption_is_a_failure_not_an_unmeasured_negative(self):
@@ -44,6 +52,84 @@ class ExternalDolbyTap(unittest.TestCase):
 
 
 class WirelessGate(unittest.TestCase):
+    def test_transport_limit_unwinds_capture_without_polling_or_postroll(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        from test_tv_safety import h
+        tv=Mock();closed=Mock();info={}
+        def capture(stack,*args,**kwargs):
+            stack.callback(closed)
+            return None,None
+        tv.begin_capture.side_effect=capture
+        tv.alive.side_effect=AssertionError('must not wait for EOF while paused')
+        with patch.object(h.time,'sleep') as sleep:
+            h.record(tv,SimpleNamespace(pointer='p',r24_duration=15),'p','take',1,info,
+                     begin=lambda:False,display=False,paused_seek=True)
+        self.assertEqual(info['endSignal'],'transport limit');self.assertNotIn('captureDeadline',info)
+        sleep.assert_not_called();closed.assert_called_once();tv.alive.assert_not_called()
+
+    def test_independent_verified_materials_keep_whole_attempts_and_stop_at_two(self):
+        from copy import deepcopy
+        from tv_r24 import attempts
+        for picture_first in (True,False):
+            original=[];result={}
+            def capture(row):
+                n=row['attempt'];picture=(n==1)==picture_first
+                row.update(verified=True,markedPictures=0,pictureCoverageComplete=picture,
+                           missingKeptPictures=int(not picture),soundAccepted=not picture,
+                           sound=dict(markedSoundDetections=0,unidentifiedBlocks=int(picture),
+                                      traceDeltaZlibLR=[n],clear=not picture),
+                           runtime={'take':n},seams={'take':n},clear=False,retryable=True)
+                original.append(deepcopy(row))
+            attempts(result,capture,True)
+            self.assertTrue(result['clear']);self.assertFalse(result['retryable'])
+            self.assertEqual(len(original),2);self.assertEqual(result['attempts'],original)
+            p,s=(1,2) if picture_first else (2,1)
+            self.assertEqual((result['pictureClearedAttempt'],result['soundClearedAttempt']),(p,s))
+            self.assertEqual(result['sound'],original[s-1]['sound']);self.assertTrue(result['verified'])
+            self.assertTrue(result['pictureCoverageComplete']);self.assertEqual(result['missingKeptPictures'],0)
+            result['sound']['traceDeltaZlibLR'].append(99)
+            self.assertEqual(result['attempts'],original)
+
+    def test_unverified_attempt_cannot_supply_a_missing_material(self):
+        from tv_r24 import attempts
+        result={}
+        def capture(row):
+            n=row['attempt']
+            row.update(verified=n!=1,markedPictures=0,pictureCoverageComplete=n==1,
+                       soundAccepted=n>1,sound=dict(markedSoundDetections=0),clear=False,retryable=True)
+        attempts(result,capture,True)
+        self.assertEqual(len(result['attempts']),3);self.assertFalse(result['clear'])
+        self.assertNotIn('pictureClearedAttempt',result);self.assertEqual(result['soundClearedAttempt'],2)
+
+    def test_marked_retry_vetoes_either_earlier_clear_immediately(self):
+        from tv_r24 import attempts,all_hits
+        for picture_first in (True,False):
+            for leak in ('picture','sound'):
+                result={}
+                def capture(row):
+                    second=row['attempt']==2
+                    row.update(verified=True,markedPictures=int(second and leak=='picture'),
+                               pictureCoverageComplete=picture_first!=second,soundAccepted=picture_first==second,
+                               sound=dict(markedSoundDetections=int(second and leak=='sound')),
+                               clear=False,retryable=True)
+                attempts(result,capture,True)
+                self.assertEqual(len(result['attempts']),2);self.assertFalse(result['clear'])
+                self.assertNotIn('pictureClearedAttempt',result);self.assertNotIn('soundClearedAttempt',result)
+                obs={'positions':[{'takes':{'straight':result}}]}
+                self.assertEqual(all_hits(obs),(1,0) if leak=='picture' else (0,1))
+                self.assertEqual(verdict(obs,None)[0],'FAIL')
+
+    def test_controls_require_one_clean_recording_and_return_that_raw(self):
+        from tv_r24 import attempts
+        def capture(row):
+            n=row['attempt'];row.update(markedPictures=0,soundControl=dict(markedSoundDetections=0),
+                coverageComplete=n!=1,soundCalibrated=n!=2,clear=n==3,retryable=n!=3)
+            return bytes([n])
+        result={};self.assertEqual(attempts(result,capture,True),b'\x03')
+        self.assertEqual(len(result['attempts']),3);self.assertTrue(result['clear'])
+        self.assertNotIn('soundClearedAttempt',result)
+
     def test_seek_requires_only_the_landed_segment(self):
         from fractions import Fraction
         from format_measure import Mark
@@ -119,6 +205,9 @@ class WirelessGate(unittest.TestCase):
                 start(target,info);lab.other=mark.landing(Fraction(target+200,1000)) or mark.landing(Fraction(target-200,1000))
                 landings.extend([lab.other,lab.first])
             def record(tv,lab,item,label,speed,info,begin,**opts):
+                if opts['paused_seek']:
+                    self.assertEqual(stock.return_value.warm_remote.call_count,
+                                     stock.return_value.seek_and_resume.call_count+1)
                 control=item==lab.item
                 if not control:
                     lab.first=lab.mark.kept_frames[0]
@@ -144,7 +233,8 @@ class WirelessGate(unittest.TestCase):
                     self.assertEqual(start,round(lab.mark.frame_time(lab.first)*48000))
                     self.assertEqual(opts['start_slack'],1536)
                 short=mark and mark[1]-mark[0]<480
-                glitch=lab.label=='held-out' and counts['held-out']<=2
+                glitch=(lab.label=='held-out' and counts['held-out']<=2 or
+                        lab.label=='r24-take' and counts['r24-take']==2)
                 return dict(markedSoundDetections=0,unidentifiedBlocks=int(glitch),continuousCoverage=not glitch,
                             maxKeptResidualLSB=1.,residualWithinLSB=True,clear=not (short or glitch),
                             outcome='unmeasured' if short or glitch else 'pass',reason='mark below resolution' if short else '')
@@ -159,7 +249,11 @@ class WirelessGate(unittest.TestCase):
                 witness.return_value.score.side_effect=score
                 measure(host,tv,lab,Mock(),obs,matrix)
         self.assertEqual((counts['positive'],counts['held-out']),(2,3))
-        self.assertEqual(len(obs['positions'][0]['takes']['straight']['attempts']),2)
+        straight=obs['positions'][0]['takes']['straight']
+        self.assertEqual(len(straight['attempts']),2)
+        self.assertEqual((straight['pictureClearedAttempt'],straight['soundClearedAttempt']),(2,1))
+        self.assertEqual(straight['attempts'][1]['sound']['unidentifiedBlocks'],1)
+        self.assertEqual(straight['sound']['unidentifiedBlocks'],0)
         self.assertTrue(obs['admitted']);self.assertEqual(verdict(obs,None)[0],'PASS')
         self.assertIn(SOUND_SCOPE,verdict(obs,None)[1]);self.assertIn('not physical HDMI',verdict(obs,None)[1])
         self.assertEqual(material_claims(obs,None)['marked sound'],('PASS',SOUND_SCOPE))

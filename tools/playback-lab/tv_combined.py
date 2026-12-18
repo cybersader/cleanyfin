@@ -41,9 +41,9 @@ class CombinedCapture(InternalCapture):
             self.verified_profile=profile
         elif self.verified_profile!=profile:
             raise ValueError('capture lab profile changed')
-        else:
+        elif info.get('labItemReady') is not True:
             # Each take force-stops the player. Keep launcher content out of the
-            # recording preroll without revisiting either profile picker.
+            # preroll. A warmed seek is already on the verified lab item.
             ui.reopen_lab_home()
         self.verify_missing(tv,self.paths.video);call=tv.transport.projection
         self.start_consent(h,tv,call)

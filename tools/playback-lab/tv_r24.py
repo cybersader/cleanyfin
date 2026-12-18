@@ -5,6 +5,7 @@ v1 measurement grant. The stock app must still request that grant and the ticket
 HDMI/monitor PCM is downstream of downmix, volume, resampling and possible dither. Do not assume a
 unit-gain, clock-stable tap: a known uncut positive and its independent repetition must establish it.
 """
+from copy import deepcopy
 from datetime import datetime, timezone
 from fractions import Fraction
 import json
@@ -94,8 +95,8 @@ def hits(row):
 
 def all_hits(obs):
     rows=list(obs.get('controls',{}).values())+[t for p in obs.get('positions',[]) for t in p['takes'].values()]
-    # The top level mirrors the last attempt. Never let a later result erase
-    # an earlier hit, even when reading an interrupted or inconsistent receipt.
+    # The summary may select different attempts for picture and sound. Never
+    # erase an earlier hit, even in an interrupted or inconsistent receipt.
     pictures=sounds=0
     for row in rows:
         final_picture,final_sound=hits(row)
@@ -108,19 +109,33 @@ def all_hits(obs):
 def attempts(receipt,capture,wireless):
     """Keep every result, including the last one if the next capture raises."""
     history=receipt['attempts']=[]
+    picture_pass=sound_pass=None
     limit=3 if wireless else 1
     for number in range(1,limit+1):
         row={'attempt':number};history.append(row)
         raw=capture(row)
+        receipt.clear();receipt.update(deepcopy(row),attempts=history)
+        if any(hits(row)):
+            receipt.update(clear=False,retryable=False)
+            break
         sound=row.get('sound',row.get('soundControl',{}))
-        if any(hits(row)):row.update(clear=False,retryable=False)
         if row.get('markedPictures')!=0 or sound.get('markedSoundDetections')!=0:
-            row['retryable']=False
-        receipt.clear();receipt.update(row,attempts=history)
-        # Keep block maps on the final take, summaries on all attempts.
-        history[-1]={k:v for k,v in row.items() if k not in ('runtime','seams')}
-        for key in ('sound','soundControl'):
-            if key in row:history[-1][key]={k:v for k,v in row[key].items() if k!='traceDeltaZlibLR'}
+            receipt['retryable']=False
+            break
+        # Only R27 filtered takes have independent, unsynchronised witnesses.
+        # Keep each whole material within this mark/mode. Controls must supply
+        # a single calibrated recording (the raw returned below).
+        if wireless and row.get('verified') and 'soundAccepted' in row:
+            if row['pictureCoverageComplete'] and picture_pass is None:picture_pass=row
+            if row['soundAccepted'] and sound_pass is None:sound_pass=row
+            if picture_pass:
+                receipt.update(deepcopy(picture_pass),pictureClearedAttempt=picture_pass['attempt'])
+            if sound_pass:
+                receipt.update(sound=deepcopy(sound_pass['sound']),soundAccepted=True,
+                               soundClearedAttempt=sound_pass['attempt'])
+            if picture_pass and sound_pass:
+                receipt.update(clear=True,retryable=False)
+                break
         if row.get('clear') or not row.get('retryable'):break
     return raw
 
@@ -195,6 +210,7 @@ def measure(h,tv,lab,ui,out,matrix):
 
     def take(label,item,begin=None,*,paused_seek=False):
         info={};out['lastTake']={'label':label,'runtime':info};routes=h.handoff(lab)[0];tv.clear_log();video=audio=None
+        if paused_seek and wireless:info['labItemReady']=True
         try:
             video,audio=h.record(tv,lab,item,label,1,info,begin,display=True,sound=True,paused_seek=paused_seek)
             info['grantRouteDeltas']=[b-a for a,b in zip(routes,h.handoff(lab)[0])]
@@ -282,15 +298,19 @@ def measure(h,tv,lab,ui,out,matrix):
             nonlocal first
             command_info=pos.setdefault('transport',{})[key]={}
             evidence['transport']=command_info
-            if key=='seek-resume':landings.clear()
-            if key=='persisted-resume':
-                try:tick=transport.bookmark(mark,command_info)
-                except TransportLimit as exc:
-                    command_info['limit']=str(exc);tv.adb('shell','am','force-stop',h.APP);return
-                first=mark.landing(Fraction(tick,10**7))
+            try:
+                if key=='seek-resume':
+                    landings.clear()
+                    transport.warm_remote(command_info,details=wireless)
+                if key=='persisted-resume':
+                    tick=transport.bookmark(mark,command_info)
+                    first=mark.landing(Fraction(tick,10**7))
+            except TransportLimit as exc:
+                command_info['limit']=str(exc);tv.adb('shell','am','force-stop',h.APP);return
             def witnessed_begin():
                 try:begin(command_info)
                 except TransportLimit as exc:command_info['limit']=str(exc)
+                return 'limit' not in command_info
             info,pic,raw=take('r24-take',lab.pointer,witnessed_begin if begin else None,paused_seek=key=='seek-resume')
             if key=='seek-resume':evidence['pausedLandings']=landings.copy()
             ids=pic.pop('samples');present={i for i in ids if i is not None}
@@ -317,6 +337,7 @@ def measure(h,tv,lab,ui,out,matrix):
                 if sound['outcome']=='pass' and not (valid and challenged):
                     sound.update(outcome='unmeasured',clear=False,reason='uncut controls, transport or EOF incomplete')
                 audio_ok=challenged and sound_ok(sound,pos['soundEligible'])
+                evidence['soundAccepted']=valid and audio_ok
             else:
                 sound=evidence['sound']=marked_audio(raw);audio_ok=sound['clear']
             missing,played=picture_coverage(pic,played_ids,mark,first,landings if key=='seek-resume' else None)

@@ -884,11 +884,16 @@ def record(tv,lab,item,label,speed,info,begin=None,*,display=True,sound=True,pau
         if begin is None:
             tv.clear_log()
         launch=time.monotonic(); pid=''; saw_session=False; saw_surface=False
+        aborted=False
         with take_deadline(limit) as expired:
             try:
                 if begin is None:play(tv,lab,item)
-                else:begin()  # Player already paused at the first witnessed frame.
-                while True:
+                else:
+                    # Only explicit False signals a witnessed transport limit.
+                    # Still unwind both taps and score any captured material.
+                    aborted=begin() is False
+                    if aborted:info['endSignal']='transport limit'
+                while not aborted:
                     if not tv.alive():raise RuntimeError('TV device left during capture')
                     try:
                         if not pid:
@@ -923,7 +928,7 @@ def record(tv,lab,item,label,speed,info,begin=None,*,display=True,sound=True,pau
         info['watchedS']=round(time.monotonic()-launch,2)
         # Keep each tap past the observed end; monitor wall time and PCM length
         # can diverge when the guest or sink is briefly starved.
-        time.sleep(3 if sound else .75)
+        if not aborted:time.sleep(3 if sound else .75)
         if pid.isdecimal():
             try:
                 logs=tv.adb('logcat','-d','--pid='+pid,'-v','threadtime',timeout=3)
