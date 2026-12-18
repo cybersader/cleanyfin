@@ -1,0 +1,408 @@
+{
+  "startedUtc": "20261217T231240Z",
+  "recording": "short idle capture on synthetic lab profile; no movie or R24 measurement",
+  "mode": "family-safety-only",
+  "dryRun": true,
+  "captureHarnessSha256": "7adbafc38ba70bf53c8ed6ec782f96f6861f003094a4c8037142ada2211a6135",
+  "emulatorProof": null,
+  "observations": {
+    "milestone": "Wholphin login, enrollment and MPV settings",
+    "blockerSites": [
+      "tv-harness.py:main:2154",
+      "tv-harness.py:__exit__:2148",
+      "tv-harness.py:<lambda>:1558",
+      "tv-harness.py:adb:1393",
+      "adb_lab_playback.py:run:247",
+      "adb_lab_playback.py:_call:155",
+      "adb_lab_playback.py:refused:34"
+    ]
+  },
+  "hostBeforeRun": {
+    "load1": 7.06,
+    "cpus": 8.0,
+    "availableGiB": 17.56,
+    "ioFull10sPct": 1.17,
+    "scopeMemoryFull10sPct": 0.0,
+    "scopeIOFull10sPct": 0.0,
+    "busy": false
+  },
+  "emulatorVersion": "37.2.12",
+  "graphicsAdapter": "Android Emulator OpenGL ES Translator (ANGLE (Google, Vulkan 1.2.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftSha",
+  "device": {
+    "uiSize": "1280x720",
+    "manufacturer": "Google",
+    "brand": "google",
+    "model": "sdk_google_atv64_amati_x86_64",
+    "device": "emu64xa",
+    "soc": "ranchu",
+    "securityPatch": "2026-04-01",
+    "abiList": [
+      "x86_64",
+      "arm64-v8a"
+    ],
+    "android": "16",
+    "sdk": "36",
+    "build": "google/sdk_google_atv64_amati_x86_64/emu64xa:16/BT2A.260319.001/15058170:user/dev-keys",
+    "abi": "x86_64",
+    "characteristics": "emulator",
+    "leanback": true,
+    "googleTvLauncher": true,
+    "emulator": true
+  },
+  "familyUpdate": {
+    "authenticatedSyntheticSession": true,
+    "syntheticBaselineSeeded": true,
+    "operation": "update",
+    "syntheticDrawerShapes": [
+      {
+        "focusRect": [
+          0,
+          170,
+          298,
+          245
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": [
+          "Home"
+        ]
+      },
+      {
+        "focusRect": [
+          0,
+          90,
+          298,
+          165
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": [
+          "Search"
+        ]
+      },
+      {
+        "focusRect": [
+          0,
+          0,
+          298,
+          85
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 3,
+        "seedLabels": [
+          "Synthetic Household",
+          "one"
+        ]
+      },
+      {
+        "focusRect": [
+          117,
+          403,
+          420,
+          573
+        ],
+        "homeTextRect": [
+          64,
+          195,
+          85,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": []
+      },
+      {
+        "focusRect": [
+          0,
+          170,
+          298,
+          245
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": [
+          "Home"
+        ]
+      },
+      {
+        "focusRect": [
+          0,
+          90,
+          298,
+          165
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": [
+          "Search"
+        ]
+      },
+      {
+        "focusRect": [
+          0,
+          0,
+          298,
+          85
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 3,
+        "seedLabels": [
+          "one"
+        ]
+      },
+      {
+        "focusRect": [
+          117,
+          403,
+          420,
+          573
+        ],
+        "homeTextRect": [
+          64,
+          195,
+          85,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": []
+      },
+      {
+        "focusRect": [
+          0,
+          170,
+          298,
+          245
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": [
+          "Home"
+        ]
+      },
+      {
+        "focusRect": [
+          0,
+          90,
+          298,
+          165
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": [
+          "Search"
+        ]
+      },
+      {
+        "focusRect": [
+          0,
+          0,
+          298,
+          85
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 3,
+        "seedLabels": [
+          "one"
+        ]
+      }
+    ],
+    "syntheticPickerCaptions": [
+      {
+        "rect": "[503,89][778,145]",
+        "label": "Select Server"
+      },
+      {
+        "rect": "[457,447][619,504]",
+        "label": "Synthetic Household"
+      },
+      {
+        "rect": "[527,343][549,384]",
+        "label": "S"
+      },
+      {
+        "rect": "[661,447][823,472]",
+        "label": "Add Server"
+      }
+    ],
+    "syntheticPickerShapes": [
+      {
+        "rect": "[452,243][624,415]",
+        "click": "true",
+        "longClick": "true",
+        "scroll": "false",
+        "labelCount": 1,
+        "seedLabels": [
+          "S"
+        ]
+      },
+      {
+        "rect": "[656,243][828,415]",
+        "click": "true",
+        "longClick": "true",
+        "scroll": "false",
+        "labelCount": 0,
+        "seedLabels": []
+      }
+    ],
+    "beforeBuild": {
+      "package": "com.github.damontecres.wholphin",
+      "version": "1.0.9-0-g2d87d526",
+      "code": 60,
+      "certificate": "e54fda99b452214b3522deb5de14e2dddc06da8de5db1fa7591dce2d80af96a8",
+      "sha256": "ad5b37285b6ba12c1abdc713e35a492d4a505e0a6ec5112519b6c2f33b06ae14",
+      "split_abi": null
+    },
+    "beforeUI": {
+      "servers": "c03cb2a39be4efcade894dc2765a1a5185be7390532a91ababda1b9b9267c318",
+      "active": "2696b1dd8f7af51c3c0420a245613f984816f4630a9ed9d6c59a13cce32134fc",
+      "user": "45851f4e9a6b48d5b3fa848f62c08a362435af739012b4b9e4a56b6ba59e0a15"
+    },
+    "inPlaceUpdateReported": true,
+    "expectedDifference": "family may need to re-select server/profile or sign in",
+    "afterUpdateBuild": {
+      "package": "com.github.damontecres.wholphin",
+      "version": "1.1.2-0-gc530f5c5",
+      "code": 63,
+      "certificate": "e54fda99b452214b3522deb5de14e2dddc06da8de5db1fa7591dce2d80af96a8",
+      "sha256": "60305215500d033ffd55333adc0066a8ab15dc146f2262735cbb6e7e60ce692d",
+      "split_abi": null
+    },
+    "afterUpdate": {
+      "servers": "c03cb2a39be4efcade894dc2765a1a5185be7390532a91ababda1b9b9267c318",
+      "profileAuthentication": "not tested"
+    },
+    "liveLabProfileVerified": true,
+    "restoreAttempted": true,
+    "restoreStopSites": [
+      "tv_family_ui.py:restore:335",
+      "tv_family_ui.py:inventory:296",
+      "tv-harness.py:adb:1393",
+      "adb_lab_playback.py:run:275",
+      "adb_lab_playback.py:_call:155",
+      "adb_lab_playback.py:refused:34"
+    ],
+    "visibleStateRestored": false
+  },
+  "manifestBefore": {
+    "packageCount": 109,
+    "packageListSha256": "701575339c72ab3ec5e3fd6de71ea2e83f93e7c5a0d1b427c55b96a7c284ef55",
+    "legacyAdb5555": "listening",
+    "settings": {
+      "global/encoded_surround_output": null,
+      "secure/match_content_frame_rate": null,
+      "global/encoded_surround_output_enabled_formats": null,
+      "global/user_preferred_resolution_width": null,
+      "global/user_preferred_resolution_height": null,
+      "global/user_preferred_refresh_rate": null,
+      "global/adb_wifi_enabled": "0"
+    },
+    "musicVolume": {
+      "value": 3,
+      "min": 0,
+      "max": 15
+    },
+    "wholphinVersion": "1.0.9-0-g2d87d526"
+  },
+  "internalRestore": {
+    "wholphinAbsentBefore": false,
+    "pathsVerifiedAbsentBeforeOptions": false
+  },
+  "androidFingerprint": "google/sdk_google_atv64_amati_x86_64/emu64xa:16/BT2A.260319.001/15058170:user/dev-keys",
+  "apkSha256": "60305215500d033ffd55333adc0066a8ab15dc146f2262735cbb6e7e60ce692d",
+  "pluginBuild": "05bb2afb80230f84c2d8d8d998f61f2f5adc95b7012f8a366f3a2a3b44a636af",
+  "fixtureSha256": "5181d7ecefbacac69aa7c2e8b8e59b9a74d17cf368b3e3ec9dda1d73287861c3",
+  "playbackPolicy": {
+    "syntheticOnly": true,
+    "layout": "mp4-h264-eac351",
+    "allowed": "generated test pattern and its filtered pointer, lab viewer and server only",
+    "fixtureSha256": "5181d7ecefbacac69aa7c2e8b8e59b9a74d17cf368b3e3ec9dda1d73287861c3"
+  },
+  "privateAdbExited": true,
+  "privateNamespaceExited": true,
+  "emulatorExited": true,
+  "scratchPeakBytesObserved": 1475985408,
+  "hostWorstObservedIo": {
+    "load1": 8.38,
+    "cpus": 8.0,
+    "availableGiB": 15.67,
+    "ioFull10sPct": 4.29,
+    "scopeMemoryFull10sPct": 0.0,
+    "scopeIOFull10sPct": 1.48,
+    "busy": true
+  },
+  "hostWorstScopedFullPsi": {
+    "scopeMemoryFull10sPct": 1.33,
+    "scopeIOFull10sPct": 1.58
+  },
+  "hostAfterRun": {
+    "load1": 7.33,
+    "cpus": 8.0,
+    "availableGiB": 16.15,
+    "ioFull10sPct": 0.03,
+    "scopeMemoryFull10sPct": 0.0,
+    "scopeIOFull10sPct": 0.0,
+    "busy": false
+  },
+  "defaultSinkUnchanged": true,
+  "defaultSourceUnchanged": true,
+  "hostSinkListUnchanged": true,
+  "hostSourceListUnchanged": true,
+  "ownedHostAudioAbsent": true,
+  "hostSinkNamesChanged": 0,
+  "hostSourceNamesChanged": 0,
+  "ownedContainersRemaining": 0,
+  "scratchRemoved": true,
+  "elapsedSeconds": 582.6,
+  "blocker": "Operation is outside the playback session scope.",
+  "claims": [
+    "not-measured family safety rehearsal \u2014 Operation is outside the playback session scope.",
+    "not-measured marked sound \u2014 0/24 positions clear; no admission",
+    "not-measured marked picture \u2014 0/24 positions clear; no admission"
+  ],
+  "evidenceDirectory": "delivery/evidence/runs/tv-20261217T231240Z-35274167fb",
+  "candidateWritten": false
+}

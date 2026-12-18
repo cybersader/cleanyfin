@@ -137,7 +137,8 @@ def emulator_proof(row,digest,*,update=False):
         if not (family.get('liveLabProfileVerified') is True and family.get('exactLabDeleteActivated') is True and family.get('visibleStateRestored') is True and family.get('inPlaceUpdateReported') is True and
                 family.get('labAbsentAfter') is True and {'servers','active','user'}==set(family.get('beforeUI',{})) and key and key==family.get('afterUpdate',{}).get('servers')==family.get('afterRestore',{}).get('servers') and
                 before.get('code')==60 and before.get('certificate')==OFFICIAL_CERT and after.get('code')==63 and after.get('version')==TARGET and after.get('certificate')==OFFICIAL_CERT and after==family.get('afterRestoreBuild') and
-                settings and set(settings)=={'backend','options'} and settings==family.get('labSettingsAfter') and restore.get('combinedCleanupVerified') is True and
+                settings and set(settings)=={'backend','options','verboseLogging'} and type(settings['verboseLogging']) is bool and settings==family.get('labSettingsAfter') and
+                family.get('verboseLoggingRestored') is True and obs.get('verifiedSettings',{}).get('verboseLogging') is True and restore.get('combinedCleanupVerified') is True and
                 family.get('syntheticBaselineSeeded') is True and restore.get('wholphinAbsentBefore') is False and
                 obs.get('procedureCompleted') is True and obs.get('audioSignature')=='timecode' and row.get('unexpectedResidue')==[] and not row.get('blocker')):return False
         mode='device-combined';keys=('screenrecordAbsentBefore','helperAbsentBefore','helperAbsentAfter','screenrecordRemoved')

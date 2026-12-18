@@ -37,6 +37,52 @@ class PairTests(unittest.TestCase):
         self.assertEqual(args[:4],['--unit-slice','heavy-builds.slice','--max-runtime','14400'])
         self.assertEqual(args[-5:],['--existing-wholphin','update','--pair-file',str(self.path),'--agent-consent'])
         for flag in ('--device','--r24','--no-capture'):self.assertIn(flag,args)
+        keep=invoke('--existing-wholphin=keep','--pair-file',self.path,'--agent-consent')
+        args[-4]='keep';self.assertEqual(keep.stdout.splitlines(),args)
+        self.assertNotEqual(invoke('--existing-wholphin=other','--pair-file',self.path,'--agent-consent').returncode,0)
+
+    def test_discovery_confined_to_expected_address_and_matching_service_pair(self):
+        def row(service,port):return f'=;en1;IPv4;adb-test;_adb-tls-{service}._tcp;local;box.local;192.168.9.23;{port};""\n'
+        pair=row('pairing',45811);connect=row('connect',45612)
+        for second,ok in ((connect,True),(connect.replace('9.23','9.24'),False),(connect.replace('en1','eth0'),False),
+                          (connect.replace('box.local','other.local'),False),(connect+row('connect',48888),False),
+                          (row('connect',5555),False),(row('connect',45811),False),(pair,False),('',False)):
+            self.write(json.dumps(dict(host='192.168.9.23',code='001234')))
+            with patch('subprocess.run',side_effect=[Mock(stdout=s.encode()) for s in (pair,second)]) as run:
+                if ok:self.assertEqual(pair_file(self.path),tuple(self.values.values()))
+                else:
+                    with self.assertRaises((RuntimeError,ValueError)):pair_file(self.path)
+                self.assertNotIn('001234',str(run.call_args_list));self.assertFalse(self.path.exists())
+        for host,code in (('8.8.8.8','001234'),('192.168.9.23','12345')):
+            self.write(json.dumps(dict(host=host,code=code)))
+            with patch('subprocess.run') as run,self.assertRaises((RuntimeError,ValueError)):pair_file(self.path)
+            run.assert_not_called()
+
+    def test_standing_connect_only_discovery(self):
+        host='192.168.9.23';address=self.values['connect_endpoint']
+        row=f'=;en1;IPv4;adb-test;_adb-tls-connect._tcp;local;box.local;{host};45612;""\n'
+        noise=row.replace('IPv4','IPv6')+row.replace(host,'192.168.9.230')+row.replace('connect','pairing')
+        for records,ok in ((row+noise,True),(row+row,True),(noise,False),('',False),
+                           (row+row.replace('45612','45613'),False),(row.replace('45612','5555'),False)):
+            self.write(json.dumps(dict(standing=True,host=host)))
+            with self.subTest(records=records),patch('subprocess.run',return_value=Mock(stdout=records.encode())) as run:
+                if ok:self.assertEqual(pair_file(self.path),(None,None,address))
+                else:
+                    with self.assertRaises((RuntimeError,ValueError)):pair_file(self.path)
+                self.assertFalse(self.path.exists());self.assertEqual(run.call_count,1)
+                self.assertEqual(run.call_args.args[0],['avahi-browse','-rtp','_adb-tls-connect._tcp'])
+
+    def test_standing_requires_exact_shape_and_explicit_true(self):
+        address=self.values['connect_endpoint'];valid=dict(standing=True,connect_endpoint=address)
+        with patch('subprocess.run') as run:
+            self.write(json.dumps(valid));self.assertEqual(pair_file(self.path),(None,None,address));self.assertFalse(self.path.exists())
+            for invalid in (dict(valid,standing=1),dict(valid,standing='true'),dict(valid,standing=False),
+                            dict(valid,code='001234'),dict(valid,host='192.168.9.23'),dict(valid,connect_endpoint=123),
+                            dict(valid,connect_endpoint='192.168.9.23:5555'),dict(host='8.8.8.8',standing=True)):
+                self.write(json.dumps(invalid))
+                with self.assertRaises((ValueError,adb_lab.LabError)) as error:pair_file(self.path)
+                self.assertFalse(self.path.exists());self.assertNotIn('192.168',str(error.exception))
+            run.assert_not_called()
 
     def test_single_use_private_file(self):
         self.write(json.dumps(self.values))
@@ -114,10 +160,25 @@ class ProjectionTests(unittest.TestCase):
         title['text']=title['text'].replace('abcd','…')
         with self.assertRaises(ValueError):projection_button([title,warning,cancel,share],self.label)
 
+    def test_android_14_google_tv_start_now(self):
+        title,warning,cancel,share=self.nodes[1:3]+self.nodes[-2:]
+        title.update({'resource-id':'android:id/alertTitle','text':f'Start recording or casting with {self.label}?'})
+        message=f'{self.label} will have access to all of the information that is visible on your screen or played from your device while recording or casting. This includes information such as passwords, payment details, photos, messages, and audio that you play.'
+        warning.update({'resource-id':'android:id/message','text':message})
+        cancel.update({'resource-id':'android:id/button3','text':'Cancel'})
+        share.update(text='Start now',focused='true')
+        nodes=[title,warning,cancel,share]
+        self.assertEqual(projection_button(nodes,self.label),('80','40'))
+        with self.assertRaises(ValueError):projection_button(nodes+[{**cancel,'resource-id':'android:id/button2'}],self.label)
+        for text in (message[:-1],message.replace('you play','you record')):
+            warning['text']=text
+            with self.assertRaises(ValueError):projection_button(nodes,self.label)
+
     def test_wrong_duplicate_truncated_or_overlapping_ui(self):
         for index,key,value in [(0,'package','other'),(1,'text','Share your screen with CF Lab 123456…?'),
                                 (2,'text','visible to '+self.label+'.'),(3,'text','Share one app'),(4,'text','OTHER'),
-                                (4,'bounds','[0,0][100,100]'),(5,'enabled','false'),(5,'bounds','[0,0][0,0]'),(5,'clickable','false')]:
+                                (4,'resource-id','android:id/button3'),(4,'bounds','[0,0][100,100]'),(5,'enabled','false'),
+                                (5,'bounds','[0,0][0,0]'),(5,'clickable','false')]:
             nodes=deepcopy(self.nodes);nodes[index][key]=value
             with self.assertRaises(ValueError):projection_button(nodes,self.label)
         for n in self.nodes:
@@ -133,6 +194,30 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(self.ui.tree.call_count,2)
         self.assertEqual(p._call.call_args.args[0],('shell','input','tap','80','40'))
         with self.assertRaises(adb_lab.LabError):p.approve_projection(self.ui,self.label)
+
+    def test_waits_only_for_initial_systemui_appearance(self):
+        self.ui.tree.side_effect=[[{'package':'org.cleanyfin.fixture'}],self.nodes,self.nodes]
+        with patch('adb_lab_playback.time.sleep') as wait:
+            CombinedCapture.start_consent(None,self.h,self.tv,self.port.projection)
+        wait.assert_called_once_with(0.25)
+        self.assertEqual(self.port._call.call_args.args[0],('shell','input','tap','80','40'))
+
+    def test_malformed_systemui_or_lost_dialog_never_retried(self):
+        for trees in ([self.nodes[:-1]],[self.nodes,[{'package':'other'}]]):
+            self.ui.tree.side_effect=trees
+            with patch('adb_lab_playback.time.sleep') as wait,self.assertRaises(ValueError):
+                CombinedCapture.start_consent(None,self.h,self.tv,self.port.projection)
+            wait.assert_not_called()
+            self.assertEqual(self.port._call.call_args.args[0],('shell','am','force-stop','org.cleanyfin.fixture'))
+        self.assertFalse(any('input' in call.args[0] for call in self.port._call.call_args_list))
+
+    def test_initial_dialog_timeout_stops_without_tap(self):
+        self.ui.tree.return_value=[{'package':'other'}]
+        with patch('adb_lab_playback.time.monotonic',side_effect=[0,8]),patch('adb_lab_playback.time.sleep') as wait:
+            with self.assertRaises(adb_lab.LabError):CombinedCapture.start_consent(None,self.h,self.tv,self.port.projection)
+        wait.assert_not_called()
+        self.assertEqual(self.port._call.call_args.args[0],('shell','am','force-stop','org.cleanyfin.fixture'))
+        self.assertFalse(any('input' in call.args[0] for call in self.port._call.call_args_list))
 
     def test_focus_change_stops_helper_without_touching_foreign_ui(self):
         p=self.port

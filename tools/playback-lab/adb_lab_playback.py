@@ -18,13 +18,12 @@ import tempfile
 
 from adb_lab import AdbLab, LabError, PRIVATE_PORT
 from tv_device import APP, ASSETS, TOUCHED, CONTEXT
-from tv_update import OLD_SHA
+from tv_update import MPV_LOG_LEVEL, OLD_SHA, PUBLIC, public_apks
 
 ACT = APP+'/.MainActivity'
 EXTERNAL = '/sdcard/Android/data/'+APP
 PCM_DIRS = (EXTERNAL+'/files', EXTERNAL+'/cache', EXTERNAL)
 KEYS = {'DPAD_UP','DPAD_DOWN','DPAD_LEFT','DPAD_RIGHT','DPAD_CENTER','BACK','ENTER','DEL'}
-PUBLIC = re.compile(r'/data/app/(?:[\w~+=.-]+/)*'+re.escape(APP)+r'-[\w~+=.-]+/base\.apk')
 READS = {('get-state',),('shell','getprop'),('shell','getprop','sys.boot_completed'),('shell','getprop','ro.build.fingerprint'),
          ('shell','wm','size'),('shell','pm','list','features'),('shell','pm','list','packages'),
          ('shell','pm','list','packages','--show-versioncode'),('shell','dumpsys','package',APP),('shell','pm','path',APP),
@@ -35,14 +34,16 @@ READS.update(('shell','settings','get',ns,key) for ns,key in TOUCHED+CONTEXT)
 def refused(): raise LabError('Operation is outside the playback session scope.')
 
 class Playback:
-    def __init__(self,lab,work,*,guest,family):
+    def __init__(self,lab,work,*,guest,family,keep=False):
+        self.keep=keep
         self.lab,self.work,self.guest,self.family=lab,Path(work).resolve(),guest,family
         self.capture=set();self.xml=set();self.public=set();self.ports=set();self.owned_install=False
         self.logpid=None;self.timing_layers=set();self.active=False;self.source_abi=None
+        self.fixture_scope=None;self.fixture_targets=frozenset()
         self.projection_helper=False;self.local_inputs=set();self.baseline_lines=frozenset()
 
     @classmethod
-    def guest_session(cls,stack,work,sdk,*,family=False,receipt=None):
+    def guest_session(cls,stack,work,sdk,*,family=False,receipt=None,keep=False):
         # Each dry run has its own disposable neutral key, not the profile worker's persistent key/lock.
         # Bind the observation to the actual namespace keeper, not a reusable PID.
         state={}
@@ -54,7 +55,7 @@ class Playback:
         stack.callback(observed_exit)
         lab=stack.enter_context(AdbLab(state=Path(work)/'adb-state',adb=Path(sdk)/'platform-tools/adb'))
         if receipt is not None:state['fd']=os.pidfd_open(int(lab.ns[lab.ns.index('-t')+1]))
-        return cls(lab,work,guest=True,family=family)
+        return cls(lab,work,guest=True,family=family,keep=keep)
 
     def boot_guest(self,tv):
         if not self.guest or self.lab.connected:refused()
@@ -101,14 +102,21 @@ class Playback:
         path='/data/local/tmp/cleanyfin-ui-'+secrets.token_hex(12)+'.xml';self.xml.add(path);return path
 
     def bind_fixture(self, lab):
-        """Freeze the only allowed family playback intents, including stock Resume."""
+        """Pin the edition and principals. Only the reconciled pointer may rotate."""
         from uuid import UUID
-        if not (self.active and self.family and not hasattr(self,'fixture_targets') and
-                lab.items == {lab.r24_layout:lab.item} and lab.item != lab.pointer and
-                lab.r24_binding['sha256'] == lab.r24_fixture['sha256'] and
-                lab.r24_binding['itemId'].replace('-','') == lab.item):refused()
-        self.fixture_targets = frozenset((str(UUID(item)),str(UUID(lab.viewer)),str(UUID(lab.server_ref)))
-                                         for item in (lab.item,lab.pointer))
+        self.fixture_targets=frozenset()  # A failed refresh cannot leave the previous mark playable.
+        if not (self.active and self.family):refused()
+        digest=lab.r24_fixture['sha256']
+        scope=(lab.r24_layout,lab.item,lab.viewer,lab.server_ref,digest)
+        if self.fixture_scope is not None and (lab is not self.fixture_lab or scope!=self.fixture_scope):refused()
+        if not (lab.items=={lab.r24_layout:lab.item} and re.fullmatch('[0-9a-f]{64}',digest) and
+                lab.r24_binding['sha256']==digest and lab.r24_binding['itemId'].replace('-','')==lab.item):refused()
+        try:
+            targets=frozenset((str(UUID(item)),str(UUID(lab.viewer)),str(UUID(lab.server_ref)))
+                              for item in (lab.item,lab.pointer))
+        except (ValueError,AttributeError,TypeError):refused()
+        if len(targets)!=2:refused()
+        self.fixture_lab=lab;self.fixture_scope=scope;self.fixture_targets=targets
 
     def bind_capture(self,paths):
         m=re.fullmatch(r'/data/local/tmp/(cleanyfin-[a-f0-9]{24})\.mp4',paths.video)
@@ -137,7 +145,7 @@ class Playback:
         origins={'http://127.0.0.1:18096/labbase'}
         if self.guest:origins.add('http://10.0.2.2:18096/labbase')
         if self.guest and self.family:origins.add('http://127.0.0.1:18097/labbase')
-        options={'hwdec=no','vo=gpu','gpu-context=android','opengl-es=yes','msg-level=all=v',
+        options={'hwdec=no','vo=gpu','gpu-context=android','opengl-es=yes',MPV_LOG_LEVEL,
                  'ad-lavc-o=cons_noisegen=1','ao=pcm','ao-pcm-waveheader=yes','audio-format=s16',
                  'audio-channels=stereo','audio-samplerate=48000'}
         options.update('ao-pcm-file='+p for p in self.capture if p.endswith('.wav'))
@@ -162,16 +170,17 @@ class Playback:
             if tuple(args) in READS:exc.playback_read=' '.join(args)
             raise
 
-    def _receive_base_apk(self,src,dst,size,timeout):
+    def _receive_public_apk(self,src,dst,size,timeout):
         # ADB sync transfers the exact package-manager-proven public executable, not
         # shell text. Only a new empty output directory is writable for this transfer.
         if not (self.active and self.lab.connected and self.lab.server.poll() is None
                 and src in self.public and PUBLIC.fullmatch(src) and 0<size<=80_000_000):refused()
         with tempfile.TemporaryDirectory(dir=self.work) as temp:
             cmd=self.lab.bin[:-2]+['--bind',temp,'/transfer','--','/adb','-H','127.0.0.1','-P',str(PRIVATE_PORT)]
-            sp.run(cmd+self.lab.target+['pull',src,'/transfer/base.apk'],env={'PATH':'/usr/bin:/bin'},stdin=sp.DEVNULL,
+            name=Path(src).name
+            sp.run(cmd+self.lab.target+['pull',src,'/transfer/'+name],env={'PATH':'/usr/bin:/bin'},stdin=sp.DEVNULL,
                    stdout=sp.DEVNULL,stderr=sp.DEVNULL,timeout=min(240,timeout),check=True)
-            output=Path(temp)/'base.apk'
+            output=Path(temp)/name
             if (output.is_symlink() or not output.is_file() or output.stat().st_size!=size):raise LabError('Incomplete public APK transfer.')
             # Publish without overwriting an existing destination. Build.inspect verifies
             # the APK signature before there can be an install -r.
@@ -183,15 +192,18 @@ class Playback:
         expected=OLD_SHA if old else ASSETS[self.source_abi][1]
         if not self.active or args[1:-1] not in (('--no-streaming',),('-r','--no-streaming')):refused()
         updating='-r' in args
-        if updating and (old or not (self.family or helper)):refused()
-        if not updating and self.family and not old:refused()
+        if updating and (self.keep or old or not (self.family or helper)):refused()
+        if not updating and self.family:
+            # Exactly one seed on an empty private AVD. Neither family mode may
+            # fresh-install on the box. Keep cannot install -r even on the guest.
+            if not self.guest or helper or old==self.keep:refused()
         dest=self.work/('verified-input-'+secrets.token_hex(8)+'.apk')
         try:
             with dest.open('xb') as f,src.open('rb') as inp:shutil.copyfileobj(inp,f)
             if not helper and hashlib.sha256(dest.read_bytes()).hexdigest()!=expected:refused()
             if not updating:
                 if self.guest:
-                    # Includes the disposable old-version seed, never a family reinstall.
+                    # Includes the disposable family seed, never a family reinstall.
                     # A filtered pm list can exit nonzero with no matches. Require a
                     # successful, recognizable stock inventory and the exact app absent.
                     rows=self._call(('shell','pm','list','packages')).splitlines()
@@ -207,7 +219,10 @@ class Playback:
     def run(self,*args,timeout=30):
         a=tuple(map(str,args));s=a[1:] if a[:1]==('shell',) else ();safe=a in READS
         if a==('shell','pm','path',APP):
-            data=self._call(a,timeout=timeout);self.public={t[8:] for t in data.decode().splitlines() if t.startswith('package:') and PUBLIC.fullmatch(t[8:])};return data
+            self.public=set()
+            data=self._call(a,timeout=timeout)
+            self.public={str(p) for p in public_apks(data)}
+            return data
         if a==('shell','pidof',APP):
             data=self._call(a,timeout=timeout);self.logpid=data.decode().strip();return data
         if a==('shell','dumpsys','SurfaceFlinger','--list'):
@@ -220,7 +235,7 @@ class Playback:
             size=int(self._call(('shell','stat','-c','%s',src)))
             if not 0<size<=80_000_000:refused()
             if src in self.public:
-                self._receive_base_apk(src,dst,size,timeout);return b''
+                self._receive_public_apk(src,dst,size,timeout);return b''
             data=self._call(('exec-out','cat',shlex.quote(src)),timeout=timeout)
             if len(data)!=size:raise LabError('Incomplete owned file transfer.')
             with dst.open('xb') as f:f.write(data)
@@ -239,7 +254,7 @@ class Playback:
         if s in (('am','force-stop',APP),('am','start','-n',ACT),('am','start','-W','-n',ACT),('input','keycombination','113','29')):safe=True
         if len(s) in (15,18) and s[:5]==('am','start','-n',ACT,'-a') and s[5] in (APP+'.PLAYBACK','android.intent.action.VIEW'):
             safe=(s[6:8]==('--es','itemId') and s[9:11]==('--es','userId') and s[12:14]==('--es','serverId') and all(re.fullmatch('[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',s[i]) for i in (8,11,14)) and (len(s)==15 or s[5]==APP+'.PLAYBACK' and s[15:17]==('--el','position') and re.fullmatch(r'(?:0|[1-9][0-9]{0,4})',s[17]) and int(s[17])<=20000))
-            if self.family and (s[8],s[11],s[14]) not in getattr(self,'fixture_targets',()):refused()
+            if self.family and (s[8],s[11],s[14]) not in self.fixture_targets:refused()
         if s[:2]==('input','keyevent'):safe=s[2:] in [(k,) for k in KEYS] or s[2:]==('--longpress','DPAD_CENTER')
         if s[:2]==('input','text') and len(s)==3:safe=self.permitted_text(s[2])
         if len(s)==3 and s[:2]==('uiautomator','dump'):safe=s[2] in self.xml
@@ -283,11 +298,17 @@ class Playback:
                 self.helper_installed and request and getattr(self,'consent_attempt',None)!=request and
                 ui.tv.transport is self and ui.tv.agent_consent and ui.tv.capture_helper_label==label):refused()
         self.consent_attempt=request
-        def observe():
-            point=projection_button(ui.tree(),label)
+        def observe(deadline=None):
+            nodes=ui.tree()
+            # am start is asynchronous. Never retry a visible SystemUI dialog or the recheck.
+            while deadline is not None and not any(n.get('package')=='com.android.systemui' for n in nodes):
+                if time.monotonic()>=deadline:refused()
+                time.sleep(0.25)
+                nodes=ui.tree()
+            point=projection_button(nodes,label)
             foreground=projection_window(self._call(('shell','dumpsys','window'),timeout=8).decode(errors='replace'))
             return point,foreground
-        point,foreground=observe()
+        point,foreground=observe(time.monotonic()+8)
         if observe()!=(point,foreground) or request!=self.projection_request_id:refused()
         self._call(('shell','input','tap',*point),timeout=5)
 

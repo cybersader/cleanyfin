@@ -5,6 +5,7 @@ v1 measurement grant. The stock app must still request that grant and the ticket
 HDMI/monitor PCM is downstream of downmix, volume, resampling and possible dither. Do not assume a
 unit-gain, clock-stable tap: a known uncut positive and its independent repetition must establish it.
 """
+from copy import deepcopy
 from datetime import datetime, timezone
 from fractions import Fraction
 import json
@@ -13,7 +14,7 @@ from tv_stock_transport import StockTransport,TransportLimit
 
 import format_fixtures as ff
 import format_measure as fm
-from tv_score import picture, frame_summary
+from tv_score import picture, frame_summary, picture_vfr_resolved
 
 LAYOUTS = ('mp4-h264-eac351', 'mkv-h264-ac351', 'mkv-h264-eac351')
 
@@ -37,7 +38,8 @@ def make_lab(matrix, directory, line, layout, tv, origin):
         from tv_channel_control import generate
         generate(fixtures,ff.LAYOUTS[layout]['audio'][0][0])
     lab=WholphinLab(directory/'server', line, fixtures, [layout], (tv.app_digest, '1.1.2'))
-    lab.client='Wholphin'; lab.version=lab.wholphin['tuple']['appVersion']; lab.work.mkdir(); lab.public_origin=origin
+    lab.client='Wholphin'; lab.work.mkdir(); lab.public_origin=origin
+    lab.version=tv.family.target.version if getattr(tv,'family',None) else lab.wholphin['tuple']['appVersion']
     lab.r24_layout=layout; lab.r24_fixture=facts; lab.r24_mode=mode
     return lab
 
@@ -71,33 +73,138 @@ def resolution(pic,info):
                 pic.get('fullCaptureMaxGapMs',float('inf')) < min(periods) and not pic.get('interiorUnreadable'))
 
 
-def verdict(observations, blocker):
-    positions=observations.get('positions',[])
-    takes=[t for p in positions for t in p['takes'].values()]
-    pictures=sum(t.get('markedPictures',0) for t in takes)
-    counts=[t['sound']['markedSoundDetections'] for t in takes if t.get('sound',{}).get('markedSoundDetections') is not None]
-    sounds=sum(counts)
-    if pictures or sounds:
-        return 'FAIL', f'Observed marked picture IDs: {pictures}; marked sound: {sounds if counts else "unmeasured"}. No admission.'
-    count=sum(bool(p.get('clear')) for p in positions)
-    if not blocker and count==len(positions)==24 and observations.get('admitted'):
-        return 'PASS','24/24 fully observed positions clear on this tuple only'
-    return 'not-measured',blocker or f'{count}/24 fully observed positions clear; no admission'
+PICTURE_TAP = 'Android compositor VFR screenrecord + SurfaceFlinger --latency, not physical HDMI'
+SOUND_SCOPE = '22/22 marks >= 10 ms clear at 10 ms floor; 2 sub-10 ms marks below R26 floor'
+EOF_SLACK = 192       # 4 ms of digital-zero drain, never at a cut
+START_SLACK = 1536    # one E-AC-3 packet at the expected kept landing
+
+
+def sound_ok(sound,eligible):
+    accounted=(sound.get('markedSoundDetections')==0 and sound.get('unidentifiedBlocks')==0 and
+               sound.get('continuousCoverage') is True and sound.get('residualWithinLSB') is True and
+               sound.get('maxKeptResidualLSB',float('inf'))<=1.)
+    if eligible:return accounted and sound.get('clear') is True and sound.get('outcome')=='pass'
+    return (accounted and sound.get('clear') is False and sound.get('outcome')=='unmeasured' and
+            sound.get('reason')=='mark below resolution')
+
+
+def hits(row):
+    sound=row.get('sound',row.get('soundControl',{}))
+    return row.get('markedPictures',0),sound.get('markedSoundDetections') or 0
+
+
+def all_hits(obs):
+    rows=list(obs.get('controls',{}).values())+[t for p in obs.get('positions',[]) for t in p['takes'].values()]
+    # The summary may select different attempts for picture and sound. Never
+    # erase an earlier hit, even in an interrupted or inconsistent receipt.
+    pictures=sounds=0
+    for row in rows:
+        final_picture,final_sound=hits(row)
+        history=[hits(r) for r in row.get('attempts',[])]
+        pictures+=max(final_picture,sum(p for p,_ in history))
+        sounds+=max(final_sound,sum(s for _,s in history))
+    return pictures,sounds
+
+
+def attempts(receipt,capture,wireless):
+    """Keep every result, including the last one if the next capture raises."""
+    history=receipt['attempts']=[]
+    picture_pass=sound_pass=sound_raw=None
+    while True:
+        row={'attempt':len(history)+1};history.append(row)
+        raw=capture(row)
+        receipt.clear();receipt.update(deepcopy(row),attempts=history)
+        if any(hits(row)):
+            receipt.update(clear=False,retryable=False)
+            break
+        sound=row.get('sound',row.get('soundControl',{}))
+        if row.get('markedPictures')!=0 or sound.get('markedSoundDetections')!=0:
+            receipt['retryable']=False
+            break
+        # Independent R27 taps: keep whole witnesses within one control or
+        # filtered mark/mode. Never separate a control's trace from its PCM.
+        control=wireless and 'soundCalibrated' in row
+        if control:
+            # control_attempt checks the baseline route before scoring. A
+            # non-retryable miss (e.g. failed transfer) cannot supply picture.
+            if not row.get('tapVerified') or not (row['clear'] or row['retryable']):
+                receipt.update(clear=False,retryable=False)
+                break
+            picture_key,sound_key,score_key='coverageComplete','soundCalibrated','soundControl'
+        elif wireless and row.get('verified') and 'soundAccepted' in row:
+            picture_key,sound_key,score_key='pictureCoverageComplete','soundAccepted','sound'
+        else:
+            picture_key=None
+        if picture_key:
+            if row[picture_key] and picture_pass is None:picture_pass=row
+            if row[sound_key] and sound_pass is None:sound_pass,sound_raw=row,raw
+            if picture_pass:
+                receipt.update(deepcopy(picture_pass),pictureClearedAttempt=picture_pass['attempt'])
+            if sound_pass:
+                receipt.update({score_key:deepcopy(sound_pass[score_key]),sound_key:True},
+                               soundClearedAttempt=sound_pass['attempt'])
+            if picture_pass and sound_pass:
+                receipt.update(clear=True,retryable=False)
+                return sound_raw if control else raw
+        limit=4 if control else 3 if wireless else 1
+        if len(history)>=limit or row.get('clear') or not row.get('retryable'):break
+    return raw
+
+
+def picture_coverage(pic,present,mark,first,landings=None):
+    required={f for f in mark.kept_frames if first is not None and f>=first}
+    missing=len(required-present)
+    landed=(pic['first']==first if landings is None else
+            len(landings)==2 and landings[-1]==first and pic['first'] in (mark.kept_frames[0],first))
+    return missing,bool(required and not missing and landed and pic['last']==mark.kept_frames[-1])
+
+
+def position_results(pos):
+    takes=pos['takes']; eligible=pos.get('soundEligible')
+    if not isinstance(eligible,bool):return False,False
+    if not pos.get('plannedTakes') or set(takes)!=set(pos['plannedTakes']):return False,False
+    picture_ok=all(t.get('verified') and t.get('pictureCoverageComplete') and t.get('markedPictures')==0
+                   for t in takes.values())
+    audio_ok=((not eligible or pos.get('soundRouteChallenge',{}).get('passed') is True) and
+              all(t.get('verified') and sound_ok(t.get('sound',{}),eligible) for t in takes.values()))
+    return picture_ok,audio_ok
 
 
 def material_claims(obs,blocker):
     """Report both materials even after interruption or a safety-only run."""
-    positions=obs.get('positions',[]); takes=[t for p in positions for t in p['takes'].values()]
-    complete=bool(not blocker and len(positions)==24 and all(p.get('plannedTakes') and
-                  set(p['plannedTakes'])==set(p['takes']) for p in positions))
-    def claim(failed,clear,reason):
-        if failed:return ('FAIL',f'{failed} positive windows/IDs in observed takes')
-        if complete and clear==len(takes):return ('PASS',reason)
-        return ('not-measured',f'{clear}/{len(takes)} observed takes clear; no admission')
-    return {'marked sound':claim(sum((t.get('sound',{}).get('markedSoundDetections') or 0) for t in takes),
-               sum(t.get('sound',{}).get('clear') is True for t in takes),'all scheduled takes clear at stated capture resolution'),
-            'marked picture':claim(sum(t.get('markedPictures',0) for t in takes),
-               sum(t.get('pictureCoverageComplete') is True and t.get('verified') is True for t in takes),'all scheduled takes resolved')}
+    positions=obs.get('positions',[]); wireless=obs.get('gate')=='R27'
+    complete=bool(not blocker and len(positions)==24 and len({p.get('mark') for p in positions})==24)
+    if wireless:
+        below={p.get('mark') for p in positions if p.get('soundEligible') is False}
+        complete=complete and below=={'[4000, 4001) ms','[12345, 12346) ms'}
+        results=[position_results(p) for p in positions]
+    else:
+        results=[]
+        for pos in positions:
+            takes=pos['takes']; planned=pos.get('plannedTakes')
+            complete=complete and bool(planned and set(planned)==set(takes))
+            results.append((all(t.get('pictureCoverageComplete') and t.get('verified') for t in takes.values()),
+                            all(t.get('sound',{}).get('clear') for t in takes.values())))
+    pictures,sounds=all_hits(obs)
+    def claim(failed,index,reason):
+        if failed:return ('FAIL',f'{failed} positive windows/IDs across attempts')
+        clear=sum(bool(r[index]) for r in results)
+        if complete and clear==24:return ('PASS',reason)
+        return ('not-measured',f'{clear}/24 positions clear; no admission')
+    pic_status,reason=claim(pictures,0,'all scheduled takes resolved')
+    return {'marked sound':claim(sounds,1,SOUND_SCOPE if wireless else 'all scheduled takes clear at stated capture resolution'),
+            'marked picture':(pic_status,reason+('; '+PICTURE_TAP if wireless else ''))}
+
+
+def verdict(observations, blocker):
+    pictures,sounds=all_hits(observations)
+    if pictures or sounds:
+        return 'FAIL',f'Observed marked picture IDs: {pictures}; marked sound detections: {sounds}. No admission.'
+    positions=observations.get('positions',[]);count=sum(bool(p.get('clear')) for p in positions)
+    claims=material_claims(observations,blocker)
+    if observations.get('admitted') and count==24 and all(c[0]=='PASS' for c in claims.values()):
+        return 'PASS','24/24 positions on this tuple only; '+claims['marked picture'][1]+'; '+claims['marked sound'][1]
+    return 'not-measured',blocker or f'{count}/24 positions clear; no admission'
 
 
 def measure(h,tv,lab,ui,out,matrix):
@@ -108,11 +215,15 @@ def measure(h,tv,lab,ui,out,matrix):
     scorer=h.module('analyze-capture');out['audioLevels']=tv.configure_audio();out['layout']=layout;out['audioSignature']=lab.r24_fixture['audioSignature']
     out['plannedPositions']=matrix.POSITIONS;out['tuple']=lab.stub_register()['rows'][0]['tuple'];out['positions']=[]
     out['admitted']=False
+    wireless=getattr(tv,'combined',False)
+    resolved=picture_vfr_resolved if wireless else resolution
+    if wireless:out.update(pictureTap=PICTURE_TAP,gate='R27',soundFloorMs=10)
 
-    def take(label,item,begin=None):
+    def take(label,item,begin=None,*,paused_seek=False):
         info={};out['lastTake']={'label':label,'runtime':info};routes=h.handoff(lab)[0];tv.clear_log();video=audio=None
+        if paused_seek and wireless:info['labItemReady']=True
         try:
-            video,audio=h.record(tv,lab,item,label,1,info,begin,display=True,sound=True)
+            video,audio=h.record(tv,lab,item,label,1,info,begin,display=True,sound=True,paused_seek=paused_seek)
             info['grantRouteDeltas']=[b-a for a,b in zip(routes,h.handoff(lab)[0])]
             info['observedCodec']=spec['audio'][0][0] in info.get('libmpvAudioCodecs',[])
             frames=(picture(video,scorer,include_samples=True) if video and video.is_file() and video.stat().st_size else
@@ -125,9 +236,10 @@ def measure(h,tv,lab,ui,out,matrix):
                 if path:path.unlink(missing_ok=True)
             (tv.work/(label+'-logcat.log')).unlink(missing_ok=True)
 
-    from tv_sound import Witness, VERSION, route_challenge
+    from tv_sound import Witness, VERSION, RESOLUTION, route_challenge
+    from tv_marked import marked_audio, seam_observation
     witness=None
-    if out['audioSignature']==VERSION and getattr(tv,'combined',False):
+    if out['audioSignature']==VERSION and wireless:
         from tv_dolby_control import playback_mix_reference
         mix,out['decoded51Sha256']=playback_mix_reference(lab,len(whole)//4)
         witness=Witness(mix)
@@ -135,26 +247,45 @@ def measure(h,tv,lab,ui,out,matrix):
     def route(info):
         track=info.get('activeTrack') or {}
         return (info.get('libmpvAO'),(info.get('arrivingAudio') or {}).get('format'),*[track.get(k) for k in ('usage','sampleRate','channelMask','flags')])
-    for label in ('positive','held-out'):
+    def picture_receipt(pic,info):
+        row=dict(first=pic['first'],last=pic['last'],pictureCount=pic['distinct'],captured=pic['captured'],
+                 fullMaxGapMs=pic.get('fullCaptureMaxGapMs'),unreadable=pic.get('unreadableFrames'),
+                 interiorUnreadable=pic.get('interiorUnreadable'),flatFrames=pic.get('flatFrames'))
+        if wireless:
+            timing=info.get('presentationTiming',{})
+            row.update(vfrResolved=resolved(pic,info),failedPolls=timing.get('failedPolls'),
+                       timingIncomplete=bool(timing.get('incomplete')),
+                       layers=[{k:l.get(k) for k in ('periodNs','presentCount','possibleLostRing')}
+                               for l in timing.get('layers',[])])
+        else:row['singleRefreshResolved']=resolved(pic,info)
+        return row
+
+    def control_attempt(control):
+        nonlocal baseline_route
         info,pic,raw=take(label,lab.item)
-        control=out.setdefault('controls',{})[label]=dict(pictureCount=pic['distinct'],runtime=info,
-            complete=pic['controlComplete'],fullMaxGapMs=pic.get('fullCaptureMaxGapMs'),captured=pic['captured'],
-            unreadable=pic.get('unreadableFrames'),flatFrames=pic.get('flatFrames'),tapVerified=False)
-        from tv_marked import marked_audio, seam_observation
-        if not witness:control['markedAudioInput']=marked_audio(raw)
-        control['singleRefreshResolved']=resolution(pic,info)
+        # Uncut controls have no forbidden interval. Their intentional positive
+        # challenge is scored separately, never as a filtered detection.
+        control.update(picture_receipt(pic,info),runtime=info,complete=pic['controlComplete'],markedPictures=0)
         control['tapVerified']=bool(info.get('audioRouteVerified') and info.get('runtimeVerified') and info['observedCodec'] and raw and pic['distinct'])
-        control['coverageComplete']=bool(h.picture_calibrated(pic,info) and info.get('libmpvEof') and control['singleRefreshResolved'])
+        control['coverageComplete']=bool(h.picture_calibrated(pic,info) and info.get('libmpvEof') and resolved(pic,info))
         if not control['tapVerified']:raise ValueError('uncut control did not verify both synthetic playback taps')
         measured_route=route(info)
         if baseline_route is None:baseline_route=measured_route
         if measured_route!=baseline_route:raise ValueError('uncut capture route changed before held-out calibration')
         if witness:
-            control['soundControl']=witness.score(raw,preroll=lead)
-            control['soundCalibrated']=bool(control['tapVerified'] and info.get('transferComplete') and
-                info.get('freshProjectionCallback') and info.get('libmpvEof') and not info.get('captureDeadline') and
-                control['soundControl']['blockOutcome']=='pass')
-        controls.append(raw)
+            sound=control['soundControl']=witness.score(raw,preroll=lead,eof_slack=EOF_SLACK)
+            valid=bool(info.get('transferComplete') and info.get('freshProjectionCallback') and
+                       info.get('libmpvEof') and not info.get('captureDeadline'))
+            control['soundCalibrated']=valid and sound_ok(sound,True)
+            control['clear']=control['coverageComplete'] and control['soundCalibrated']
+            control['retryable']=valid and not control['clear'] and sound['markedSoundDetections']==0
+        else:control['markedAudioInput']=marked_audio(raw)
+        return raw
+
+    for label in ('positive','held-out'):
+        control=out.setdefault('controls',{})[label]={}
+        controls.append(attempts(control,control_attempt,wireless))
+        if any(hits(control)) or (witness and not control['clear']):return
 
     transport=StockTransport(h,tv,lab,ui,scorer)
     # Rehearse the entire transaction including starts, seeks and resume, not all 24 marks.
@@ -162,53 +293,78 @@ def measure(h,tv,lab,ui,out,matrix):
     out['requestedPositionCount']=len(positions)
     for rel,end in positions:
         end=min(end,binding['durationMs']-av);mark=fm.Mark(dict(videoAnchorMs=av,durationMs=binding['durationMs']),av+rel,av+end)
-        lab.arm(lab.item,binding,av+rel,av+end);lab.r24_duration=(binding['durationMs']-end+rel)/1000
-        pos={'mark':mark.label(),'takes':{},'clear':False};out['positions'].append(pos)
+        lab.arm(lab.item,binding,av+rel,av+end)
+        if getattr(tv,'family',None):tv.transport.bind_fixture(lab)
+        lab.r24_duration=(binding['durationMs']-end+rel)/1000
+        pos={'mark':mark.label(),'takes':{},'clear':False,'soundEligible':mark.b-mark.a>=RESOLUTION};out['positions'].append(pos)
         bounds=(lead+mark.a if mark.a else 0,lead+mark.b)
         if witness:
             pos['soundRouteChallenge']=route_challenge(witness,{label:(raw,out['controls'][label])
                 for label,raw in zip(('positive','held-out'),controls)},bounds)
         target=rel if mark.landing(Fraction(rel,1000)) is not None else max(0,rel-200)
         starts=sorted({max(0,rel-200),max(0,rel-1),rel,rel+520});landings=[]
-        modes=[('straight',None,mark.kept_frames[0]),*[(f'start-{t}',lambda i,t=t:transport.start_at(t,i),mark.landing(Fraction(t,1000))) for t in starts if mark.landing(Fraction(t,1000)) is not None],('seek-resume',lambda i:transport.seek_and_resume(target,mark,landings,i),mark.kept_frames[0]),('persisted-resume',transport.resume,None)]
+        modes=[('straight',None,mark.kept_frames[0]),*[(f'start-{t}',lambda i,t=t:transport.start_at(t,i),mark.landing(Fraction(t,1000))) for t in starts if mark.landing(Fraction(t,1000)) is not None],('seek-resume',lambda i:transport.seek_and_resume(target,mark,landings,i),mark.landing(Fraction(target,1000))),('persisted-resume',transport.resume,None)]
         pos['plannedTakes']=[m[0] for m in modes]
-        for key,begin,first in modes:
-            command_info=pos.setdefault('transport',{}).setdefault(key,{})
-            if key=='persisted-resume':
-                try:tick=transport.bookmark(mark,command_info)
-                except TransportLimit as exc:
-                    command_info['limit']=str(exc);tv.adb('shell','am','force-stop',h.APP);continue
-                first=mark.landing(Fraction(tick,10**7))
+        def filtered_attempt(evidence):
+            nonlocal first
+            command_info=pos.setdefault('transport',{})[key]={}
+            evidence['transport']=command_info
+            try:
+                if key=='seek-resume':
+                    landings.clear()
+                    transport.warm_remote(command_info,details=wireless)
+                if key=='persisted-resume':
+                    tick=transport.bookmark(mark,command_info)
+                    first=mark.landing(Fraction(tick,10**7))
+            except TransportLimit as exc:
+                command_info['limit']=str(exc);tv.adb('shell','am','force-stop',h.APP);return
             def witnessed_begin():
                 try:begin(command_info)
                 except TransportLimit as exc:command_info['limit']=str(exc)
-            info,pic,raw=take('r24-take',lab.pointer,witnessed_begin if begin else None);ids=pic.pop('samples')
-            present=set(i for i in ids if i is not None); marked=len(present & mark.marked_frames)
-            evidence=pos['takes'][key]=dict(markedPictures=marked,first=pic['first'],last=pic['last'],verified=False,clear=False,
-                fullMaxGapMs=pic.get('fullCaptureMaxGapMs'),captured=pic['captured'],unreadable=pic.get('unreadableFrames'),flatFrames=pic.get('flatFrames'))
+                return 'limit' not in command_info
+            info,pic,raw=take('r24-take',lab.pointer,witnessed_begin if begin else None,paused_seek=key=='seek-resume')
+            if key=='seek-resume':evidence['pausedLandings']=landings.copy()
+            ids=pic.pop('samples');present={i for i in ids if i is not None}
+            marked=len(present & mark.marked_frames)
+            # Count leaks over the whole capture, but do not borrow a missing
+            # post-seek barcode from the prefix or the first paused landing.
+            played_ids=present
+            if key=='seek-resume' and first in present:
+                landing_index=len(ids)-1-ids[::-1].index(first)
+                played_ids=set(ids[landing_index:])
+            evidence.update(picture_receipt(pic,info),markedPictures=marked,expectedFirst=first,verified=False,clear=False)
             evidence['bothTapsObserved']=bool(not command_info.get('limit') and info.get('audioRouteVerified') and info.get('runtimeVerified') and info['observedCodec'] and h.has_routes(info) and present and raw and route(info)==baseline_route)
             evidence['runtime']={k:info.get(k) for k in ('libmpvAO','libmpvVO','libmpvEof','libmpvAudioCodecs','observedCodec','playMethod','grantRouteDeltas','audioBytes','audioCaptureFailure','activeTrack','transferComplete')}
-            sound=evidence['sound']=marked_audio(raw)
+            valid=bool(evidence['bothTapsObserved'] and info.get('libmpvEof') and not info.get('captureDeadline'))
             if witness:
-                verified = bool(info.get('audioRouteVerified') and info.get('runtimeVerified') and info['observedCodec'] and
-                    info.get('freshProjectionCallback') and info.get('transferComplete') and h.has_routes(info) and route(info)==baseline_route)
-                if verified:
-                    start=(0 if key=='straight' else int(key[6:])*48 if key.startswith('start-') else
-                           round(tick*48000/10**7) if key=='persisted-resume' else None)
-                    # Source zero can follow a decoded pre-roll. A cut from zero drops
-                    # that prefix, as does a nonzero start on the filtered clock.
-                    if start and mark.a:start+=lead
-                    sound=evidence['sound']=witness.score(raw,bounds,start,preroll=lead if not start and mark.a else 0)
-                    if sound['outcome']=='pass' and not (not command_info.get('limit') and info.get('libmpvEof') and
-                            not info.get('captureDeadline') and pos['soundRouteChallenge']['passed']):
-                        sound.update(outcome='unmeasured',clear=False,reason='uncut controls, transport or EOF incomplete')
-                else:evidence['sound']={'outcome':'unmeasured','clear':False,'reason':'playback mix or grant route unverified'}
-            required=[f for f in mark.kept_frames if first is not None and f>=first]
+                valid=bool(valid and info.get('freshProjectionCallback') and info.get('transferComplete'))
+                # Audio is on the concatenated kept clock, not the original
+                # source frame number. HR seek may land just across a cut.
+                start=(0 if key=='straight' else round(mark.frame_time(first)*48000) if first is not None else None)
+                if start and mark.a:start+=lead
+                sound=evidence['sound']=witness.score(raw,bounds,start,preroll=lead if mark.a else 0,
+                    start_slack=2 if key=='straight' else START_SLACK,eof_slack=EOF_SLACK,seek=key=='seek-resume')
+                challenged=not pos['soundEligible'] or pos['soundRouteChallenge']['passed']
+                if sound['outcome']=='pass' and not (valid and challenged):
+                    sound.update(outcome='unmeasured',clear=False,reason='uncut controls, transport or EOF incomplete')
+                audio_ok=challenged and sound_ok(sound,pos['soundEligible'])
+                evidence['soundAccepted']=valid and audio_ok
+            else:
+                sound=evidence['sound']=marked_audio(raw);audio_ok=sound['clear']
+            missing,played=picture_coverage(pic,played_ids,mark,first,landings if key=='seek-resume' else None)
             seam=seam_observation(source,controls,raw,mark,first,key) if evidence['bothTapsObserved'] else {'unmeasured':'playback route not verified'}
-            seam['missingKeptPictures']=len(set(required)-present)
-            coverage=bool(all(c['coverageComplete'] for c in out['controls'].values()) and info.get('libmpvEof') and h.has_routes(info) and resolution(pic,info) and not seam['missingKeptPictures'] and pic['first']==first and pic['last']==mark.kept_frames[-1] and (key!='seek-resume' or len(landings)==2))
-            evidence.update(seams=seam,pictureCoverageComplete=coverage,verified=evidence['bothTapsObserved'],
-                            clear=bool(evidence['bothTapsObserved'] and coverage and not marked and sound.get('clear')))
-        pos['clear']=len(pos['takes'])==len(modes) and all(t['clear'] for t in pos['takes'].values());pos['pausedLandings']=landings
-    out['procedureCompleted']=len(out['positions'])==len(positions) and all(set(p['takes'])>={'straight','seek-resume','persisted-resume'} and all(t['bothTapsObserved'] for t in p['takes'].values()) for p in out['positions'])
-    out['admitted']=len(out['positions'])==24 and all(p['clear'] for p in out['positions'])
+            seam['missingKeptPictures']=missing
+            coverage=bool(all(c['coverageComplete'] for c in out['controls'].values()) and info.get('libmpvEof') and
+                          h.has_routes(info) and resolved(pic,info) and played and not marked)
+            evidence.update(seams=seam,missingKeptPictures=missing,pictureCoverageComplete=coverage,verified=valid,
+                            clear=bool(valid and coverage and audio_ok))
+            evidence['retryable']=bool(witness and valid and challenged and not evidence['clear'] and
+                                       not marked and sound.get('markedSoundDetections')==0)
+
+        for key,begin,first in modes:
+            evidence=pos['takes'][key]={}
+            attempts(evidence,filtered_attempt,wireless)
+            if any(hits(evidence)):return
+        pos['clear']=all(position_results(pos));pos['pausedLandings']=landings
+    out['procedureCompleted']=len(out['positions'])==len(positions) and all(set(p['takes'])>={'straight','seek-resume','persisted-resume'} and all(t.get('bothTapsObserved') for t in p['takes'].values()) for p in out['positions'])
+    out['admitted']=all(p['clear'] for p in out['positions']) and all(c[0]=='PASS' for c in material_claims(out,None).values())

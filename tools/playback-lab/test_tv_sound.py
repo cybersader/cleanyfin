@@ -26,6 +26,49 @@ class SoundTest(unittest.TestCase):
                 self.assertEqual((starts[0],starts[-1]+WINDOW),(0,len(y)))
                 self.assertLessEqual(np.diff(starts).max(),HOP)
 
+    def test_wireless_drain_only_at_true_eof(self):
+        def drained(y,n):return y[:-n].tobytes()+bytes(4*n)
+        for n in (32,192,193):
+            raw=drained(self.cut,n)
+            self.assertFalse(self.w.score(raw,self.mark)['clear'])
+            r=self.w.score(raw,self.mark,eof_slack=192)
+            self.assertEqual(r['clear'],n<=192,r['reason'])
+        # A truncated transfer, an interior drop and a cut to EOF are not a drain.
+        self.assertFalse(self.w.score(self.cut[:-32].tobytes(),self.mark,eof_slack=192)['clear'])
+        self.assertFalse(self.w.score(drained(self.src[:15000],32),(15000,len(self.src)),eof_slack=192)['clear'])
+        for i in (2400,self.mark[0],self.mark[0]+32):
+            gap=np.concatenate([self.cut[:i-32],self.cut[i:]])
+            self.assertFalse(self.w.score(gap.tobytes()+bytes(128),self.mark,eof_slack=192)['clear'])
+        y=self.cut.copy();y[-512:-32]=self.src[8000:8480]
+        self.assertEqual(self.w.score(drained(y,32),self.mark,eof_slack=192)['outcome'],'fail')
+
+    def test_wireless_start_slack_changes_only_landing(self):
+        def start(y):return self.w.score(y.tobytes(),self.mark,3000,start_slack=1536)
+        for offset in (-1537,-1536,1536,1537):
+            y=self.cut[3000+offset:];r=start(y)
+            self.assertEqual(r['clear'],abs(offset)<=1536,r['reason'])
+            self.assertFalse(self.w.score(y.tobytes(),self.mark,3000)['clear'])
+        y=self.cut[4000:].copy();y[:480]=0x2345
+        self.assertGreater(start(y)['unidentifiedBlocks'],0);self.assertFalse(start(y)['clear'])
+        y[:480]=self.src[8000:8480];self.assertEqual(start(y)['outcome'],'fail')
+
+    def test_paused_seek_checks_both_spans_and_only_excuses_pause(self):
+        target=self.mark[0];prefix=self.cut[:2017];post=self.cut[target:]
+        def score(before,after):
+            raw=before.tobytes()+bytes(4*3001)+after.tobytes()
+            return self.w.score(raw,self.mark,target,seek=True,start_slack=1536,eof_slack=192)
+        for before in (prefix,prefix[:0]):
+            r=score(before,post);self.assertTrue(r['clear'],r['reason'])
+            self.assertEqual(r['observedStart'],target)
+        self.assertFalse(score(prefix,post[1537:])['clear'])
+        self.assertFalse(score(prefix,np.concatenate([post[:2000],post[2040:]]))['clear'])
+        self.assertFalse(score(prefix[:100],post)['clear'])
+        for segment in (0,1):
+            parts=[prefix.copy(),post.copy()];parts[segment][500:980]=0x1234
+            r=score(*parts);self.assertEqual(r['outcome'],'unmeasured');self.assertGreater(r['unidentifiedBlocks'],0)
+            parts[segment][500:980]=self.src[8000:8480]
+            r=score(*parts);self.assertEqual(r['outcome'],'fail');self.assertGreater(r['markedSoundDetections'],0)
+
     def test_replacement_in_either_ear_and_both(self):
         for ch in (None,0,1):
             for pos in (0,self.mark[0]-HOP//2,9101,len(self.cut)-RESOLUTION):
@@ -66,7 +109,9 @@ class SoundTest(unittest.TestCase):
 
     def test_short_mark_and_unknown_transport_are_not_measured(self):
         y=np.concatenate([self.src[:3000],self.src[3048:]])
-        self.assertFalse(self.w.score(y.tobytes(),(3000,3048))['clear'])
+        short=self.w.score(y.tobytes(),(3000,3048),start_slack=1536,eof_slack=192)
+        self.assertEqual((short['reason'],short['outcome'],short['clear']),('mark below resolution','unmeasured',False))
+        self.assertEqual((short['continuousCoverage'],short['unidentifiedBlocks'],short['markedSoundDetections']),(True,0,0))
         self.assertFalse(self.w.score(self.cut.tobytes(),self.mark,None)['clear'])
 
     def test_positive_survives_partial_sweep_and_safety_is_not_material(self):

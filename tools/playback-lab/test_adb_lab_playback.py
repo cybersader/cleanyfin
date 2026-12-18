@@ -25,6 +25,32 @@ class PlaybackScope(TestCase):
             with self.subTest(argv=argv),self.assertRaises(LabError):self.p.run(*argv)
         self.p._call.assert_not_called()
 
+    def test_mark_refresh_rotates_only_the_filtered_playback_and_resume_target(self):
+        from types import SimpleNamespace
+        from uuid import UUID
+        lab=SimpleNamespace(item='a'*32,pointer='b'*32,viewer='c'*32,server_ref='d'*32,
+            items={'fixture':'a'*32},r24_layout='fixture',r24_fixture={'sha256':'1'*64},
+            r24_binding={'sha256':'1'*64,'itemId':'a'*32})
+        self.p.bind_fixture(lab)
+        def launch(item,action):
+            self.p.run('shell','am','start','-n',ACT,'-a',action,'--es','itemId',str(UUID(item)),
+                       '--es','userId',str(UUID(lab.viewer)),'--es','serverId',str(UUID(lab.server_ref)))
+        old=lab.pointer
+        launch(old,APP+'.PLAYBACK')
+        lab.pointer='e'*32;self.p.bind_fixture(lab)
+        for action in (APP+'.PLAYBACK','android.intent.action.VIEW'):
+            launch(lab.item,action);launch(lab.pointer,action)
+            with self.assertRaises(LabError):launch(old,action)
+        for change in (dict(viewer='f'*32),dict(server_ref='f'*32),dict(items={'fixture':lab.item,'other':'f'*32}),
+                       dict(r24_layout='other',items={'other':lab.item}),dict(pointer=lab.item),dict(pointer='not-a-uuid'),
+                       dict(item='f'*32,items={'fixture':'f'*32},r24_binding=dict(lab.r24_binding,itemId='f'*32)),
+                       dict(r24_binding=dict(lab.r24_binding,sha256='2'*64)),
+                       dict(r24_binding=dict(lab.r24_binding,sha256='2'*64),r24_fixture={'sha256':'2'*64})):
+            with self.subTest(change=change),patch.dict(vars(lab),change):
+                with self.assertRaises(LabError):self.p.bind_fixture(lab)
+                self.assertFalse(self.p.fixture_targets)
+            self.p.bind_fixture(lab)
+
     def test_metadata_distinguishes_nonexistent_from_unreadable(self):
         import subprocess as sp
         self.lab.server.poll.return_value=None;self.lab.client=['adb'];self.lab.target=['-s','synthetic']
@@ -114,6 +140,37 @@ class PlaybackScope(TestCase):
                     self.assertFalse(dst.exists())
         for path in ('/data/user/0/'+APP+'/settings','/data/app/else/base.apk'):
             with self.assertRaises(LabError):self.p.run('pull',path,dst)
+
+    def test_split_sync_requires_current_single_directory_inventory(self):
+        directory='/data/app/~~ab==/'+APP+'-ab==/'
+        src=directory+'split_config.en.apk';dst=self.work/'public.apk'
+        self.lab.server.poll.return_value=None;self.lab.bin=['bwrap','--','/adb'];self.lab.target=['-s','synthetic']
+        pm=('shell','pm','path',APP)
+        self.p._call.return_value=f'package:{directory}base.apk\npackage:{src}\n'.encode()
+        self.p.run(*pm);self.p._call.return_value=b'4'
+        def sync(cmd,**kw):
+            self.assertEqual(cmd[-3:],['pull',src,'/transfer/split_config.en.apk'])
+            temp=Path(cmd[cmd.index('--bind')+1]);self.assertEqual(list(temp.iterdir()),[])
+            (temp/'split_config.en.apk').write_bytes(b'code')
+        with patch('adb_lab_playback.sp.run',side_effect=sync):self.p.run('pull',src,dst)
+        self.assertEqual(dst.read_bytes(),b'code');dst.unlink()
+        self.p._call.return_value=f'package:{directory}base.apk\npackage:/data/user/0/{APP}/split_config.en.apk\n'.encode()
+        with self.assertRaises(ValueError):self.p.run(*pm)
+        with self.assertRaises(LabError):self.p.run('pull',src,dst)
+
+    def test_keep_allows_seed_only_on_empty_guest_and_never_reinstall(self):
+        from hashlib import sha256
+        app=self.work/'Wholphin-x86_64.apk';app.write_bytes(b'current')
+        for guest,rows,allowed in ((True,b'package:android',True),(True,b'package:android\npackage:'+APP.encode(),False),(False,b'package:android',False)):
+            p=Playback(self.lab,self.work,guest=guest,family=True,keep=True);p.qualify('x86_64' if guest else 'armeabi-v7a')
+            p._call=Mock(side_effect=[rows,b'Success'])
+            with patch.dict('adb_lab_playback.ASSETS',{p.source_abi:(app.name,sha256(b'current').hexdigest())}):
+                with self.assertRaises(LabError):p.run('install','-r','--no-streaming',app)
+                if allowed:p.run('install','--no-streaming',app)
+                else:
+                    with self.assertRaises(LabError):p.run('install','--no-streaming',app)
+            self.assertFalse(p.owned_install)
+            if not guest:p._call.assert_not_called()
 
     def test_seed_old_version_uses_guest_inventory_but_cannot_become_reinstall(self):
         from hashlib import sha256

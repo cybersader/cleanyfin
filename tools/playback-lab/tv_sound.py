@@ -126,11 +126,13 @@ class Witness:
         if self.src.ndim!=2 or self.src.shape[1]!=2:raise ValueError('expected stereo reference')
         self.idx = [Index(x) for x in self.src.T]
 
-    def score(self, raw, mark=None, start=0, preroll=0):
+    def score(self, raw, mark=None, start=0, preroll=0, *, eof_slack=2, start_slack=2, seek=False):
         """start is expected filtered-timeline sample (None: diagnostic only).
         Evaluate both the source and the single legal stitched boundary. No
         synthetic candidate is written to disk. A split-ear leak is a positive.
         """
+        if not 2<=start_slack<=1536 or not 2<=eof_slack<=192:
+            raise ValueError('TV edge slack exceeds qualified sample bounds')
         a,b = (0,0) if mark is None else mark
         n = len(self.src); b=min(b,n)
         if not 0<=a<=b<=n:raise ValueError('mark outside reference')
@@ -141,7 +143,21 @@ class Witness:
         y = pcm(raw); nz = np.flatnonzero(np.any(y,axis=1))
         if not len(nz) or nz[-1]-nz[0]+1<WINDOW:return dict(row,reason='no complete active block')
         lo,hi = int(nz[0]),int(nz[-1])+1; y = y[lo:hi]
-        times = np.unique(np.r_[np.arange(0,len(y)-WINDOW+1,HOP),len(y)-WINDOW]); blocks=len(times)
+        # A witnessed paused seek may have one bit-zero pause between two
+        # active spans. Window both spans right to their edges, including the
+        # pre-pause snippet. A second hole is still scored as programme.
+        spans=[(0,len(y))]
+        if seek:
+            gaps=np.diff(nz)-1; split=int(gaps.argmax())
+            if gaps[split]>=WINDOW:
+                spans=[(0,int(nz[split])+1-lo),(int(nz[split+1])-lo,len(y))]
+        windows=[np.unique(np.r_[np.arange(i,j-WINDOW+1,HOP),j-WINDOW]) if j-i>=WINDOW
+                 else np.array([],dtype=int) for i,j in spans]
+        times=np.concatenate(windows); blocks=len(times)
+        if not blocks:return dict(row,reason='no complete active block')
+        post=blocks-len(windows[-1])
+        if seek:
+            row.update(activeSpans=spans,postSeekBlock=post)
         left=max(0,a-WINDOW); right=min(n,b+WINDOW)
         seam = np.concatenate((self.src[left:a],self.src[b:right]))
         joins = [Index(x) for x in seam.T] if a and b>a and b<n and len(seam)>=WINDOW+8 else None
@@ -172,12 +188,19 @@ class Witness:
         # or different left/right landings. Permit only local quantization of lag
         # and <=0.1% cumulative rate error; never fit away an edit.
         p,q=paths; known=(p>=0)&(q>=0)&(np.abs(p-q)<=1)
-        unknown=int((~(known|detected)).sum()); hits=int(detected.sum()); length=n-b+a
+        unknown=int((~(known|detected)).sum())+sum(not len(w) for w in windows)
+        hits=int(detected.sum()); length=n-b+a
         # An uncut capture may begin at decoder priming or video zero. Nothing
         # recorded is discarded here. Only an exactly digital-zero source flank
         # is exempt, symmetrically with the recorder's bit-zero idle padding.
         expected=np.concatenate((self.src[:a],self.src[b:])) if mark else self.src
-        def edge_ok(actual,target,available,yblock,refblock):
+        def edge_ok(actual,target,available,yblock,refblock,*,eof=False):
+            if eof:
+                if actual>length:return False
+                # A cut to EOF ends at a cut boundary, not the decoder drain.
+                if eof_slack>2:
+                    return length-actual<=2 or (b<n and actual>a and length-actual<=min(available,eof_slack))
+            elif abs(actual-target)<=start_slack:return True
             if abs(actual-target)<=2:return True
             left,right=sorted((actual,target))
             if available<right-left or right-left>WINDOW or left<0 or right>length:return False
@@ -187,15 +210,25 @@ class Witness:
             # nonzero recorded sample or forgive missing active programme here.
             gain=(np.max(np.abs(yblock.astype(float)),axis=0)+1)/np.maximum(1.,np.max(np.abs(refblock),axis=0))
             return bool(np.max(np.abs(expected[left:right])*gain)<=1.)
+        def continuous(path,t):
+            elapsed=t-t[0]
+            return (np.all(np.abs(np.diff(path)-np.diff(t))<=2) and
+                    np.all(np.abs(path-path[0]-elapsed)<=2+.001*elapsed))
         def covers():
-            if not known.all() or start is None:return False
-            begin=int(p[0]); end=int(p[-1])+WINDOW
+            if unknown or hits or not known.all() or start is None:return False
+            begin=int(p[post]); end=int(p[-1])+WINDOW
             if end>length or begin<0:return False
-            return (any(edge_ok(begin,v,lo,y[:WINDOW],expected[begin:begin+WINDOW]) for v in {start,start+preroll}) and
-                    edge_ok(end,length,len(raw)//4-hi,y[-WINDOW:],expected[end-WINDOW:end]))
-        continuity=bool(covers() and
-                        np.all(np.abs(np.diff(p)-np.diff(times))<=2) and
-                        np.all(np.abs(p-p[0]-times)<=2+.001*times))
+            if post and (min(abs(int(p[0])-v) for v in {0,preroll})>2 or
+                         not continuous(p[:post],times[:post])):return False
+            offset=spans[-1][0]; padding=offset-spans[0][1] if post else lo
+            return (any(edge_ok(begin,v,padding,y[offset:offset+WINDOW],expected[begin:begin+WINDOW])
+                        for v in ({start,start+preroll} if not start else {start})) and
+                    edge_ok(end,length,len(raw)//4-hi,y[-WINDOW:],expected[end-WINDOW:end],eof=True) and
+                    continuous(p[post:],times[post:]))
+        continuity=bool(covers())
+        row.update(expectedStart=start,startSlack=start_slack,eofSlack=eof_slack,
+                   observedStart=int(p[post]) if post<blocks and known[post] else None,
+                   observedEnd=int(p[-1])+WINDOW if known[-1] else None, residualWithinLSB=exact)
         # A mark shorter than the calibrated resolution cannot get a negative
         # verdict even if nominal correlation looks perfect.
         eligible=not mark or b-a>=RESOLUTION

@@ -23,11 +23,14 @@ HERE = Path(__file__).resolve().parent
 # Permit isolated Python while keeping imports limited to this trusted lab.
 if str(HERE) not in sys.path:
     sys.path.insert(0,str(HERE))
+from tv_update import MPV_LOG_LEVEL, safe_editor_line
+from tv_family_ui import NavigationTimeout
+
 APK = 'Wholphin-x86_64.apk'
 DIGEST = '60305215500d033ffd55333adc0066a8ab15dc146f2262735cbb6e7e60ce692d'
 REPO = 'damontecres/Wholphin'
 TAG = 'v1.1.2'
-MPV_OPTIONS = 'hwdec=no\nvo=gpu\ngpu-context=android\nopengl-es=yes\nmsg-level=all=v'
+MPV_OPTIONS = 'hwdec=no\nvo=gpu\ngpu-context=android\nopengl-es=yes\n' + MPV_LOG_LEVEL
 PICTURE_SPEED = .25
 DISPLAY_CAPTURE_SIZE = '320x180'
 MEDIA_MARGIN_SECONDS = 14
@@ -154,7 +157,7 @@ def owned(cmd, env, logfile):
             proc.wait(timeout=5)
 
 
-def eventually(fn, limit, reason):
+def eventually(fn, limit, reason, *, timeout_error=RuntimeError):
     end = time.monotonic()+limit
     while time.monotonic() < end:
         try:
@@ -164,7 +167,7 @@ def eventually(fn, limit, reason):
         except (sp.CalledProcessError, sp.TimeoutExpired):
             pass
         time.sleep(.25)
-    raise RuntimeError(reason)
+    raise timeout_error(reason)
 
 
 def owned_sink(work):
@@ -442,13 +445,17 @@ class Screen:
         import xml.etree.ElementTree as ET
         # A new remote filename for each snapshot; do not overwrite another session's UI
         # dump or leave profile/settings text behind when a parse fails. Never log the XML.
-        path=self.tv.transport.ui_path() if hasattr(self.tv,'transport') else '/data/local/tmp/cleanyfin-ui-'+os.urandom(12).hex()+'.xml'
-        try:
-            self.tv.adb('shell','uiautomator','dump',path,timeout=12)
-            nodes=list(ET.fromstring(self.tv.adb('exec-out','cat',path)).iter('node'))
-        finally:self.tv.adb('shell','rm','-f',path,timeout=4)
-        self.nodes=nodes
-        return nodes
+        for attempt in range(2):
+            path=self.tv.transport.ui_path() if hasattr(self.tv,'transport') else '/data/local/tmp/cleanyfin-ui-'+os.urandom(12).hex()+'.xml'
+            try:
+                self.tv.adb('shell','uiautomator','dump',path,timeout=12)
+                self.nodes=list(ET.fromstring(self.tv.adb('exec-out','cat',path)).iter('node'))
+                return self.nodes
+            except ET.ParseError:
+                # A transitioning screen can yield an incomplete dump. Re-read
+                # once from scratch, never repeat the preceding key or use stale UI.
+                if attempt:raise
+            finally:self.tv.adb('shell','rm','-f',path,timeout=4)
 
     def get(self,*labels,edit=None):
         nodes=self.tree()
@@ -493,10 +500,10 @@ class Screen:
             texts=([s for x in focus.iter() for s in (x.get('text',''),x.get('content-desc','')) if s] if focus is not None else [])
             if label.casefold() in [s.casefold() for s in texts]:
                 self.key('DPAD_CENTER');print(f'Focused {label} after {i} {step} moves',file=sys.stderr,flush=True);return
-            if i==cap:raise RuntimeError(f'No focused {label} row after {i} {step} moves')
+            if i==cap:raise NavigationTimeout(f'No focused {label} row after {i} {step} moves')
             self.key(step)
 
-    def focus_backend(self,cap=42):
+    def focus_backend(self,cap=42,*,step='DPAD_DOWN'):
         # Compose does not materialize off-screen rows. Walk the menu without
         # selecting anything, and read the exact value in the focused subtree.
         for i in range(cap+1):
@@ -504,7 +511,7 @@ class Screen:
             values=({c.get(k) for c in focus.iter() for k in ('text','content-desc')} & {'ExoPlayer','MPV'}) if focus is not None else set()
             if len(values)==1:return values.pop()
             if values or i==cap:raise RuntimeError('focused playback backend value is ambiguous or unavailable')
-            self.key('DPAD_DOWN')
+            self.key(step)
 
     def home_drawer(self,cap=4):
         for i in range(cap+1):
@@ -513,11 +520,11 @@ class Screen:
         return False
 
     def wait_label(self,label):
-        eventually(lambda:self.get(label) is not None,18,'Wholphin did not display '+label)
+        eventually(lambda:self.get(label) is not None,18,'Wholphin did not display '+label,timeout_error=NavigationTimeout)
 
     def key(self,key): self.tv.adb('shell','input','keyevent',key)
     def text(self,text):
-        if not re.fullmatch(r'[a-zA-Z0-9:/._=-]+',text): raise ValueError('Unexpected lab text')
+        if not safe_editor_line(text): raise ValueError('Unexpected lab text')
         self.tv.adb('shell','input','text',text)
 
     def add_lab_server(self,lab):
@@ -551,8 +558,14 @@ class Screen:
                          'deviceIdSha256':hashlib.sha256(lab.tv_device.encode()).hexdigest(),
                          'exactDeviceEnrollment':(lab.data/'profiles'/lab.viewer/'device.txt').read_text()==lab.tv_device,
                          'labTuple':lab.stub_register()['rows'][0]['tuple']}
+        options=MPV_OPTIONS + ("\nad-lavc-o=cons_noisegen=1" if hasattr(lab, "r24_layout") else "")
         if getattr(self.tv,'family',None):
             self.tv.family.ui.verify_lab_home(actual.get('UserName'));self.tv.family.start_settings()
+            self.save_mpv(options,current=self.tv.family.lab_settings.options)
+            self.tv.family.enable_logging(options)
+            self.tv.adb('shell','am','force-stop',APP)
+            self.verified.update(verboseLogging=True,verification='Verbose logging, MPV and saved mpv.conf read back after restart on verified lab profile')
+            return
         self.enter_settings()
         if not hasattr(lab,'r24_layout'):
             try:self.seek_settings={'verifiedSkipForwardMs':self.skip_forward_five_seconds()}
@@ -561,7 +574,6 @@ class Screen:
         if self.focus_backend()=='ExoPlayer':
             self.key('DPAD_CENTER');self.wait_label('Prefer MPV');self.dpad('MPV',cap=5)
         self.wait_label('Edit mpv.conf');self.key('BACK');self.dpad('Advanced Settings')
-        options=MPV_OPTIONS + ("\nad-lavc-o=cons_noisegen=1" if hasattr(lab, "r24_layout") else "")
         if getattr(self.tv,'internal',False) and not getattr(self.tv,'combined',False):
             cap=self.tv.capture;cap.choose_pcm_directory(self.tv)
             for path in (cap.paths.wav,cap.paths.video):cap.verify_missing(self.tv,path)
@@ -572,10 +584,25 @@ class Screen:
     def enter_settings(self):
         self.wait_label('Home')
         def sidebar():
-            nodes=self.tree();f=next((n for n in nodes if n.get('package')==APP and n.get('focused')=='true'),None)
-            if f is not None and any((n.get('text') or n.get('content-desc')) in ('Home','Search','Favorites','Settings','Original') for n in f.iter()) and any(n.get('text')=='Settings' for n in nodes):return True
-            self.key('DPAD_LEFT');return False
-        eventually(sidebar,40,'D-pad did not enter the navigation drawer');self.dpad('Settings',cap=14)
+            nodes=[n for n in self.tree() if n.get('package')==APP]
+            focus=[n for n in nodes if n.get('focused')=='true']
+            def rect(n):return tuple(map(int,re.findall(r'-?\d+',n.get('bounds',''))))
+            def anchor(label):
+                hits=[rect(n) for n in nodes if n.get('text')==label]
+                return hits[0] if len(hits)==1 else ()
+            f=rect(focus[0]) if len(focus)==1 else ()
+            home,settings=anchor('Home'),anchor('Settings')
+            # Drawer captions can be visible behind a focused film tile. Only
+            # walk vertically within their column, including the profile header
+            # and unnamed library rows. Geometry never authorizes activation.
+            if (len(f)==len(home)==len(settings)==4 and home[3]<=settings[1] and
+                    all(f[0]<=r[0]<r[2]<=f[2] for r in (home,settings))):
+                if f[1]<settings[3]:return True  # dpad walks down to the exact Settings row
+                self.key('DPAD_UP')
+            else:self.key('DPAD_LEFT')
+            return False
+        eventually(sidebar,40,'D-pad did not enter the navigation drawer',timeout_error=NavigationTimeout)
+        self.dpad('Settings',cap=14)
         self.wait_label('Remember selected tabs')
 
     def enter_advanced(self):
@@ -645,9 +672,17 @@ class Screen:
         time.sleep(5.5)  # Stock controller timeout is five seconds in this clone.
         return {'backend':'MPV','playbackSpeed':.25,'verification':'stock playback settings read back 0.25 while paused'}
 
-    def save_mpv(self, opts):
-        # Verify the persisted MPV-only editor, not the menu's initial focus.
-        self.dpad('Edit mpv.conf');self.wait_label('Save')
+    def editor_options(self):
+        edits=[n for n in self.tree() if n.get('package')==APP and n.get('class')=='android.widget.EditText']
+        if len(edits)!=1:raise ValueError('saved mpv options not uniquely readable')
+        return edits[0].get('text','')
+
+    def save_mpv(self, opts, *, current=None):
+        # Family setup and restore just read this exact editor. Reject drift before writing.
+        if current is None:
+            self.dpad('Edit mpv.conf');self.wait_label('Save')
+        elif self.editor_options()!=current:
+            raise ValueError('mpv options changed before save')
         # Reproduce the validated native TV editor sequence; ACTION_SET_TEXT
         # opened the IME again on a later direction key on this image.
         self.tv.adb('shell','input','keycombination','113','29');self.key('DEL')
@@ -665,7 +700,7 @@ class Screen:
             if not self.action('save',opts):raise RuntimeError('Wholphin did not expose Save for the verified mpv.conf text')
         eventually(lambda:self.get(edit=0) is None,12,'Save did not close the mpv.conf editor')
         self.dpad('Edit mpv.conf');self.wait_label('Save')
-        if not any(n.get('class')=='android.widget.EditText' and n.get('text')==opts for n in self.nodes):raise RuntimeError('Reopened mpv.conf does not match')
+        if self.editor_options()!=opts:raise RuntimeError('Reopened mpv.conf does not match')
         self.tv.adb('shell','am','force-stop',APP);self.verified={'backend':'MPV','mpvOptions':opts.splitlines(),'verification':'MPV-only preferences visible and saved mpv.conf reopened'}
         print('Verified MPV: saved options read back',file=sys.stderr)
 
@@ -782,9 +817,12 @@ def app_runtime(logs,info):
     if v:info['libmpvVO']=' '.join(v[-1])
     decoders=re.findall(r'\bad,\s+(?:Selected codec:|Opening decoder)\s+([a-z0-9_-]+)',logs,re.I)
     tracks=re.findall(r'\bcplayer,\s+(?:\(\+\)|●) Audio[^\r\n]*?\((aac|flac|ac3|eac3)\b',logs,re.I)
-    if decoders or tracks: info['libmpvAudioCodecs']=sorted(set(decoders+tracks))
-    info['audioUnderruns']=logs.count('cplayer, Audio device underrun detected')
-    info['libmpvEof']=bool(re.search(r'\bcplayer,\s+EOF code:\s*1\b|\bMPV_EVENT_END_FILE:\s+0\s+0\b',logs))
+    # Per-PID dumps overlap and can roll past startup or EOF before the final poll.
+    if decoders or tracks:
+        info['libmpvAudioCodecs']=sorted(set(info.get('libmpvAudioCodecs',())).union(c.lower() for c in decoders+tracks))
+    info['audioUnderruns']=max(info.get('audioUnderruns',0),logs.count('cplayer, Audio device underrun detected'))
+    info.setdefault('libmpvEof',False)
+    if re.search(r'\bcplayer,\s+EOF code:\s*1\b|\bMPV_EVENT_END_FILE:\s+0\s+0\b',logs):info['libmpvEof']=True
 
 
 def player_layers(tv):
@@ -820,9 +858,12 @@ def observe_presentations(tv, stop, receipt):
             largestGapsNs=sorted(intervals,reverse=True)[:5],actualPresentNs=rows))
 
 
-def record(tv,lab,item,label,speed,info,begin=None,*,display=True,sound=True):
+def record(tv,lab,item,label,speed,info,begin=None,*,display=True,sound=True,paused_seek=False):
     duration=getattr(lab,'r24_duration',14.96) if item==lab.pointer else 20
     limit=duration/speed+MEDIA_MARGIN_SECONDS
+    if paused_seek:
+        from tv_stock_transport import REMOTE_READY_SECONDS
+        limit+=REMOTE_READY_SECONDS
     info.update(speed=speed,fixtureDurationS=duration,wallCeilingS=limit,endSignal='fixture duration plus startup margin (no end signal)')
     with ExitStack() as s:
         video,audio=tv.begin_capture(s,label,limit,info,sound=sound,display=display)
@@ -843,11 +884,16 @@ def record(tv,lab,item,label,speed,info,begin=None,*,display=True,sound=True):
         if begin is None:
             tv.clear_log()
         launch=time.monotonic(); pid=''; saw_session=False; saw_surface=False
+        aborted=False
         with take_deadline(limit) as expired:
             try:
                 if begin is None:play(tv,lab,item)
-                else:begin()  # Player already paused at the first witnessed frame.
-                while True:
+                else:
+                    # Only explicit False signals a witnessed transport limit.
+                    # Still unwind both taps and score any captured material.
+                    aborted=begin() is False
+                    if aborted:info['endSignal']='transport limit'
+                while not aborted:
                     if not tv.alive():raise RuntimeError('TV device left during capture')
                     try:
                         if not pid:
@@ -882,7 +928,7 @@ def record(tv,lab,item,label,speed,info,begin=None,*,display=True,sound=True):
         info['watchedS']=round(time.monotonic()-launch,2)
         # Keep each tap past the observed end; monitor wall time and PCM length
         # can diverge when the guest or sink is briefly starved.
-        time.sleep(3 if sound else .75)
+        if not aborted:time.sleep(3 if sound else .75)
         if pid.isdecimal():
             try:
                 logs=tv.adb('logcat','-d','--pid='+pid,'-v','threadtime',timeout=3)
@@ -1388,7 +1434,9 @@ class DeviceTV:
             who=('dry-run emulator' if self.emulator is not None else 'physical box')
             # Put the tap first. Do not silently truncate device identity to fit the register.
             fingerprint=hashlib.sha256(f['build'].encode()).hexdigest()
-            return register_label(f'{self.capture.label}, {who} {f["model"]}, build sha256 {fingerprint}, vo-gpu GLES')
+            label=('Android VFR screenrecord + SurfaceFlinger, not HDMI; playback mix s16 stereo 48 kHz'
+                   if self.combined else self.capture.label)
+            return register_label(f'{label}, {who} {f["model"]}, build sha256 {fingerprint}, vo-gpu GLES')
         if self.emulator is not None:
             return register_label(f"DRY RUN Google TV API 36 x86_64 emulator over adb TCP, capture {self.capture.label}")
         return register_label(f"{f.get('manufacturer')} {f.get('model')}, Android {f.get('android')} build {f.get('build')}, "
@@ -1491,18 +1539,22 @@ def stock_labels(screen,apk):
                 set('profile account user select original home favorite favorites loading connect connection login code authorize server setup offline search settings library libraries next continue username password finish retry welcome privacy playback error about version update changelog release crash sign skip button device remember permission one synthetic household'.split()))}
 
 
-def seed_update_rehearsal(tv,work,stack,receipt):
+def seed_family_rehearsal(tv,work,stack,receipt,mode):
     # The extra signed-in account exists only in the fresh AVD + a separate network-none
     # Jellyfin. Never install the old version or seed a user on a physical device.
     if tv.emulator is None or not tv.found.get('emulator'):raise RuntimeError('synthetic baseline needs the verified private AVD')
-    from tv_update import OLD_SHA
+    from tv_update import OLD_SHA,TARGET
+    from tv_device import ASSETS
     feed=Path(os.environ.get('CLEANYFIN_APK_FEED') or Path.home()/'.cache/cleanyfin-scratch/apks')
-    old=feed/'v1.0.9/Wholphin-x86_64.apk'
-    if not old.is_file() or hashlib.sha256(old.read_bytes()).hexdigest()!=OLD_SHA:raise RuntimeError('stage verified official 1.0.9 x86_64 APK before update rehearsal')
-    if b'Success' not in tv.adb('install','--no-streaming',old,timeout=120):raise RuntimeError('baseline APK install not verified')
+    if mode=='keep':
+        name,digest,_,_=ASSETS['x86_64'];seed=feed/name;version=TARGET
+    else:
+        seed=feed/'v1.0.9/Wholphin-x86_64.apk';digest=OLD_SHA;version='1.0.9-0-g2d87d526'
+    if not seed.is_file() or hashlib.sha256(seed.read_bytes()).hexdigest()!=digest:raise RuntimeError(f'stage verified official {version} x86_64 APK before family rehearsal')
+    if b'Success' not in tv.adb('install','--no-streaming',seed,timeout=120):raise RuntimeError('baseline APK install not verified')
     kit=module('check-plugin');lab=kit.Lab(work/'synthetic-profile','10.11');lab.work.mkdir()
     stack.callback(lambda:run('docker','rm','-f',lab.cid,timeout=30) if lab.cid else None)
-    lab.setup();lab.users_library();lab.client='Wholphin';lab.version='1.0.9-0-g2d87d526'
+    lab.setup();lab.users_library();lab.client='Wholphin';lab.version=version
     cfg=lab.api('/System/Configuration',user=lab.admin);cfg['ServerName']='Synthetic Household';lab.api('/System/Configuration','POST',cfg,user=lab.admin)
     port=LAB_PORT+1;lab.public_origin=f'http://127.0.0.1:{port}'+kit.BASE
     run('docker','exec','-d',lab.cid,'perl','-e',RELAY);sock=lab.work/'config/tv.sock';eventually(sock.is_socket,8,'synthetic baseline relay unavailable')
@@ -1519,16 +1571,16 @@ def seed_update_rehearsal(tv,work,stack,receipt):
         if 'select user' in labels and 'one' in labels:ui.activate('one')
         elif drawer_moves<4:ui.key('DPAD_LEFT');drawer_moves+=1
         return False
-    try:eventually(signed_home,30,'signed-in 1.0.9 did not reach Home')
+    try:eventually(signed_home,30,'signed-in baseline did not reach Home')
     except RuntimeError:
-        receipt['screenAfterLogin']=stock_labels(ui,old)
+        receipt['screenAfterLogin']=stock_labels(ui,seed)
         # The seed is not established until the same local profile survives an
         # app restart. Do not reauthenticate or clear app data to pass this check.
         tv.adb('shell','am','force-stop',APP);tv.adb('shell','am','start','-W','-n',APP+'/.MainActivity',timeout=20)
         drawer_moves=0
-        try:eventually(signed_home,30,'signed-in 1.0.9 did not reach Home after restart')
+        try:eventually(signed_home,30,'signed-in baseline did not reach Home after restart')
         except RuntimeError:
-            receipt['screenAfterRestart']=stock_labels(ui,old);raise
+            receipt['screenAfterRestart']=stock_labels(ui,seed);raise
     ui.enter_advanced()
     if ui.focus_backend()=='ExoPlayer':
         ui.key('DPAD_CENTER');ui.wait_label('Prefer MPV');ui.dpad('MPV',cap=5)
@@ -1547,7 +1599,7 @@ def device_session(opts,work,sdk,stack,summary,history):
         capture=(CombinedCapture if opts.existing_wholphin else InternalCapture)(Paths(os.urandom(12).hex()))
     elif opts.capture_file:capture=FileCapture(work,dev.capture_files(opts.capture_file))
     else:capture=adapter_capture(work,opts,summary)
-    from adb_lab import AdbLab
+    from adb_lab import AdbLab, LabError
     from adb_lab_playback import Playback
     if opts.dry_run_emulator:
         emu=None
@@ -1557,7 +1609,7 @@ def device_session(opts,work,sdk,stack,summary,history):
                 if hasattr(emu,'emu'):summary['emulatorExited']=emu.emu.poll() is not None
         stack.callback(observe_guest_exit)
         emu=TV(work,sdk,stack,opts.gpu,opts.ram_mib,opts.llvmpipe_threads,opts.r24);emu.host_history=history
-        emu.transport=Playback.guest_session(stack,work,sdk,family=bool(opts.existing_wholphin),receipt=summary)
+        emu.transport=Playback.guest_session(stack,work,sdk,family=bool(opts.existing_wholphin),receipt=summary,keep=opts.existing_wholphin=='keep')
         emu.boot();summary['graphicsAdapter']=emu.graphicsAdapter
         tv=DeviceTV(work,sdk,stack,prefix=emu.prefix,env=emu.env,port=None,capture=capture,emulator=emu)
         tv.bind(emu.transport)
@@ -1573,9 +1625,16 @@ def device_session(opts,work,sdk,stack,summary,history):
             with warnings.catch_warnings():
                 warnings.simplefilter('error',getpass.GetPassWarning)
                 pair,code,address=dev.connection({},input,getpass.getpass)
-        client.pair(pair,code);del code;client.connect(address)
+        standing=pair is None and code is None
+        if not standing:client.pair(pair,code)
+        del code
+        try:client.connect(address)
+        except LabError as exc:
+            if not standing or not str(exc).startswith('Connection not accepted.'):raise
+            time.sleep(2)
+            client.connect(address)
         tv=DeviceTV(work,sdk,stack,prefix=(),env=dev.env_without_secrets(os.environ),port=None,capture=capture)
-        tv.bind(Playback(client,work,guest=False,family=bool(opts.existing_wholphin)))
+        tv.bind(Playback(client,work,guest=False,family=bool(opts.existing_wholphin),keep=opts.existing_wholphin=='keep'))
     tv.agent_consent=opts.agent_consent
     tv.host_history=history
     text=lambda *a:tv.adb(*a,timeout=30).decode(errors='replace')
@@ -1590,24 +1649,27 @@ def device_session(opts,work,sdk,stack,summary,history):
     if opts.existing_wholphin:
         from tv_update import check_update_target
         check_update_target(found,rehearsal=opts.dry_run_emulator)
-        if not tv.transport.helper_absent():raise ValueError('test capture package is already installed; refusing before update')
+        if not tv.transport.helper_absent():raise ValueError('test capture package is already installed; refusing before family run')
     if opts.dry_run_emulator and opts.existing_wholphin:
         receipt=summary['familyUpdate']={}
-        seed_update_rehearsal(tv,work,stack,receipt);receipt['syntheticBaselineSeeded']=True
+        seed_family_rehearsal(tv,work,stack,receipt,opts.existing_wholphin);receipt['syntheticBaselineSeeded']=True
     before=dev.manifest(text)
     summary['manifestBefore']=manifest_digest(before)
-    updating=opts.existing_wholphin=='update'
-    if updating and dev.APP not in before['packages']:raise RuntimeError('update requires the verified existing family app; no fresh install')
-    if dev.APP in before['packages'] and not updating:
+    family=bool(opts.existing_wholphin)
+    if family and dev.APP not in before['packages']:raise RuntimeError('verified existing family app required; no fresh install')
+    if dev.APP in before['packages'] and not family:
         # Its server list and settings live in app-private storage that cannot be
         # backed up or restored without root; never edit the family's copy.
         raise RuntimeError(f"Wholphin {before['wholphinVersion']} is already on the box; refusing to change the family's copy")
     state={'installed':False}
     if tv.internal:
-        tv.internal_state=summary['internalRestore']={'wholphinAbsentBefore':not updating,'pathsVerifiedAbsentBeforeOptions':False}
+        tv.internal_state=summary['internalRestore']={'wholphinAbsentBefore':not family,'pathsVerifiedAbsentBeforeOptions':False}
         if not opts.dry_run_emulator:
             # Restore first. Turning off wireless debugging closes the live connection.
             def closed():
+                if standing:
+                    summary['debugEndpointAfterOff']='standing-pairing-kept'
+                    return
                 from tv_internal import closed_endpoint
                 import select
                 print('Forget this PC under Paired devices (cleanyfin@lab), turn Wireless debugging OFF'+
@@ -1623,14 +1685,16 @@ def device_session(opts,work,sdk,stack,summary,history):
                 summary['debugEndpointAfterOff']=status
                 if status!='refused':summary['restored']=False
             stack.callback(closed)
-    if updating:
+    if family:
         # Entirely separate cleanup. An existing app never enters the disposable clear/uninstall path.
         from tv_family_ui import FamilyUI
         from tv_update import Update
-        apk=release(work,found['abi'],offline=True);tv.app_digest=dev.ASSETS[found['abi']][1]
+        apk=release(work,found['abi'],offline=True)
         tv.family=Update(tv,FamilyUI(DeviceScreen(tv)),work,sdk/'build-tools/36.0.0',run,summary.setdefault('familyUpdate',{}))
         stack.callback(lambda:finish_family(tv,before,state,summary,text))
-        try:tv.family.begin(apk,before,authorized=True)
+        try:
+            tv.family.begin(apk,before,authorized=True,mode=opts.existing_wholphin)
+            tv.app_digest=tv.family.target.sha256
         except (ValueError,RuntimeError):
             if opts.dry_run_emulator:
                 try:tv.family.receipt['rehearsalScreenAtStop']=stock_labels(tv.family.ui.ui,apk)
@@ -1983,13 +2047,13 @@ def main():
     box.add_argument('--device',action='store_true',help='measure the Google TV box over Wireless debugging; prompt privately by default')
     box.add_argument('--pair-file',type=Path,help='consume a single-use mode-0600 JSON file instead of prompting')
     box.add_argument('--agent-consent',action='store_true',help='approve only a verified stock projection prompt for this run’s exact helper')
-    box.add_argument('--existing-wholphin',choices=('update',),help='explicit signed 1.0.9 to 1.1.2 in-place update; requires separate preservation rehearsal')
+    box.add_argument('--existing-wholphin',choices=('update','keep'),help='signed 1.0.9 to 1.1.2 update or keep the pinned release; requires matching preservation rehearsal')
     box.add_argument('--no-capture',action='store_true',help='synthetic Android screenrecord + decoded mpv PCM file, not HDMI output')
     box.add_argument('--preflight',action='store_true',help='list local capture adapters; no adb or device connection')
     box.add_argument('--capture-usb',action='append',metavar='VID:PID',help='accept this USB id as the HDMI capture adapter')
     box.add_argument('--capture-file',action='append',metavar='[TAKE=]PATH',help='dry run: score recorded files instead of the adapter (no candidate row)')
     box.add_argument('--private-transport-only',action='store_true',help='private one-mark stock transport diagnostic; no capture takes')
-    box.add_argument('--family-safety-only',action='store_true',help='private signed-update, idle recording interruption and full restoration; no movie')
+    box.add_argument('--family-safety-only',action='store_true',help='private family transaction, idle recording interruption and full restoration; no movie')
     box.add_argument('--lab-removal-only',action='store_true',help='private signed-update rehearsal: add and delete the unique lab server, no playback')
     box.add_argument('--dry-run-emulator',action='store_true',help='dry run: drive the harness emulator through the device path over adb TCP')
     box.add_argument('--expect-model',help='refuse unless ro.product.model equals this')
@@ -1997,17 +2061,17 @@ def main():
     box.add_argument('--after',choices=('keep','uninstall'),help='Wholphin at the end, if the harness installed it (default: ask; keep)')
     opts=parser.parse_args()
     if opts.pair_file and (opts.dry_run_emulator or not opts.device or not opts.existing_wholphin or opts.preflight):
-        parser.error('--pair-file requires the physical family-update run')
+        parser.error('--pair-file requires the physical family run')
     if opts.agent_consent and (not opts.existing_wholphin or opts.lab_removal_only or opts.private_transport_only or
                                not (opts.family_safety_only if opts.dry_run_emulator else opts.pair_file)):
-        parser.error('--agent-consent requires the family safety rehearsal or physical --pair-file update')
-    if opts.private_transport_only and (opts.family_safety_only or opts.lab_removal_only or not (opts.device and opts.dry_run_emulator and opts.existing_wholphin and opts.no_capture and opts.r24)):parser.error('transport probe requires the private update emulator')
-    if opts.family_safety_only and (opts.lab_removal_only or not (opts.device and opts.dry_run_emulator and opts.existing_wholphin and opts.no_capture and opts.r24)):parser.error('family safety rehearsal requires a private update emulator')
-    if opts.lab_removal_only and not (opts.device and opts.dry_run_emulator and opts.existing_wholphin and opts.no_capture and opts.r24):parser.error('standalone removal requires the private signed-update rehearsal')
+        parser.error('--agent-consent requires the family safety rehearsal or physical --pair-file run')
+    if opts.private_transport_only and (opts.family_safety_only or opts.lab_removal_only or not (opts.device and opts.dry_run_emulator and opts.existing_wholphin and opts.no_capture and opts.r24)):parser.error('transport probe requires the private family emulator')
+    if opts.family_safety_only and (opts.lab_removal_only or not (opts.device and opts.dry_run_emulator and opts.existing_wholphin and opts.no_capture and opts.r24)):parser.error('family safety rehearsal requires a private family emulator')
+    if opts.lab_removal_only and not (opts.device and opts.dry_run_emulator and opts.existing_wholphin=='update' and opts.no_capture and opts.r24):parser.error('standalone removal requires the private signed-update rehearsal')
     if opts.projection_control and (not opts.r24 or opts.device or opts.preflight or opts.keep or opts.capture_usb or opts.split_capture):parser.error('projection control needs only the fresh private R24 emulator')
     if opts.layout and not opts.r24:parser.error('--layout needs --r24')
     if opts.existing_wholphin and (not opts.no_capture or opts.after or opts.frame_rate_match!='leave'):
-        parser.error('update requires --no-capture --frame-rate-match leave; never use --after on a family app')
+        parser.error('family mode requires --no-capture --frame-rate-match leave; never use --after on a family app')
     if opts.no_capture:
         if not (opts.device and opts.r24) or opts.capture_file or opts.capture_usb or opts.preflight or opts.after=='keep':
             parser.error('--no-capture needs --device --r24 and lab-app removal; no adapter or file substitute')
@@ -2020,8 +2084,8 @@ def main():
         if not feed.is_dir():parser.error('R24 requires a pre-staged offline NuGet feed')
         os.environ['CLEANYFIN_NUGET_FEED']=str(feed.resolve())
     if opts.preflight:return preflight(opts)
-    if opts.device and not opts.dry_run_emulator and not (opts.no_capture and opts.existing_wholphin=='update'):
-        parser.error('Physical playback remains closed outside the exact rehearsed family-update path; no device contacted')
+    if opts.device and not opts.dry_run_emulator and not (opts.no_capture and opts.existing_wholphin):
+        parser.error('Physical playback remains closed outside the exact rehearsed family path; no device contacted')
     if (opts.capture_file or opts.dry_run_emulator) and not opts.device:parser.error('--capture-file and --dry-run-emulator need --device')
     if opts.dry_run_emulator and not (opts.capture_file or opts.no_capture):parser.error('--dry-run-emulator has no HDMI adapter; give --capture-file')
     try:import numpy  # Fail before starting services if PCM analysis cannot run.
@@ -2035,7 +2099,7 @@ def main():
         digest=harness_digest(HERE)
         if not opts.dry_run_emulator:
             runs=HERE.parents[1]/'delivery/evidence/runs'
-            try:proof={'familySafety':prior_safety(runs,digest,agent_consent=opts.agent_consent)}
+            try:proof={'familySafety':prior_safety(runs,digest,agent_consent=opts.agent_consent,mode=opts.existing_wholphin)}
             except ValueError as exc:parser.error(str(exc))
     if opts.r24:
         from tv_device import ASSETS
@@ -2056,7 +2120,7 @@ def main():
                        recording=('Synthetic Android screenrecord with per-frame PTS and libmpv ao=pcm decoded WAV; no AudioTrack, HDMI or passthrough witness' if opts.no_capture else 'DRY RUN: recorded files through the device capture path' if opts.capture_file else
                                   'Synthetic fixture only; box HDMI output via USB capture adapter: UVC video stored 320x180 gray FFV1, UAC s16le stereo 48000 Hz'))
     if opts.no_capture:summary.update(captureHarnessSha256=digest,emulatorProof=proof)
-    if opts.existing_wholphin:summary.update(mode='device-combined',recording='Android screenrecord + Wholphin UID/USAGE_MEDIA playback mix; no shared clock or HDMI')
+    if opts.existing_wholphin:summary.update(mode='device-combined',recording='Android compositor VFR screenrecord + SurfaceFlinger --latency and Wholphin UID/USAGE_MEDIA AudioPlaybackCapture; no shared clock or physical HDMI')
     if opts.private_transport_only:summary.update(mode='private-transport-only',recording='no capture takes; synthetic fixture barcode observations only')
     if opts.family_safety_only:summary.update(mode='family-safety-only',recording='short idle capture on synthetic lab profile; no movie or R24 measurement')
     if opts.lab_removal_only:summary.update(mode='lab-removal-only',recording='none; private stock server cleanup only')
@@ -2221,7 +2285,7 @@ def main():
     summary.update(elapsedSeconds=round(time.monotonic()-start,1),blocker=error)
     if opts.family_safety_only:
         from tv_safety import safety_proof
-        row=None;passed=safety_proof(summary,digest);claims={'family safety rehearsal':('PASS' if passed else 'not-measured',error or ('update, fresh consent callback and restoration verified' if passed else 'incomplete safety evidence'))}
+        row=None;passed=safety_proof(summary,digest,mode=opts.existing_wholphin);claims={'family safety rehearsal':('PASS' if passed else 'not-measured',error or (f'{opts.existing_wholphin}, fresh consent callback and restoration verified' if passed else 'incomplete safety evidence'))}
     elif opts.lab_removal_only:
         from tv_internal import removal_proof
         row=None;passed=removal_proof(summary,digest);claims={'standalone lab removal':('PASS' if passed else 'not-measured',error or ('exact addition, deletion and original inventory verified' if passed else 'cleanup not verified'))}
