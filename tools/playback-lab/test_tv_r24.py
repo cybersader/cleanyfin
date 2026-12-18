@@ -120,15 +120,42 @@ class WirelessGate(unittest.TestCase):
                 self.assertEqual(all_hits(obs),(1,0) if leak=='picture' else (0,1))
                 self.assertEqual(verdict(obs,None)[0],'FAIL')
 
-    def test_controls_require_one_clean_recording_and_return_that_raw(self):
+    def test_controls_keep_whole_attempts_and_return_the_calibrated_pcm(self):
+        from copy import deepcopy
         from tv_r24 import attempts
-        def capture(row):
-            n=row['attempt'];row.update(markedPictures=0,soundControl=dict(markedSoundDetections=0),
-                coverageComplete=n!=1,soundCalibrated=n!=2,clear=n==3,retryable=n!=3)
-            return bytes([n])
-        result={};self.assertEqual(attempts(result,capture,True),b'\x03')
-        self.assertEqual(len(result['attempts']),3);self.assertTrue(result['clear'])
-        self.assertNotIn('soundClearedAttempt',result)
+        for p,s in ((1,2),(4,1),(1,1)):
+            original=[];result={}
+            def capture(row):
+                n=row['attempt']
+                row.update(tapVerified=True,markedPictures=0,coverageComplete=n==p,complete=n==p,
+                           pictureCount=500 if n==p else 499,vfrResolved=n==p,soundCalibrated=n==s,
+                           soundControl=dict(markedSoundDetections=0,traceDeltaZlibLR=[n]),
+                           clear=p==s==n,retryable=not p==s==n)
+                original.append(deepcopy(row))
+                return bytes([n])
+            self.assertEqual(attempts(result,capture,True),bytes([s]))
+            self.assertTrue(result['clear']);self.assertFalse(result['retryable'])
+            self.assertEqual(len(original),max(p,s));self.assertEqual(result['attempts'],original)
+            self.assertEqual((result['pictureClearedAttempt'],result['soundClearedAttempt']),(p,s))
+            for key in ('coverageComplete','complete','pictureCount','vfrResolved'):
+                self.assertEqual(result[key],original[p-1][key])
+            self.assertTrue(result['soundCalibrated']);self.assertEqual(result['soundControl'],original[s-1]['soundControl'])
+            result['soundControl']['traceDeltaZlibLR'].append(99)
+            self.assertEqual(result['attempts'],original)
+
+    def test_control_retries_are_bounded_and_never_clear_over_a_hit(self):
+        from tv_r24 import attempts
+        for wireless,hit,expected in ((True,False,4),(True,True,2),(False,False,1)):
+            result={}
+            def capture(row):
+                detected=hit and row['attempt']==2
+                row.update(tapVerified=True,markedPictures=0,coverageComplete=row['attempt']==1,
+                           soundCalibrated=detected,soundControl=dict(markedSoundDetections=int(detected)),
+                           clear=False,retryable=True)
+            attempts(result,capture,wireless)
+            self.assertEqual(len(result['attempts']),expected);self.assertFalse(result['clear'])
+            if hit:self.assertEqual(verdict({'controls':{'positive':result}},None)[0],'FAIL')
+            if not wireless:self.assertNotIn('pictureClearedAttempt',result)
 
     def test_seek_requires_only_the_landed_segment(self):
         from fractions import Fraction
@@ -181,7 +208,16 @@ class WirelessGate(unittest.TestCase):
         obs={'positions':[{'takes':{'straight':receipt}}]}
         self.assertEqual(verdict(obs,'interrupted')[0],'FAIL')
 
-    def test_full_wireless_sweep_with_real_matrix_and_mock_taps(self):
+    def test_control_route_change_or_unverified_tap_stops_before_combining(self):
+        for fault,message in (('route','route changed'),('tap','did not verify')):
+            obs={};counts={}
+            with self.assertRaisesRegex(ValueError,message):self._wireless_sweep(obs,counts,fault)
+            self.assertEqual(counts,{'positive':2});self.assertFalse(obs['positions'])
+            control=obs['controls']['positive'];self.assertFalse(control['clear'])
+            self.assertEqual(len(control['attempts']),2);self.assertNotIn('soundClearedAttempt',control)
+            self.assertEqual(control['attempts'][1]['tapVerified'],fault!='tap')
+
+    def _wireless_sweep(self,obs,counts,fault=None):
         from fractions import Fraction
         from pathlib import Path
         from tempfile import TemporaryDirectory
@@ -190,8 +226,8 @@ class WirelessGate(unittest.TestCase):
         from test_tv_safety import h
         from tv_score import frame_summary
         from tv_sound import VERSION
-        from tv_r24 import measure,material_claims,SOUND_SCOPE
-        matrix=h.module('format-matrix');obs={};counts={}
+        from tv_r24 import measure
+        matrix=h.module('format-matrix')
         with TemporaryDirectory() as work:
             lab=Mock(item='source',pointer='filtered',r24_layout='mp4-h264-eac351',r24_anchor=0,
                      r24_binding={'durationMs':20000},r24_fixture={'audioSignature':VERSION})
@@ -215,14 +251,18 @@ class WirelessGate(unittest.TestCase):
                 frames=list(range(500)) if control else [n for n in lab.mark.kept_frames if n>=lab.first]
                 if opts['paused_seek']:frames=[lab.mark.kept_frames[0],lab.other]+frames
                 counts[label]=counts.get(label,0)+1
-                if label=='positive' and counts[label]==1:frames.pop(33)
+                if label=='positive' and counts[label]==2 or label=='held-out' and counts[label]<4:frames.pop(33)
                 if not control and counts[label]==1:frames.pop()
                 lab.ids=frames;lab.label=label
                 info.update(audioRouteVerified=True,runtimeVerified=True,libmpvAudioCodecs=['eac3'],
                             transferComplete=True,freshProjectionCallback=True,libmpvEof=True,
                             speed=1,fixtureDurationS=20,presentationTiming=dict(failedPolls=0,
                             layers=[dict(periodNs=16683333,presentCount=len(frames),possibleLostRing=False)]))
-                video=tv.work/'test.mp4';audio=tv.work/'test.pcm';video.write_bytes(b'x');audio.write_bytes(bytes(4))
+                if label=='positive' and counts[label]==2:
+                    if fault=='route':info['libmpvAO']='changed'
+                    if fault=='tap':info['audioRouteVerified']=False
+                video=tv.work/'test.mp4';audio=tv.work/'test.pcm';video.write_bytes(b'x')
+                audio.write_bytes(counts[label].to_bytes(4,'little'))
                 return video,audio
             host.record.side_effect=record
             def picture(*args,**kw):
@@ -233,22 +273,40 @@ class WirelessGate(unittest.TestCase):
                     self.assertEqual(start,round(lab.mark.frame_time(lab.first)*48000))
                     self.assertEqual(opts['start_slack'],1536)
                 short=mark and mark[1]-mark[0]<480
-                glitch=(lab.label=='held-out' and counts['held-out']<=2 or
+                glitch=(lab.label=='positive' and counts['positive']==1 or
+                        lab.label=='held-out' and counts['held-out']>1 or
                         lab.label=='r24-take' and counts['r24-take']==2)
                 return dict(markedSoundDetections=0,unidentifiedBlocks=int(glitch),continuousCoverage=not glitch,
-                            maxKeptResidualLSB=1.,residualWithinLSB=True,clear=not (short or glitch),
+                            traceDeltaZlibLR=[raw.hex()],maxKeptResidualLSB=1.,residualWithinLSB=True,clear=not (short or glitch),
                             outcome='unmeasured' if short or glitch else 'pass',reason='mark below resolution' if short else '')
+            def challenge(witness,controls,mark):
+                for label,n in (('positive',2),('held-out',1)):
+                    raw,control=controls[label]
+                    self.assertEqual(raw,n.to_bytes(4,'little'))
+                    self.assertEqual(control['soundControl']['traceDeltaZlibLR'],[raw.hex()])
+                return {'passed':mark[1]-mark[0]>=480}
             with patch('tv_dolby_control.read',return_value=(b'',b'',{'discardedBeforeOrigin':0})), \
                  patch('tv_dolby_control.playback_mix_reference',return_value=(None,'hash')), \
                  patch('tv_sound.Witness') as witness, patch('tv_r24.StockTransport') as stock, \
-                 patch('tv_sound.route_challenge',side_effect=lambda w,c,m:{'passed':m[1]-m[0]>=480}), \
+                 patch('tv_sound.route_challenge',side_effect=challenge), \
                  patch('tv_r24.picture',side_effect=picture),patch('tv_marked.seam_observation',return_value={}):
                 stock.return_value.bookmark.return_value=10000000
                 stock.return_value.resume.side_effect=lambda info:start(1000,info)
                 stock.return_value.start_at.side_effect=start;stock.return_value.seek_and_resume.side_effect=seek
                 witness.return_value.score.side_effect=score
                 measure(host,tv,lab,Mock(),obs,matrix)
-        self.assertEqual((counts['positive'],counts['held-out']),(2,3))
+
+    def test_full_wireless_sweep_with_real_matrix_and_mock_taps(self):
+        from unittest.mock import patch
+        from tv_r24 import material_claims,SOUND_SCOPE
+        obs={};counts={};self._wireless_sweep(obs,counts)
+        self.assertEqual((counts['positive'],counts['held-out']),(2,4))
+        for label,p,s in (('positive',1,2),('held-out',4,1)):
+            control=obs['controls'][label]
+            self.assertEqual((control['pictureClearedAttempt'],control['soundClearedAttempt']),(p,s))
+            self.assertTrue(control['clear'] and control['coverageComplete'] and control['soundCalibrated'])
+            self.assertEqual(len(control['attempts']),max(p,s))
+            self.assertFalse(any(row['clear'] for row in control['attempts']))
         straight=obs['positions'][0]['takes']['straight']
         self.assertEqual(len(straight['attempts']),2)
         self.assertEqual((straight['pictureClearedAttempt'],straight['soundClearedAttempt']),(2,1))

@@ -109,10 +109,9 @@ def all_hits(obs):
 def attempts(receipt,capture,wireless):
     """Keep every result, including the last one if the next capture raises."""
     history=receipt['attempts']=[]
-    picture_pass=sound_pass=None
-    limit=3 if wireless else 1
-    for number in range(1,limit+1):
-        row={'attempt':number};history.append(row)
+    picture_pass=sound_pass=sound_raw=None
+    while True:
+        row={'attempt':len(history)+1};history.append(row)
         raw=capture(row)
         receipt.clear();receipt.update(deepcopy(row),attempts=history)
         if any(hits(row)):
@@ -122,21 +121,33 @@ def attempts(receipt,capture,wireless):
         if row.get('markedPictures')!=0 or sound.get('markedSoundDetections')!=0:
             receipt['retryable']=False
             break
-        # Only R27 filtered takes have independent, unsynchronised witnesses.
-        # Keep each whole material within this mark/mode. Controls must supply
-        # a single calibrated recording (the raw returned below).
-        if wireless and row.get('verified') and 'soundAccepted' in row:
-            if row['pictureCoverageComplete'] and picture_pass is None:picture_pass=row
-            if row['soundAccepted'] and sound_pass is None:sound_pass=row
+        # Independent R27 taps: keep whole witnesses within one control or
+        # filtered mark/mode. Never separate a control's trace from its PCM.
+        control=wireless and 'soundCalibrated' in row
+        if control:
+            # control_attempt checks the baseline route before scoring. A
+            # non-retryable miss (e.g. failed transfer) cannot supply picture.
+            if not row.get('tapVerified') or not (row['clear'] or row['retryable']):
+                receipt.update(clear=False,retryable=False)
+                break
+            picture_key,sound_key,score_key='coverageComplete','soundCalibrated','soundControl'
+        elif wireless and row.get('verified') and 'soundAccepted' in row:
+            picture_key,sound_key,score_key='pictureCoverageComplete','soundAccepted','sound'
+        else:
+            picture_key=None
+        if picture_key:
+            if row[picture_key] and picture_pass is None:picture_pass=row
+            if row[sound_key] and sound_pass is None:sound_pass,sound_raw=row,raw
             if picture_pass:
                 receipt.update(deepcopy(picture_pass),pictureClearedAttempt=picture_pass['attempt'])
             if sound_pass:
-                receipt.update(sound=deepcopy(sound_pass['sound']),soundAccepted=True,
+                receipt.update({score_key:deepcopy(sound_pass[score_key]),sound_key:True},
                                soundClearedAttempt=sound_pass['attempt'])
             if picture_pass and sound_pass:
                 receipt.update(clear=True,retryable=False)
-                break
-        if row.get('clear') or not row.get('retryable'):break
+                return sound_raw if control else raw
+        limit=4 if control else 3 if wireless else 1
+        if len(history)>=limit or row.get('clear') or not row.get('retryable'):break
     return raw
 
 
