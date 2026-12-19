@@ -12,11 +12,14 @@ using Cleanyfin.Delivery;
 using Cleanyfin.Marking;
 using Jellyfin.Plugin.Cleanyfin.AuthRange;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.MediaSegments;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Model.Entities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Cleanyfin.Marking;
 
@@ -28,10 +31,11 @@ namespace Jellyfin.Plugin.Cleanyfin.Marking;
 [ApiController]
 [Authorize]
 [Route("Cleanyfin/marking")]
-public sealed class MarkingController(IAuthorizationContext auth) : ControllerBase
+public sealed class MarkingController(IAuthorizationContext auth, ILibraryManager? library = null,
+    IMediaSegmentManager? segments = null, ILogger<MarkingController>? logger = null) : ControllerBase
 {
     private const int MaxBody = 64 * 1024;
-    private static readonly string[] Assets = ["common.js", "capture.js", "capture-core.js", "review.js", "marking.css"];
+    private static readonly string[] Assets = ["common.js", "capture.js", "capture-core.js", "review.js", "review-core.js", "marking.css"];
 
     private HouseholdMarking Household => (HouseholdMarking)HttpContext.RequestServices.GetService(typeof(HouseholdMarking))!;
 
@@ -282,37 +286,53 @@ public sealed class MarkingController(IAuthorizationContext auth) : ControllerBa
 
     /// <summary>
     /// Accepted marks for the item's current binding become annotation-snapshot-v1, written to the shelf's
-    /// <c>snapshots/&lt;item&gt;.json</c>, where the existing resolver reads it. Reviewers only.
+    /// <c>snapshots/&lt;item&gt;.json</c>, where the existing resolver reads it. Reviewers only. Afterwards Jellyfin is
+    /// asked to re-read the segment providers for that video (never overwriting other providers' segments), and the
+    /// reply says how many marks became native skips, of which type, and whether the refresh ran. A failed refresh
+    /// leaves the publish in place.
     /// </summary>
     [HttpPost("items/{itemId}/publish")]
-    public async Task<IActionResult> Publish(string itemId) => await Act(await Body(), (h, user, body) =>
+    public async Task<IActionResult> Publish(string itemId)
     {
-        var parsed = MarkingRequests.ParsePublish(body);
-        if (!parsed.Accepted)
-            return Refuse(parsed.Reason!.Value);
-        if (h.Visible(itemId, user) is not { } video)
-            return Refuse("UnknownItem", 404);
-        var binding = h.Bind(video);
-        return h.Use(user, s =>
+        Video? published = null;
+        JsonObject? result = null;
+        AcceptedAnnotationSnapshot? snapshot = null;
+        var response = await Act(await Body(), (h, user, body) =>
         {
-            var rev = "home:snap:" + DateTimeOffset.UtcNow.ToString("yyyyMMdd'T'HHmmssfffffff", CultureInfo.InvariantCulture);
-            // Staged before the snapshot.publish event and renamed into place after it; a failed write is a 503 and
-            // the audit record does not end on a publish that did not happen.
-            var published = s.Service.Publish(binding, s.Actor, rev, parsed.Value!.ExpiresAt,
-                HouseholdMarking.SnapshotTarget(itemId));
-            if (!published.Accepted)
-                return Refuse(published.Reason!.Value);
-            var snapshot = published.Value!;
-            return Json(new JsonObject
+            var parsed = MarkingRequests.ParsePublish(body);
+            if (!parsed.Accepted)
+                return Refuse(parsed.Reason!.Value);
+            if (h.Visible(itemId, user) is not { } video)
+                return Refuse("UnknownItem", 404);
+            var binding = h.Bind(video);
+            return h.Use(user, s =>
             {
-                ["snapshotRev"] = rev,
-                ["annotations"] = snapshot.Snapshot.Annotations.Length,
-                ["sha256"] = snapshot.Event.Digest,
-                ["auditSeq"] = snapshot.Event.Seq,
-                ["bindingRev"] = binding.BindingRev,
+                var rev = "home:snap:" + DateTimeOffset.UtcNow.ToString("yyyyMMdd'T'HHmmssfffffff", CultureInfo.InvariantCulture);
+                // Staged before the snapshot.publish event and renamed into place after it; a failed write is a 503 and
+                // the audit record does not end on a publish that did not happen.
+                var done = s.Service.Publish(binding, s.Actor, rev, parsed.Value!.ExpiresAt,
+                    HouseholdMarking.SnapshotTarget(itemId));
+                if (!done.Accepted)
+                    return Refuse(done.Reason!.Value);
+                (published, snapshot) = (video, done.Value!.Snapshot);
+                result = new JsonObject
+                {
+                    ["snapshotRev"] = rev,
+                    ["annotations"] = snapshot.Annotations.Length,
+                    ["sha256"] = done.Value.Event.Digest,
+                    ["auditSeq"] = done.Value.Event.Seq,
+                    ["bindingRev"] = binding.BindingRev,
+                };
+                return Json(result);
             });
         });
-    });
+        if (published is null || result is null || snapshot is null)
+            return response;
+        // Outside the marking lock: the providers (this plugin's included) read the record while they run.
+        var refreshed = await SegmentRefresh.RunAsync(segments, library, published, logger, HttpContext.RequestAborted);
+        SegmentRefresh.Describe(result, snapshot, published.RunTimeTicks, Plugin.Instance?.Configuration, refreshed);
+        return Json(result);
+    }
 
     /// <summary>The audit log's length and head digest, after verifying the whole chain and its recorded head.</summary>
     [HttpGet("audit")]

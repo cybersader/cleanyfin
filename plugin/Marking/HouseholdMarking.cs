@@ -30,7 +30,7 @@ internal sealed record MarkingSession(PluginMarkingStore Store, Governance Gover
 internal sealed class HouseholdMarking(IUserManager users, ILibraryManager library, IServerApplicationHost host, Editions editions)
 {
     internal const string Directory = "cleanyfin-marking-v1";
-    private static readonly object Lock = new();
+    internal static readonly object Lock = new();
 
     internal static string Root => Path.Combine(Plugin.Instance!.ConfigurationsPath, Directory);
     // A private, atomically replaced household policy flag. Absence means off; corruption never enables it.

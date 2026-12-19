@@ -1,4 +1,5 @@
 import { $, fmt, loginForm, marking, session, signOut, streamUrl } from './common.js';
+import { STANDARD_NOTE, captureBracket, parseTime, publishMessage } from './review-core.js';
 
 // The closed core list, in the order the 1-9 keys pick them (same enum as annotation-snapshot-v1).
 const CORE = ['profanity', 'sexual_dialogue', 'sex_scene', 'nudity', 'violence', 'gore', 'disturbing', 'substance_use', 'crude'];
@@ -8,7 +9,13 @@ const video = $('video');
 const state = {
   me: null, itemId: null, detail: null, mark: null, frame: null, inMs: null, outMs: null,
   fps: null, clock: null, timingRow: null, timingFault: null, chain: Promise.resolve(),
+  // Standard browser timing: the capture a new mark is placed from, and why the preview cannot play here.
+  captureRef: null, videoError: null,
 };
+// ?measure=1 keeps frame stepping on an unmeasured browser, so the timing harness can measure it.
+const MEASURING = new URLSearchParams(location.search).get('measure') === '1';
+const HAS_FRAME_CALLBACK = typeof HTMLVideoElement !== 'undefined' && 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
+document.body.dataset.busy = '0';
 const status = (text, result = '') => {
   const el = $('editStatus');
   el.textContent = text;
@@ -43,7 +50,9 @@ async function loadTiming() {
 function timingVerdict() {
   const t = state.tuple;
   const who = `${t.engine} ${t.major} (${t.platform}, ${t.mode})`;
-  if (state.timingFault) return { ok: false, text: `Exact boundaries are off: ${state.timingFault}.`, state: 'fault' };
+  // Not frame-qualified here: once the file is verified, marks are placed on standard browser timing instead.
+  const standard = (why, verdictState = 'standard') => ({ ok: false, standard: true, text: `${STANDARD_NOTE} ${why}`.trim(), state: verdictState });
+  if (state.timingFault && state.detail?.binding) return standard(`Exact boundaries are off: ${state.timingFault}.`, 'fault');
   const e = state.detail?.edition;
   if (!state.detail?.binding && e && (e.state === 'queued' || e.state === 'verifying')) {
     const pct = e.bytesTotal > 0 ? ` ${Math.floor((100 * e.bytesDone) / e.bytesTotal)}%` : '';
@@ -51,10 +60,11 @@ function timingVerdict() {
     return { ok: false, text: `${why}${pct}… Marks can be placed when the check finishes.`, state: 'verifying' };
   }
   if (!state.detail?.binding) return { ok: false, text: `No verified file identity for this title (${state.detail?.bindingRefusal ?? 'unknown'}); marks cannot be placed.`, state: 'unbound' };
-  if (!state.fps) return { ok: false, text: 'This title has no known frame rate; exact boundaries are not available.', state: 'unmeasured' };
+  if (!state.fps) return standard('This title has no known frame rate.');
   const row = state.timingRows.find((r) => r.frameRates.some((f) => Math.abs(f - state.fps) < 1e-6));
   state.timingRow = row ?? null;
-  if (!row) return { ok: false, text: `Exact boundaries are not available here: frame timing has not been measured for ${who} at ${state.fps} fps. You can watch, classify and accept marks refined elsewhere.`, state: 'unmeasured' };
+  if (!row) return standard(`Frame timing has not been measured for ${who} at ${state.fps} fps.`);
+  if (state.videoError) return standard('The preview cannot play in this browser.');
   return { ok: true, text: `Frame timing measured for ${who} at ${state.fps} fps (${row.framesChecked} frames, ${row.mismatches} off).`, state: 'measured' };
 }
 
@@ -114,6 +124,12 @@ function nudge(ms) {
 
 function goTo(text) {
   const t = text.trim();
+  if (!frameNav()) {
+    if (/^#\d+$/.test(t) && state.fps) return seekMs(frameStart(Number(t.slice(1))));
+    const ms = parseTime(t);
+    if (ms != null) seekMs(ms);
+    return;
+  }
   if (/^#\d+$/.test(t)) return showFrame(Number(t.slice(1)));
   const m = t.match(/^(?:(\d+):)?(\d+)(?:\.(\d{1,3}))?$/);
   if (!m) return;
@@ -121,10 +137,79 @@ function goTo(text) {
   return showFrame(frameAt(ms));
 }
 
+// ---------------- standard browser timing ----------------
+
+function standardMode() {
+  return Boolean(state.detail) && timingVerdict().standard === true;
+}
+
+/** Frame-checked stepping: on measured timing, or while the harness measures this browser. */
+function frameNav() {
+  if (!state.detail || !state.fps || !state.clock || !HAS_FRAME_CALLBACK || state.videoError) return false;
+  return timingVerdict().ok || MEASURING;
+}
+
+const durationMs = () => state.detail?.binding?.durationMs || state.detail?.item?.runtimeMs || null;
+const clampMs = (ms) => Math.max(0, Math.min(Math.round(ms), durationMs() ?? Number.MAX_SAFE_INTEGER));
+
+/** Where the preview is now, in source ms (through the video track's anchor when the file is verified). */
+function currentMs() {
+  if (state.videoError || !Number.isFinite(video.currentTime)) return null;
+  return clampMs(state.clock ? sourceMs(video.currentTime) : video.currentTime * 1000);
+}
+
+function seekMs(ms) {
+  if (state.videoError) return;
+  const target = clampMs(ms);
+  video.currentTime = Math.max(0, state.clock ? mediaTimeOf(target) : target / 1000);
+  render();
+}
+
+/** Moves by ms: whole frames on measured timing, plain playback time on standard timing (no frame check). */
+function nudgeBy(ms) {
+  if (!frameNav()) {
+    const now = currentMs();
+    if (now != null) seekMs(now + ms);
+    return;
+  }
+  return nudge(ms);
+}
+
+function stepFrame(delta) {
+  if (!frameNav()) return nudgeBy(delta * (state.fps ? 1000 / state.fps : 40));
+  return showFrame((state.frame ?? (delta > 0 ? -1 : 0)) + delta);
+}
+
+const bracket = (c) => captureBracket(c).map(clampMs);
+
+/** Standard timing: start and end from a capture, ready to tighten; a new mark will be placed from it. */
+function seedFromCapture(c, newMark) {
+  [state.inMs, state.outMs] = bracket(c);
+  if (newMark) {
+    state.mark = null;
+    state.captureRef = c.ref;
+    if (!$('category').value) $('category').value = HINT[c.category] ?? (CORE.includes(c.category) ? c.category : '');
+  }
+  seekMs(state.inMs);
+  status(`Start and end set from the phone capture (${fmt(state.inMs, true)} to ${fmt(state.outMs, true)}). Tighten them, then Propose.`, 'seeded');
+  renderLists();
+  render();
+}
+
+function typed(which) {
+  const input = $(which === 'in' ? 'startEdit' : 'endEdit');
+  if (!input.value.trim()) return;
+  const ms = parseTime(input.value);
+  if (ms == null) { status(`Not a time: "${input.value}". Use mm:ss, hh:mm:ss or mm:ss.mmm.`, 'refused'); return; }
+  if (which === 'in') state.inMs = clampMs(ms); else state.outMs = clampMs(ms);
+  render();
+}
+
 // ---------------- render ----------------
 
 function canEdit() {
   const m = state.mark;
+  if (!m && state.captureRef && state.me?.mayMark) return true;
   if (!m || !state.me) return false;
   return state.me.mayReview || (state.me.mayMark && m.provenance.by === state.me.user && m.state === 'proposed');
 }
@@ -145,9 +230,26 @@ function render() {
     readout.dataset.frame = String(state.frame);
     readout.dataset.ms = String(Math.floor(ms));
   }
-  const refine = verdict.ok && canEdit();
+  const standard = verdict.standard === true;
+  if (state.detail && !frameNav()) {
+    const now = currentMs();
+    readout.textContent = now == null ? 'no preview' : `${fmt(now, true)} browser time`;
+    readout.dataset.ms = now == null ? '' : String(now);
+  }
+  const refine = (verdict.ok || standard) && canEdit();
   for (const id of ['setIn', 'setOut', 'proposeBtn']) $(id).disabled = !refine;
+  if (state.videoError) for (const id of ['setIn', 'setOut']) $(id).disabled = true;
+  // A cut promises zero leaked frames, which only frame-qualified timing can back. Skip, mute and mark stay open.
+  const cut = $('action').querySelector('option[value="cut"]');
+  cut.disabled = standard;
+  if (standard && $('action').value === 'cut') $('action').value = 'skip';
+  $('typedBounds').hidden = !standard;
+  $('startEdit').disabled = $('endEdit').disabled = !refine;
+  for (const [id, ms] of [['startEdit', state.inMs], ['endEdit', state.outMs]]) {
+    if (document.activeElement !== $(id)) $(id).value = ms == null ? '' : fmt(ms, true);
+  }
   $('proposeBtn').disabled = !refine || state.inMs == null || state.outMs == null || state.outMs <= state.inMs;
+  document.body.dataset.timingMode = verdict.ok ? 'exact' : standard ? 'standard' : 'none';
   const decide = Boolean(state.me?.mayReview && state.mark?.state === 'proposed');
   $('acceptBtn').disabled = !decide;
   $('rejectBtn').disabled = !decide;
@@ -159,6 +261,7 @@ function render() {
   $('outMs').textContent = state.outMs == null ? '–' : `${fmt(state.outMs, true)} (${state.outMs} ms)`;
   const m = state.mark;
   $('markTitle').textContent = m ? `${m.ref.slice(0, 13)}… rev ${m.rev} · ${m.state}${m.boundsSource === 'capture-window' ? ' · rough' : ''}` : '(choose a mark)';
+  if (!m && state.captureRef) $('markTitle').textContent = '(new mark from a phone capture)';
   document.body.dataset.refine = refine ? '1' : '0';
 }
 
@@ -183,10 +286,19 @@ function renderLists() {
   $('captureCount').textContent = String(d.captures.length);
   $('captures').replaceChildren(...d.captures.map((c) => {
     const at = c.kind === 'span' ? `${fmt(c.atMs)}–${fmt(c.endAtMs)}` : `≈${fmt(c.atMs)}`;
-    const buttons = [['Go', () => showFrame(frameAt(Math.max(0, c.atMs - c.window.beforeMs)))]];
+    const go = () => (standardMode() ? seedFromCapture(c, state.me.mayMark) : showFrame(frameAt(Math.max(0, c.atMs - c.window.beforeMs))));
+    const buttons = [['Go', go]];
     if (state.me.mayMark) buttons.push(['Draft mark', () => draft(c.ref)]);
     return li(`${at} · ${c.category ?? 'no category'}${c.clock.kind === 'filtered' ? ' · filtered clock' : ''} · ${c.author.slice(8, 16)}`, buttons);
   }));
+  // On standard timing, clicking a capture sets start and end from it.
+  for (const [i, c] of d.captures.entries()) {
+    const el = $('captures').children[i];
+    el.dataset.ref = c.ref;
+    el.classList.toggle('pick', standardMode());
+    el.classList.toggle('selected', state.captureRef === c.ref && !state.mark);
+    el.addEventListener('click', () => { if (standardMode()) seedFromCapture(c, state.me.mayMark); });
+  }
   $('markCount').textContent = String(d.marks.length);
   $('marks').replaceChildren(...d.marks.map((m) => {
     const what = m.category ? `${m.category}${m.subcategory ? ` (${m.subcategory})` : ''} · sev ${m.severity} · ${m.action}` : 'not classified';
@@ -211,12 +323,20 @@ async function loadItem(itemId, keepMark) {
   if (first) {
     document.body.dataset.ready = '0';
     state.frame = null;
+    state.captureRef = null;
+    state.videoError = null;
+    $('videoNote').hidden = true;
     video.src = streamUrl(itemId);
-    await new Promise((resolve) => video.addEventListener('loadeddata', resolve, { once: true }));
-    if (state.clock && state.fps) await showFrame(0);
+    // A file this browser cannot decode (MKV, HEVC, AC-3 ...) must not stop the review: marks can still be typed.
+    await new Promise((resolve) => {
+      const done = () => { video.removeEventListener('loadeddata', done); video.removeEventListener('error', done); resolve(); };
+      video.addEventListener('loadeddata', done);
+      video.addEventListener('error', done);
+    });
+    if (frameNav()) await showFrame(0);
     document.body.dataset.ready = '1';
   }
-  else if (state.clock && state.fps && state.frame == null) await showFrame(0);
+  else if (frameNav() && state.frame == null) await showFrame(0);
   state.mark = keepMark ? state.detail.marks.find((m) => m.ref === keepMark) ?? null : null;
   renderLists();
   render();
@@ -231,6 +351,7 @@ function select(ref) {
   const m = state.detail.marks.find((x) => x.ref === ref);
   state.mark = m ?? null;
   if (!m) return;
+  state.captureRef = null;
   const capture = state.detail.captures.find((c) => m.provenance.from.includes(c.ref));
   $('category').value = m.category ?? HINT[capture?.category] ?? (CORE.includes(capture?.category) ? capture.category : '');
   $('subcategory').value = m.subcategory ?? '';
@@ -238,6 +359,16 @@ function select(ref) {
   $('action').value = m.action ?? 'skip';
   state.inMs = m.boundsSource === 'reviewer' ? m.startMs : null;
   state.outMs = m.boundsSource === 'reviewer' ? m.endMs : null;
+  if (standardMode()) {
+    // A rough draft starts from its phone capture's bracket, so there is something to tighten at once.
+    if (state.inMs == null && capture) [state.inMs, state.outMs] = bracket(capture);
+  }
+  if (!frameNav()) {
+    renderLists();
+    render();
+    seekMs(state.inMs ?? m.startMs);
+    return;
+  }
   renderLists();
   render();
   void showFrame(frameAt(m.startMs));
@@ -252,13 +383,17 @@ async function draft(captureRef) {
 }
 
 function setIn() {
-  if ($('setIn').disabled || state.frame == null) return;
+  if ($('setIn').disabled) return;
+  if (!frameNav()) { const now = currentMs(); if (now != null) { state.inMs = now; render(); } return; }
+  if (state.frame == null) return;
   state.inMs = Math.floor(frameStart(state.frame));
   render();
 }
 
 function setOut() {
-  if ($('setOut').disabled || state.frame == null) return;
+  if ($('setOut').disabled) return;
+  if (!frameNav()) { const now = currentMs(); if (now != null) { state.outMs = now; render(); } return; }
+  if (state.frame == null) return;
   // The end is exclusive: the start of the frame after the last affected one.
   state.outMs = Math.ceil(frameStart(state.frame + 1));
   render();
@@ -267,11 +402,19 @@ function setOut() {
 async function propose() {
   if ($('proposeBtn').disabled) return;
   const m = state.mark;
-  const body = {
-    rev: m.rev, startMs: state.inMs, endMs: state.outMs, severity: Number($('severity').value), action: $('action').value,
-  };
-  if ($('category').value) body.category = $('category').value;
-  if ($('subcategory').value.trim()) body.subcategory = $('subcategory').value.trim();
+  const exact = { startMs: state.inMs, endMs: state.outMs, severity: Number($('severity').value), action: $('action').value };
+  if ($('category').value) exact.category = $('category').value;
+  if ($('subcategory').value.trim()) exact.subcategory = $('subcategory').value.trim();
+  if (!m) {
+    // Standard timing, no mark yet: place one straight from the chosen phone capture at these bounds.
+    const res = await marking('marks', { method: 'POST', body: { captureRef: state.captureRef, exact } });
+    if (res.status !== 201) { status(`Not saved: ${res.refusal ?? res.status}.`, 'refused'); return; }
+    status(`Proposed rev ${res.body.rev}: ${fmt(res.body.startMs, true)}–${fmt(res.body.endMs, true)}.`, 'proposed');
+    state.captureRef = null;
+    await loadItem(state.itemId, res.body.ref);
+    return;
+  }
+  const body = { rev: m.rev, ...exact };
   const res = await marking(`marks/${encodeURIComponent(m.ref)}`, { method: 'PUT', body });
   if (res.status !== 200) { status(`Not saved: ${res.refusal ?? res.status}.`, 'refused'); return; }
   status(`Proposed rev ${res.body.rev}: ${fmt(res.body.startMs, true)}–${fmt(res.body.endMs, true)}.`, 'proposed');
@@ -290,16 +433,21 @@ async function decide(kind) {
 async function publish() {
   const res = await marking(`items/${state.itemId}/publish`, { method: 'POST', body: {} });
   if (res.status !== 200) { status(`Not published: ${res.refusal ?? res.status}.`, 'refused'); return; }
-  status(`Published ${res.body.annotations} accepted mark(s) as ${res.body.snapshotRev}.`, 'published');
+  status(publishMessage(res.body), 'published');
 }
 
 // ---------------- wiring ----------------
 
 $('category').replaceChildren(new Option('(choose)', ''), ...CORE.map((c, i) => new Option(`${i + 1} · ${c.replace('_', ' ')}`, c)));
-$('backFrame').addEventListener('click', () => showFrame((state.frame ?? 0) - 1));
-$('fwdFrame').addEventListener('click', () => showFrame((state.frame ?? -1) + 1));
-$('back100').addEventListener('click', () => nudge(-100));
-$('fwd100').addEventListener('click', () => nudge(100));
+$('backFrame').addEventListener('click', () => stepFrame(-1));
+$('fwdFrame').addEventListener('click', () => stepFrame(1));
+$('back100').addEventListener('click', () => nudgeBy(-100));
+$('fwd100').addEventListener('click', () => nudgeBy(100));
+$('back1s').addEventListener('click', () => nudgeBy(-1000));
+$('fwd1s').addEventListener('click', () => nudgeBy(1000));
+$('startEdit').addEventListener('change', () => typed('in'));
+$('endEdit').addEventListener('change', () => typed('out'));
+$('action').addEventListener('change', () => render());
 $('playBtn').addEventListener('click', () => (video.paused ? video.play() : video.pause()));
 $('goForm').addEventListener('submit', (e) => { e.preventDefault(); void goTo($('goTo').value); $('goTo').blur(); });
 $('setIn').addEventListener('click', setIn);
@@ -312,19 +460,30 @@ $('itemSelect').addEventListener('change', (e) => { if (e.target.value) void loa
 $('signOutBtn').addEventListener('click', async () => { await signOut(); location.reload(); });
 video.addEventListener('play', () => { $('playBtn').textContent = 'Pause'; });
 video.addEventListener('pause', () => { $('playBtn').textContent = 'Play'; });
+// Standard timing reads the playback clock, so keep the readout current while it plays or seeks.
+for (const ev of ['timeupdate', 'seeked']) video.addEventListener(ev, () => { if (state.detail && !frameNav()) render(); });
+video.addEventListener('error', () => {
+  const code = video.error?.code;
+  state.videoError = code === 4 ? 'format not supported' : code === 3 ? 'decode error' : code === 2 ? 'network error' : 'cannot play';
+  const note = $('videoNote');
+  note.textContent = `Direct preview is not playable in this browser (${state.videoError}; files such as MKV, HEVC or AC-3 often are not). ` +
+    'You can still type start and end times, use phone captures, and propose, accept and publish marks.';
+  note.hidden = false;
+  if (state.detail) render();
+});
 // While playing, follow the presented frame; stepping resumes from wherever it stopped.
 function follow(_, meta) {
-  if (!video.paused && state.fps && state.clock) { state.frame = Math.round((sourceMs(meta.mediaTime) * state.fps) / 1000); render(); }
+  if (!video.paused && frameNav()) { state.frame = Math.round((sourceMs(meta.mediaTime) * state.fps) / 1000); render(); }
   video.requestVideoFrameCallback(follow);
 }
-video.requestVideoFrameCallback(follow);
+if (HAS_FRAME_CALLBACK) video.requestVideoFrameCallback(follow);
 
 document.addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key;
   const acts = {
-    ',': () => showFrame((state.frame ?? 0) - 1), '.': () => showFrame((state.frame ?? -1) + 1),
-    '[': () => nudge(-100), ']': () => nudge(100), i: setIn, I: setIn, o: setOut, O: setOut,
+    ',': () => stepFrame(-1), '.': () => stepFrame(1),
+    '[': () => nudgeBy(-100), ']': () => nudgeBy(100), i: setIn, I: setIn, o: setOut, O: setOut,
     Enter: () => propose(), a: () => decide('accept'), A: () => decide('accept'),
     s: () => { $('severity').value = String((Number($('severity').value) + 1) % 4); },
     S: () => { $('severity').value = String((Number($('severity').value) + 1) % 4); },

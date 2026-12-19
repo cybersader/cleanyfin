@@ -6,7 +6,11 @@ import {
 const TICKS_PER_MS = 10000; // Jellyfin ticks are 100 ns
 const STALE_MS = 60_000; // after this long without a session report, stop offering Mark
 
-const state = { report: null, reportSeenAt: 0, spanStart: null, spanCategory: undefined, serverRef: null, sending: false, timer: undefined };
+const state = {
+  report: null, reportSeenAt: 0, spanStart: null, spanCategory: undefined, serverRef: null, sending: false, timer: undefined,
+  // Household admins may mark any playing session (a parent's phone, a child's TV); everyone else only their own.
+  admin: false, sessionId: null, pickKey: '',
+};
 const captureNow = $('captureNow');
 const captureStatus = $('captureStatus');
 const markBtn = $('markBtn');
@@ -140,6 +144,51 @@ $('signOutBtn').addEventListener('click', async () => {
   location.reload();
 });
 
+const tvName = (s, own) => `${s.DeviceName ?? s.Client ?? 'TV'}${own(s) ? '' : ` (${s.UserName ?? 'another account'})`}`;
+
+/**
+ * With two or more playing sessions the person chooses which TV they are watching; the choice sticks while that
+ * session stays active. With one, it is used. Returns the chosen session or null.
+ */
+function pickSession(playing, own) {
+  const label = $('sessionPickLabel');
+  const pick = $('sessionPick');
+  if (playing.length < 2) {
+    label.hidden = true;
+    state.pickKey = '';
+    state.sessionId = playing[0]?.Id ?? null;
+    return playing[0] ?? null;
+  }
+  if (!playing.some((s) => s.Id === state.sessionId)) {
+    // Default to this person's own most recent TV, else the most recent one; the picker shows which.
+    state.sessionId = (playing.find(own) ?? playing[0]).Id;
+  }
+  const options = playing.map((s) => [s.Id, `${tvName(s, own)}: ${s.NowPlayingItem.Name}`]);
+  const key = JSON.stringify(options);
+  if (key !== state.pickKey) {
+    // Rebuild only when the sessions change, so an open picker is not reset by the next poll.
+    state.pickKey = key;
+    pick.replaceChildren(...options.map(([id, text]) => new Option(text, id)));
+  }
+  pick.value = state.sessionId;
+  label.hidden = false;
+  return playing.find((s) => s.Id === state.sessionId) ?? null;
+}
+
+$('sessionPick').addEventListener('change', (e) => {
+  if (e.target.value === state.sessionId) return;
+  state.sessionId = e.target.value;
+  // A span belongs to one playback; switching TVs abandons an open one.
+  if (state.spanStart) {
+    state.spanStart = null;
+    state.spanCategory = undefined;
+    spanBtn.textContent = 'Start';
+    spanBtn.classList.remove('open');
+    captureStatus.textContent = 'Switched TV. The open span was dropped.';
+  }
+  void poll();
+});
+
 async function poll() {
   const me = session();
   if (!me) return;
@@ -150,13 +199,16 @@ async function poll() {
     }
     const res = await jf('/Sessions?activeWithinSeconds=960');
     if (res.status !== 200 || !Array.isArray(res.body)) throw new Error(`HTTP ${res.status}`);
-    // Only this person's own playback, and never this page's own session.
-    const playing = res.body.filter((s) => s.NowPlayingItem && (s.UserId ?? '').replace(/-/g, '') === me.userId)
+    // This person's own playback (or, for a household admin, any playback), and never this page's own session.
+    const own = (s) => (s.UserId ?? '').replace(/-/g, '') === me.userId;
+    const playing = res.body.filter((s) => s.NowPlayingItem && (state.admin || own(s)))
       .sort((a, b) => Date.parse(b.LastPlaybackCheckIn ?? 0) - Date.parse(a.LastPlaybackCheckIn ?? 0));
-    const active = playing[0];
+    const active = pickSession(playing, own);
     if (!active || !state.serverRef) {
       state.report = null;
-      captureNow.textContent = 'Nothing is playing on your account. Start a movie on the TV.';
+      captureNow.textContent = state.admin
+        ? 'Nothing is playing in the household. Start a movie on the TV.'
+        : 'Nothing is playing on your account. Start a movie on the TV.';
       setEnabled(false);
       return;
     }
@@ -174,22 +226,24 @@ async function poll() {
       paused: active.PlayState?.IsPaused ?? false,
     };
     state.reportSeenAt = polledAt;
-    captureNow.textContent = `${active.NowPlayingItem.Name} · ${fmt(estimate(state.report, polledAt).atMs)}` +
-      `${state.report.paused ? ' · paused' : ''} · ${active.DeviceName ?? active.Client ?? 'TV'}`;
+    captureNow.textContent = `${active.NowPlayingItem.Name}, ${fmt(estimate(state.report, polledAt).atMs)}` +
+      `${state.report.paused ? ', paused' : ''}, on ${tvName(active, own)}`;
     setEnabled(true);
     document.body.dataset.playing = itemId;
   } catch {
     // Offline or the server is restarting: keep the last report for a while so a press still lands in the outbox.
     if (!live()) setEnabled(false);
-    captureNow.textContent = state.report ? `${captureNow.textContent.replace(/ · offline$/, '')} · offline` : 'Cannot reach the server.';
+    captureNow.textContent = state.report ? `${captureNow.textContent.replace(/ \(offline\)$/, '')} (offline)` : 'Cannot reach the server.';
   }
   await flush();
 }
 
 window.addEventListener('online', () => void flush());
 
-loginForm('Phone', (s) => {
+loginForm('Phone', async (s) => {
   $('whoami').textContent = `(${s.name})`;
+  const me = await marking('me').catch(() => null);
+  state.admin = Boolean(me?.status === 200 && me.body?.roles?.includes('admin'));
   void renderQueue();
   void poll();
   state.timer = window.setInterval(() => void poll(), 1000);

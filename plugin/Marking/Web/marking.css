@@ -72,3 +72,15 @@ kbd { font-family: ui-monospace, monospace; background: #1d2a46; border: 1px sol
 .editor .bounds button { margin: 0; }
 .editor .accept { background: #2e8b57; }
 .editor .publish { background: #7a4fd6; width: 100%; }
+
+/* links between the two pages, and the phone's TV picker */
+a { color: #8fb3ff; }
+.links { margin: 0.75rem 0 0; font-size: 0.9rem; }
+.capture .pick-tv { font-size: 0.95rem; color: #e6ecf5; margin: 0 0 0.75rem; }
+.bar .links { margin: 0; }
+
+/* review: standard browser timing and typed bounds */
+.timing[data-state="standard"] { color: #8fb3ff; }
+.video-note { font-size: 0.82rem; color: #f0c27a; margin: 0.4rem 0 0; }
+.editor .typed { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+.editor .typed input { font-family: ui-monospace, monospace; }

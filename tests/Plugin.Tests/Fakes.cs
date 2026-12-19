@@ -87,6 +87,36 @@ internal class FakeLibrary : DispatchProxy
             return item is not null && want.IsInstanceOfType(item) ? item : null;
         }
 
+        if (targetMethod?.Name == "GetLibraryOptions")
+        {
+            return new MediaBrowser.Model.Configuration.LibraryOptions();
+        }
+
+        throw new NotSupportedException(targetMethod?.Name);
+    }
+}
+
+/// <summary>An <see cref="MediaBrowser.Controller.MediaSegments.IMediaSegmentManager"/> that records each provider refresh.</summary>
+internal class FakeSegmentManager : DispatchProxy
+{
+    public List<(BaseItem Item, bool ForceOverwrite)> Refreshes { get; } = [];
+
+    public Exception? Fail { get; set; }
+
+    public static (MediaBrowser.Controller.MediaSegments.IMediaSegmentManager Manager, FakeSegmentManager State) Create()
+    {
+        var proxy = Create<MediaBrowser.Controller.MediaSegments.IMediaSegmentManager, FakeSegmentManager>();
+        return (proxy, (FakeSegmentManager)(object)proxy);
+    }
+
+    protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+    {
+        if (targetMethod?.Name == "RunSegmentPluginProviders" && args is { Length: 4 })
+        {
+            Refreshes.Add(((BaseItem)args[0]!, (bool)args[2]!));
+            return Fail is null ? Task.CompletedTask : Task.FromException(Fail);
+        }
+
         throw new NotSupportedException(targetMethod?.Name);
     }
 }

@@ -165,6 +165,16 @@ public class ControllerTests
     }
 
     [Fact]
+    public async Task WithNoHubConfiguredNothingIsSent()
+    {
+        var (status, type, body, hub, _) = await Post(_adult, Mark(Visible), config: new PluginConfiguration { ApiBaseUrl = "  " });
+        Assert.Equal(409, status);
+        AssertJson(type);
+        Assert.Equal("HubNotConfigured", Error(body));
+        Assert.Empty(hub.Requests);
+    }
+
+    [Fact]
     public async Task TheHubReceivesExactlyTheSignedBytesAndFourHeaders()
     {
         var (status, _, _, hub, _) = await Post(_adult, Mark(Visible));

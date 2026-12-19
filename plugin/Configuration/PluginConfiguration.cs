@@ -5,7 +5,10 @@ namespace Jellyfin.Plugin.Cleanyfin.Configuration;
 /// <summary>Cleanyfin plugin settings.</summary>
 public class PluginConfiguration : BasePluginConfiguration
 {
-    /// <summary>Base URL of the cleanyfin API server (the crowdsourced hub).</summary>
+    /// <summary>
+    /// Base URL of the cleanyfin API server (the crowdsourced hub). Blank or whitespace means household marks only:
+    /// no hub lookup and no hub submission.
+    /// </summary>
     public string ApiBaseUrl { get; set; } = "http://localhost:8080";
 
     /// <summary>
@@ -17,6 +20,13 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Comma-separated hub categories to turn into skip segments; empty means every category.</summary>
     public string SegmentCategories { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Jellyfin Media Segment type the skips are emitted as: Commercial (default), Intro, Outro, Preview, Recap or
+    /// Unknown. Anything else falls back to Commercial. Wholphin ignores Unknown segments, so Unknown is opt-in only.
+    /// Native segments are best-effort cooperative skips (the client polls, roughly every 500 ms in Wholphin).
+    /// </summary>
+    public string SegmentType { get; set; } = "Commercial";
 
     // Disposable auth-range fixture only (server version fixed by JellyfinTarget). Not household playback configuration.
     public bool EnableAuthRangeLab { get; set; }

@@ -21,6 +21,9 @@
 
     <section class="card capture" data-needs-login hidden aria-labelledby="captureTitle">
       <h2 id="captureTitle">Mark while watching</h2>
+      <label id="sessionPickLabel" class="pick-tv" hidden>Which TV are you watching?
+        <select id="sessionPick"></select>
+      </label>
       <p id="captureNow" class="now">Looking for what you are watching…</p>
       <button id="markBtn" class="mark" disabled>Mark</button>
       <div class="quick" role="group" aria-label="Mark with a category">
@@ -38,6 +41,7 @@
         <button id="exportBtn" class="secondary" hidden>Export unsent (<span id="queueCount">0</span>)</button>
         <button id="signOutBtn" class="secondary">Sign out <span id="whoami"></span></button>
       </div>
+      <p class="links"><a href="review">Review marks</a></p>
     </section>
   </main>
   <script type="module" src="assets/capture.js"></script>

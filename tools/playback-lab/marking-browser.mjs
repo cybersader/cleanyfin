@@ -219,7 +219,8 @@ async function go(b, frame) {
 }
 
 async function measure(b) {
-  await openReview(b, config.user, `item=${config.itemId}`);
+  // measure=1 keeps frame-checked stepping on this not-yet-measured browser (otherwise it reviews on standard timing).
+  await openReview(b, config.user, `item=${config.itemId}&measure=1`);
   const result = { browser: JSON.parse(await b.eval('document.body.dataset.browser')), product: b.version, checks: [] };
   result.before = await b.eval(`({ timing: document.getElementById('timing').dataset.state, refine: document.body.dataset.refine, text: document.getElementById('timing').textContent })`);
   const record = (how, expected, o) => result.checks.push({ how, expected, page: o.frame, pixels: o.pixels.ok ? o.pixels.frame : null, ms: o.ms, color: o.pixels.color });

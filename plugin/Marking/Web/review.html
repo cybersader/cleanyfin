@@ -9,6 +9,7 @@
 <body class="desk">
   <header class="bar">
     <h1>Cleanyfin <small>· review marks</small></h1>
+    <p class="links"><a href="capture">Mark while watching</a></p>
     <span id="who" class="who" data-needs-login hidden></span>
     <button id="signOutBtn" class="secondary small" data-needs-login hidden>Sign out</button>
   </header>
@@ -39,6 +40,7 @@
       <div class="player">
         <video id="video" preload="auto" playsinline muted></video>
       </div>
+      <p id="videoNote" class="video-note" role="status" hidden></p>
       <div class="readout">
         <span id="frameReadout" class="mono" data-frame="" data-ms="">–</span>
         <span id="timing" class="timing"></span>
@@ -48,8 +50,10 @@
         <button id="fwdFrame" title="Next frame (.)">frame ›</button>
         <button id="back100" title="Back 100 ms ([)">−100 ms</button>
         <button id="fwd100" title="Forward 100 ms (])">+100 ms</button>
+        <button id="back1s" title="Back 1 second">−1 s</button>
+        <button id="fwd1s" title="Forward 1 second">+1 s</button>
         <button id="playBtn" title="Play / pause (space)">Play</button>
-        <form id="goForm" class="go"><input id="goTo" placeholder="mm:ss.mmm or #frame" aria-label="Go to time or frame" /></form>
+        <form id="goForm" class="go"><input id="goTo" placeholder="hh:mm:ss.mmm or #frame" aria-label="Go to time or frame" /></form>
       </div>
       <p class="keys">Keys: <kbd>,</kbd>/<kbd>.</kbd> frame · <kbd>[</kbd>/<kbd>]</kbd> 100 ms · <kbd>I</kbd>/<kbd>O</kbd> first / last affected frame · <kbd>1</kbd>–<kbd>9</kbd> category · <kbd>S</kbd> severity · <kbd>Enter</kbd> propose · <kbd>A</kbd> accept</p>
     </section>
@@ -59,6 +63,10 @@
       <div class="bounds">
         <button id="setIn">Set start (I)</button><span id="inMs" class="mono">–</span>
         <button id="setOut">Set end (O)</button><span id="outMs" class="mono">–</span>
+      </div>
+      <div id="typedBounds" class="typed" hidden>
+        <label>Start <input id="startEdit" inputmode="decimal" placeholder="mm:ss.mmm" aria-label="Start time" /></label>
+        <label>End <input id="endEdit" inputmode="decimal" placeholder="mm:ss.mmm" aria-label="End time" /></label>
       </div>
       <label>Category <select id="category"></select></label>
       <label>Household label (optional) <input id="subcategory" placeholder="household:jump-scare" /></label>

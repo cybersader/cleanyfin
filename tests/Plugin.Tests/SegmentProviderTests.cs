@@ -70,7 +70,8 @@ public class SegmentProviderTests
         Assert.Equal(ItemId, only.ItemId);
         Assert.Equal(60_000 * TimeSpan.TicksPerMillisecond, only.StartTicks);
         Assert.Equal(90_000 * TimeSpan.TicksPerMillisecond, only.EndTicks);
-        Assert.Equal(MediaSegmentType.Unknown, only.Type);
+        // The default type: Wholphin skips Commercial segments and ignores Unknown ones.
+        Assert.Equal(MediaSegmentType.Commercial, only.Type);
     }
 
     [Fact]
@@ -150,6 +151,23 @@ public class SegmentProviderTests
     {
         var (segments, _) = await Run(body, status: status);
         Assert.Empty(segments);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task ABlankHubUrlMeansNoLookupAtAll(string blank)
+    {
+        var (segments, handler) = await Run(Bucket(Seg(60_000, 90_000)), config: new PluginConfiguration { ApiBaseUrl = blank });
+        Assert.Empty(handler.Requests);
+        Assert.Empty(segments);
+    }
+
+    [Fact]
+    public async Task HubSegmentsUseTheConfiguredType()
+    {
+        var (segments, _) = await Run(Bucket(Seg(60_000, 90_000)), config: new PluginConfiguration { ApiBaseUrl = "http://hub.test", SegmentType = "Recap" });
+        Assert.Equal(MediaSegmentType.Recap, Assert.Single(segments).Type);
     }
 
     [Fact]
