@@ -2,18 +2,31 @@
 //
 // Routing uses Go 1.22+ net/http method+wildcard patterns — no third-party
 // router needed (tech-stack: keep the dependency tree tiny).
+//
+// Reads are public. Every write is signed (package signing): the caller's
+// identity is its Ed25519 key, never a string in the body. Writes are rate
+// limited per client address and per key, and bounded by the store's size
+// guard. Lookups serve approved segments only unless ?includePending=true; the
+// dump serves every segment with its status.
 package api
 
 import (
-	"database/sql"
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
+	"math"
 	"net/http"
-	"os"
+	"net/netip"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/cybersader/cleanyfin/server/internal/ratelimit"
+	"github.com/cybersader/cleanyfin/server/internal/signing"
 	"github.com/cybersader/cleanyfin/server/internal/store"
 )
 
@@ -27,39 +40,120 @@ var validCategories = map[string]bool{
 // Actions: blur/crop are schema-reserved but rendered as skip in v1 (R05).
 var validActions = map[string]bool{"mute": true, "skip": true, "mark": true}
 
+var (
+	// fingerprintRE is the exact release-fingerprint grammar the plugin emits
+	// (Moviehash.Fingerprint): an OpenSubtitles moviehash or a Jellyfin item id.
+	fingerprintRE = regexp.MustCompile(`^(osh:[0-9a-f]{16}|jf:[0-9a-f]{32})$`)
+	segmentIDRE   = regexp.MustCompile(`^[0-9a-f]{32}$`)
+)
+
+// Submission and request bounds (C-2, C-5).
+const (
+	MaxSpanMs         = 10 * 60 * 1000      // a segment covers at most 10 minutes...
+	MaxSpanPercent    = 20                  // ...and at most 20% of the runtime
+	MaxDurationMs     = 48 * 60 * 60 * 1000 // runtimes above 48 h are rejected
+	MaxSubmitterIDLen = 64
+	MaxReasonLen      = 280 // moderator note, in characters
+
+	maxSubmitBody   = 4 << 10 // a valid submission is well under 400 bytes
+	maxVoteBody     = 1 << 10
+	maxModerateBody = 2 << 10
+	maxCursorLen    = 128
+)
+
+// Options configure the API. Start from DefaultOptions; a zero rate or quorum
+// means "off", not "default".
+type Options struct {
+	// CORSOrigin is sent as Access-Control-Allow-Origin. "" means "*".
+	CORSOrigin string
+	// IPWritesPerMinute and KeyWritesPerMinute bound signed writes per client
+	// address and per signing key (token buckets with an equal burst). 0
+	// disables that limit. Moderator writes consume neither budget (though they
+	// are refused while other clients have exhausted their address's budget).
+	IPWritesPerMinute  int
+	KeyWritesPerMinute int
+	// HideQuorum is how many distinct verified keys must be downvoting an
+	// approved segment before a moderator may take it down. 0 waives it.
+	HideQuorum int
+	// TrustedProxies are reverse proxies whose X-Forwarded-For is believed.
+	TrustedProxies []netip.Prefix
+	// SignatureMaxSkew is the accepted clock difference. 0 means 5 minutes.
+	SignatureMaxSkew time.Duration
+	// MaxTrackedClients bounds each limiter and the replay cache. 0 means 100000.
+	MaxTrackedClients int
+	// Now overrides the clock (tests). nil means time.Now.
+	Now func() time.Time
+}
+
+// DefaultOptions are the production defaults.
+func DefaultOptions() Options {
+	return Options{
+		CORSOrigin:         "*",
+		IPWritesPerMinute:  30,
+		KeyWritesPerMinute: 30,
+		HideQuorum:         3,
+		SignatureMaxSkew:   signing.DefaultMaxSkew,
+		MaxTrackedClients:  100_000,
+	}
+}
+
+// API holds the handler state.
 type API struct {
-	st  *store.Store
-	log *slog.Logger
+	st       *store.Store
+	log      *slog.Logger
+	opts     Options
+	ipLimit  *ratelimit.Limiter
+	keyLimit *ratelimit.Limiter
+	replay   *signing.ReplayCache
 }
 
 // New returns the HTTP handler for the cleanyfin API.
-func New(st *store.Store, log *slog.Logger) http.Handler {
-	a := &API{st: st, log: log}
+func New(st *store.Store, log *slog.Logger, opts Options) http.Handler {
+	if opts.CORSOrigin == "" {
+		opts.CORSOrigin = "*"
+	}
+	if opts.SignatureMaxSkew <= 0 {
+		opts.SignatureMaxSkew = signing.DefaultMaxSkew
+	}
+	if opts.MaxTrackedClients <= 0 {
+		opts.MaxTrackedClients = 100_000
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	a := &API{
+		st:       st,
+		log:      log,
+		opts:     opts,
+		ipLimit:  ratelimit.New(opts.IPWritesPerMinute, opts.MaxTrackedClients, opts.Now),
+		keyLimit: ratelimit.New(opts.KeyWritesPerMinute, opts.MaxTrackedClients, opts.Now),
+		replay:   signing.NewReplayCache(opts.MaxTrackedClients),
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", a.health)                       // liveness
-	mux.HandleFunc("GET /readyz", a.ready)                         // readiness (DB reachable)
-	mux.HandleFunc("GET /api/v1/stats", a.stats)                   //
-	mux.HandleFunc("GET /api/v1/segments", a.getSegments)          // ?fp=<fingerprint>
+	mux.HandleFunc("GET /healthz", a.health)                                  // liveness
+	mux.HandleFunc("GET /readyz", a.ready)                                    // readiness (DB reachable)
+	mux.HandleFunc("GET /api/v1/stats", a.stats)                              //
+	mux.HandleFunc("GET /api/v1/segments", a.getSegments)                     // ?fp=<fingerprint>[&includePending=true]
 	mux.HandleFunc("GET /api/v1/segments/hash/{prefix}", a.getSegmentsByHash) // k-anonymity (R08)
-	mux.HandleFunc("POST /api/v1/segments", a.postSegment)         // submit
-	mux.HandleFunc("POST /api/v1/segments/{id}/vote", a.postVote)  // up/down vote
-	mux.HandleFunc("GET /api/v1/dump", a.dump)                     // public data dump for mirrors (R03)
+	mux.HandleFunc("POST /api/v1/segments", a.postSegment)                    // signed: submit (lands pending)
+	mux.HandleFunc("POST /api/v1/segments/{id}/vote", a.postVote)             // signed: up/down vote
+	mux.HandleFunc("POST /api/v1/segments/{id}/status", a.postStatus)         // signed, moderator: pending|approved|hidden
+	mux.HandleFunc("POST /api/v1/submitters/{id}/trust", a.postTrust)         // signed, moderator: new|verified|banned
+	mux.HandleFunc("GET /api/v1/dump", a.dump)                                // paged public dump for mirrors (R03)
 	return a.corsMiddleware(a.logMiddleware(mux))
 }
 
 // corsMiddleware allows the marking PWA (a separate origin) to call the API.
-// Origin is configurable via CLEANYFIN_CORS_ORIGIN (default "*" for dev);
-// preflight OPTIONS requests are answered here before routing.
+// Preflight OPTIONS requests are answered here before routing.
 func (a *API) corsMiddleware(next http.Handler) http.Handler {
-	origin := os.Getenv("CLEANYFIN_CORS_ORIGIN")
-	if origin == "" {
-		origin = "*"
-	}
+	allowHeaders := strings.Join([]string{"Content-Type",
+		signing.HeaderKey, signing.HeaderTimestamp, signing.HeaderNonce, signing.HeaderSignature}, ", ")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Access-Control-Allow-Origin", a.opts.CORSOrigin)
 		w.Header().Set("Vary", "Origin")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		w.Header().Set("Access-Control-Allow-Headers", allowHeaders)
+		w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -110,13 +204,32 @@ func (a *API) stats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s)
 }
 
+// includePending reads the opt-in that adds pending (unvetted) segments to a
+// lookup, for review and testing. Hidden segments are never served.
+func includePending(r *http.Request) (bool, error) {
+	v := r.URL.Query().Get("includePending")
+	if v == "" {
+		return false, nil
+	}
+	return strconv.ParseBool(v)
+}
+
 func (a *API) getSegments(w http.ResponseWriter, r *http.Request) {
-	fp := strings.TrimSpace(r.URL.Query().Get("fp"))
+	fp := r.URL.Query().Get("fp")
 	if fp == "" {
 		writeErr(w, http.StatusBadRequest, "missing required query param 'fp' (release fingerprint)")
 		return
 	}
-	segs, err := a.st.SegmentsByFingerprint(r.Context(), fp)
+	if !fingerprintRE.MatchString(fp) {
+		writeErr(w, http.StatusBadRequest, "fp must be osh:<16 hex> or jf:<32 hex>")
+		return
+	}
+	pending, err := includePending(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "includePending must be true or false")
+		return
+	}
+	segs, err := a.st.SegmentsByFingerprint(r.Context(), fp, pending)
 	if err != nil {
 		a.log.Error("query segments", "err", err)
 		writeErr(w, http.StatusInternalServerError, "query failed")
@@ -135,7 +248,12 @@ func (a *API) getSegmentsByHash(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "prefix must be 4-16 lowercase hex chars")
 		return
 	}
-	segs, err := a.st.SegmentsByHashPrefix(r.Context(), prefix)
+	pending, err := includePending(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "includePending must be true or false")
+		return
+	}
+	segs, err := a.st.SegmentsByHashPrefix(r.Context(), prefix, pending)
 	if err != nil {
 		a.log.Error("hash-prefix query", "err", err)
 		writeErr(w, http.StatusInternalServerError, "query failed")
@@ -160,21 +278,151 @@ func isHexPrefix(p string) bool {
 	return true
 }
 
-// dump serves the full set of visible segments as a single JSON document so
-// mirrors/federated instances can bulk-replicate the corpus (decision R03, the
-// SponsorBlock public-dump model).
+// dump serves the corpus to mirrors and federated instances (decision R03, the
+// SponsorBlock public-dump model) one page at a time: ?cursor=<nextCursor from
+// the previous page>&limit=<1-1000>. Every status is included, hidden too, each
+// with its status, so mirrors and curators apply their own policy.
 func (a *API) dump(w http.ResponseWriter, r *http.Request) {
-	segs, err := a.st.DumpVisibleSegments(r.Context())
+	q := r.URL.Query()
+	cursor := q.Get("cursor")
+	if len(cursor) > maxCursorLen {
+		writeErr(w, http.StatusBadRequest, "cursor must be a nextCursor value from a previous page")
+		return
+	}
+	limit := store.MaxDumpPageSize
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			writeErr(w, http.StatusBadRequest, "limit must be a positive integer")
+			return
+		}
+		limit = min(n, store.MaxDumpPageSize)
+	}
+	segs, next, err := a.st.DumpPage(r.Context(), cursor, limit)
 	if err != nil {
 		a.log.Error("dump", "err", err)
 		writeErr(w, http.StatusInternalServerError, "dump failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"generatedAtUnix": time.Now().Unix(),
+		"generatedAtUnix": a.opts.Now().Unix(),
 		"count":           len(segs),
+		"limit":           limit,
+		"nextCursor":      next, // "" on the last page
 		"segments":        segs,
 	})
+}
+
+// caller is an authenticated writer.
+type caller struct {
+	id    string // signing.KeyID of the request key
+	trust string
+	body  []byte
+}
+
+// authorizeWrite is the gate in front of every write. In order: per-address
+// rate limit, bounded body read, signature and timestamp check (401), nonce
+// replay check (401), trust lookup, ban (403), per-key rate limit (429).
+// A moderator's request gets its address token back and skips the per-key
+// limit. It writes the error response itself and returns ok=false when the
+// request must stop.
+func (a *API) authorizeWrite(w http.ResponseWriter, r *http.Request, maxBody int64) (caller, bool) {
+	client := clientKey(r, a.opts.TrustedProxies)
+	if ok, wait := a.ipLimit.Allow(client); !ok {
+		tooMany(w, wait, "too many write requests from this address")
+		return caller{}, false
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeErr(w, http.StatusRequestEntityTooLarge, "request body too large")
+		} else {
+			writeErr(w, http.StatusBadRequest, "unreadable request body")
+		}
+		return caller{}, false
+	}
+	now := a.opts.Now()
+	v, err := signing.Verify(r.Header, r.Method, r.URL.Path, body, now, a.opts.SignatureMaxSkew)
+	if err != nil {
+		unauthorized(w, err.Error())
+		return caller{}, false
+	}
+	switch a.replay.Remember(v.KeyID, v.Nonce, v.Timestamp+int64(a.opts.SignatureMaxSkew/time.Second), now.Unix()) {
+	case signing.Replayed:
+		unauthorized(w, "nonce already used; sign every request with a fresh nonce")
+		return caller{}, false
+	case signing.Full:
+		w.Header().Set("Retry-After", "1")
+		writeErr(w, http.StatusServiceUnavailable, "server busy; retry shortly")
+		return caller{}, false
+	}
+	trust, err := a.st.Trust(r.Context(), v.KeyID)
+	if err != nil {
+		a.log.Error("trust lookup", "err", err)
+		writeErr(w, http.StatusInternalServerError, "trust lookup failed")
+		return caller{}, false
+	}
+	if trust == store.TrustBanned {
+		writeErr(w, http.StatusForbidden, "this key is banned from writing to the hub")
+		return caller{}, false
+	}
+	if trust == store.TrustModerator {
+		a.ipLimit.Refund(client)
+	} else if ok, wait := a.keyLimit.Allow(v.KeyID); !ok {
+		tooMany(w, wait, "too many write requests from this key")
+		return caller{}, false
+	}
+	return caller{id: v.KeyID, trust: trust, body: body}, true
+}
+
+func unauthorized(w http.ResponseWriter, msg string) {
+	w.Header().Set("WWW-Authenticate", `Cleanyfin-Ed25519 realm="cleanyfin", version="`+signing.Scheme+`"`)
+	writeErr(w, http.StatusUnauthorized, msg)
+}
+
+func tooMany(w http.ResponseWriter, wait time.Duration, msg string) {
+	secs := int(math.Ceil(wait.Seconds()))
+	if secs < 1 {
+		secs = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	writeErr(w, http.StatusTooManyRequests, msg)
+}
+
+// decodeStrict parses exactly one JSON object with no unknown fields and no
+// trailing data.
+func decodeStrict(body []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("unexpected data after the JSON object")
+	}
+	return nil
+}
+
+// checkClaimedSubmitter validates the optional body submitterId: identity comes
+// from the signing key, so a claimed id must be bounded and must match it.
+func checkClaimedSubmitter(claimed, keyID string) string {
+	switch {
+	case claimed == "":
+		return ""
+	case len(claimed) > MaxSubmitterIDLen:
+		return "submitterId must be at most 64 characters"
+	case claimed != keyID:
+		return "submitterId must match the signing key (" + keyID + ")"
+	}
+	return ""
+}
+
+func checkReason(reason string) string {
+	if !utf8.ValidString(reason) || utf8.RuneCountInString(reason) > MaxReasonLen {
+		return "reason must be valid UTF-8 of at most 280 characters"
+	}
+	return ""
 }
 
 type submitRequest struct {
@@ -185,76 +433,215 @@ type submitRequest struct {
 	Category    string `json:"category"`
 	Severity    int    `json:"severity"`
 	Action      string `json:"action"`
+	// SubmitterID is optional; if sent it must equal the signing key's id.
 	SubmitterID string `json:"submitterId"`
+}
+
+// validateSubmission returns the first bound a submission breaks, or "".
+// Spans must lie inside the runtime and be short enough that one submission
+// cannot skip or mute a whole title (C-2).
+func validateSubmission(req submitRequest, keyID string) string {
+	span := req.EndMs - req.StartMs
+	switch {
+	case !fingerprintRE.MatchString(req.Fingerprint):
+		return "fingerprint must be osh:<16 lowercase hex> or jf:<32 lowercase hex>"
+	case req.DurationMs <= 0:
+		return "durationMs must be greater than 0"
+	case req.DurationMs > MaxDurationMs:
+		return "durationMs must be at most 172800000 (48 hours)"
+	case req.StartMs < 0:
+		return "startMs must be >= 0"
+	case req.EndMs <= req.StartMs:
+		return "endMs must be greater than startMs"
+	case req.EndMs > req.DurationMs:
+		return "endMs must not exceed durationMs"
+	case span > MaxSpanMs:
+		return "segment span must be at most 600000 ms (10 minutes)"
+	case span*100 > req.DurationMs*MaxSpanPercent:
+		return "segment span must be at most 20% of durationMs"
+	case !validCategories[req.Category]:
+		return "invalid category"
+	case !validActions[req.Action]:
+		return "invalid action (mute|skip|mark)"
+	case req.Severity < 0 || req.Severity > 3:
+		return "severity must be 0-3"
+	}
+	return checkClaimedSubmitter(req.SubmitterID, keyID)
 }
 
 func (a *API) postSegment(w http.ResponseWriter, r *http.Request) {
-	var req submitRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid JSON body")
+	c, ok := a.authorizeWrite(w, r, maxSubmitBody)
+	if !ok {
 		return
 	}
-	req.Fingerprint = strings.TrimSpace(req.Fingerprint)
-	req.SubmitterID = strings.TrimSpace(req.SubmitterID)
-	switch {
-	case req.Fingerprint == "":
-		writeErr(w, http.StatusBadRequest, "fingerprint is required")
-	case req.SubmitterID == "":
-		writeErr(w, http.StatusBadRequest, "submitterId is required")
-	case req.EndMs <= req.StartMs:
-		writeErr(w, http.StatusBadRequest, "endMs must be greater than startMs")
-	case req.StartMs < 0:
-		writeErr(w, http.StatusBadRequest, "startMs must be >= 0")
-	case !validCategories[req.Category]:
-		writeErr(w, http.StatusBadRequest, "invalid category")
-	case !validActions[req.Action]:
-		writeErr(w, http.StatusBadRequest, "invalid action (mute|skip|mark)")
-	case req.Severity < 0 || req.Severity > 3:
-		writeErr(w, http.StatusBadRequest, "severity must be 0-3")
-	default:
-		seg, err := a.st.InsertSegment(r.Context(), store.Segment{
-			Fingerprint: req.Fingerprint, DurationMs: req.DurationMs,
-			StartMs: req.StartMs, EndMs: req.EndMs, Category: req.Category,
-			Severity: req.Severity, Action: req.Action, SubmitterID: req.SubmitterID,
-		})
-		if err != nil {
-			a.log.Error("insert segment", "err", err)
-			writeErr(w, http.StatusInternalServerError, "insert failed")
-			return
-		}
-		writeJSON(w, http.StatusCreated, seg)
+	var req submitRequest
+	if err := decodeStrict(c.body, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
 	}
+	if msg := validateSubmission(req, c.id); msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
+	seg, err := a.st.InsertSegment(r.Context(), store.Segment{
+		Fingerprint: req.Fingerprint, DurationMs: req.DurationMs,
+		StartMs: req.StartMs, EndMs: req.EndMs, Category: req.Category,
+		Severity: req.Severity, Action: req.Action, SubmitterID: c.id,
+	})
+	if err != nil {
+		a.writeStoreErr(w, "insert segment", err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, seg)
 }
 
 type voteRequest struct {
+	Value int `json:"value"` // +1 or -1
+	// SubmitterID is optional; if sent it must equal the signing key's id.
 	SubmitterID string `json:"submitterId"`
-	Value       int    `json:"value"` // +1 or -1
 }
 
 func (a *API) postVote(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	var req voteRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid JSON body")
+	c, ok := a.authorizeWrite(w, r, maxVoteBody)
+	if !ok {
 		return
 	}
-	if strings.TrimSpace(req.SubmitterID) == "" {
-		writeErr(w, http.StatusBadRequest, "submitterId is required")
+	var req voteRequest
+	if err := decodeStrict(c.body, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+	if msg := checkClaimedSubmitter(req.SubmitterID, c.id); msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
 	if req.Value != 1 && req.Value != -1 {
 		writeErr(w, http.StatusBadRequest, "value must be 1 or -1")
 		return
 	}
-	sum, err := a.st.Vote(r.Context(), id, req.SubmitterID, req.Value)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			writeErr(w, http.StatusNotFound, "segment not found")
-			return
-		}
-		a.log.Error("vote", "err", err)
-		writeErr(w, http.StatusInternalServerError, "vote failed")
+	if !segmentIDRE.MatchString(id) {
+		writeErr(w, http.StatusNotFound, "segment not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"segmentId": id, "votes": sum})
+	t, err := a.st.Vote(r.Context(), id, c.id, req.Value)
+	if err != nil {
+		a.writeStoreErr(w, "vote", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
+}
+
+type statusRequest struct {
+	Status string `json:"status"`
+	Reason string `json:"reason"`
+}
+
+// postStatus is the only way a segment's status changes. Moderators only.
+func (a *API) postStatus(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	c, ok := a.authorizeWrite(w, r, maxModerateBody)
+	if !ok {
+		return
+	}
+	if c.trust != store.TrustModerator {
+		writeErr(w, http.StatusForbidden, "only moderator keys can change segment status")
+		return
+	}
+	var req statusRequest
+	if err := decodeStrict(c.body, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+	if !store.ValidStatus(req.Status) {
+		writeErr(w, http.StatusBadRequest, "status must be pending, approved or hidden")
+		return
+	}
+	if msg := checkReason(req.Reason); msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
+	if !segmentIDRE.MatchString(id) {
+		writeErr(w, http.StatusNotFound, "segment not found")
+		return
+	}
+	seg, err := a.st.SetStatus(r.Context(), id, c.id, req.Status, req.Reason, a.opts.HideQuorum)
+	var qe *store.QuorumError
+	if errors.As(err, &qe) {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":             "an approved segment can only be taken down after enough verified voters downvote it",
+			"quorum":            qe.Required,
+			"verifiedDownvotes": qe.VerifiedDownvotes,
+			"verifiedUpvotes":   qe.VerifiedUpvotes,
+		})
+		return
+	}
+	if err != nil {
+		a.writeStoreErr(w, "set status", err)
+		return
+	}
+	a.log.Info("moderation", "segment", id, "status", seg.Status, "moderator", c.id)
+	writeJSON(w, http.StatusOK, seg)
+}
+
+type trustRequest struct {
+	Trust  string `json:"trust"`
+	Reason string `json:"reason"`
+}
+
+// postTrust lets a moderator mark another key verified (its votes count toward
+// quorum), new, or banned. Moderator status itself comes only from
+// CLEANYFIN_MODERATOR_KEYS.
+func (a *API) postTrust(w http.ResponseWriter, r *http.Request) {
+	target := r.PathValue("id")
+	c, ok := a.authorizeWrite(w, r, maxModerateBody)
+	if !ok {
+		return
+	}
+	if c.trust != store.TrustModerator {
+		writeErr(w, http.StatusForbidden, "only moderator keys can change trust")
+		return
+	}
+	var req trustRequest
+	if err := decodeStrict(c.body, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+		return
+	}
+	switch {
+	case !signing.ValidKeyID(target):
+		writeErr(w, http.StatusBadRequest, "submitter id must be ed25519:<32 lowercase hex>")
+		return
+	case req.Trust == store.TrustModerator:
+		writeErr(w, http.StatusBadRequest, "moderator trust comes only from CLEANYFIN_MODERATOR_KEYS")
+		return
+	case req.Trust != store.TrustNew && req.Trust != store.TrustVerified && req.Trust != store.TrustBanned:
+		writeErr(w, http.StatusBadRequest, "trust must be new, verified or banned")
+		return
+	}
+	if msg := checkReason(req.Reason); msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
+	prev, err := a.st.SetTrust(r.Context(), c.id, target, req.Trust, req.Reason)
+	if err != nil {
+		a.writeStoreErr(w, "set trust", err)
+		return
+	}
+	a.log.Info("moderation", "submitter", target, "trust", req.Trust, "moderator", c.id)
+	writeJSON(w, http.StatusOK, map[string]string{"submitterId": target, "trust": req.Trust, "previous": prev})
+}
+
+// writeStoreErr maps store errors to HTTP responses.
+func (a *API) writeStoreErr(w http.ResponseWriter, op string, err error) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeErr(w, http.StatusNotFound, "segment not found")
+	case errors.Is(err, store.ErrStorageFull):
+		writeErr(w, http.StatusInsufficientStorage, "hub storage limit reached; new submissions and votes are paused")
+	case errors.Is(err, store.ErrModeratorManaged):
+		writeErr(w, http.StatusConflict, "moderator trust is managed by CLEANYFIN_MODERATOR_KEYS")
+	default:
+		a.log.Error(op, "err", err)
+		writeErr(w, http.StatusInternalServerError, op+" failed")
+	}
 }

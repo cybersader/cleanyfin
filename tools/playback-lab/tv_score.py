@@ -85,7 +85,26 @@ def picture(video,scorer,*,include_samples=False):
     return out
 
 
+def picture_vfr_resolved(pic,info):
+    """R27: corroborate active barcode playback, not the idle menu cadence.
+
+    The harness polls only Wholphin SurfaceViews. The last latency ring can
+    disappear with the surface between polls (1.2 s = 30 fixture frames).
+    Fences cannot fill a single missing barcode or identify a physical refresh.
+    """
+    timing=info.get('presentationTiming',{}); layers=timing.get('layers',[])
+    if (timing.get('incomplete') or timing.get('failedPolls')!=0 or
+            any(layer.get('possibleLostRing') for layer in layers) or
+            pic.get('interiorUnreadable')!=0):return False
+    distinct=pic.get('distinct',0)
+    return bool(distinct and any(
+        layer.get('periodNs',0)>0 and layer.get('presentCount',0)>1 and
+        max(distinct-30,distinct*.9)<=layer['presentCount']<=pic['captured']
+        for layer in layers))
+
+
 def frame_summary(ids):
+    """Only unreadable samples between the outer readable IDs are interior."""
     readable=[i for i,v in enumerate(ids) if v is not None]
     body=ids[readable[0]:readable[-1]+1] if readable else []
     seq=[n for n,_ in groupby(body)]; seen={n for n in seq if n is not None}

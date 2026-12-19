@@ -12,16 +12,21 @@ namespace Cleanyfin.Marking;
 /// </summary>
 public interface IMarkingStore
 {
-    /// <summary>Appends one capture. Refs are unique; captures are never edited.</summary>
-    void AppendCapture(Capture capture);
+    /// <summary>
+    /// Appends one capture and its <c>capture.add</c> event. Refs are unique; captures are never edited. The event is
+    /// durable before the capture is, so a failure between the two leaves an event with no capture (a retry stores it),
+    /// never a capture with no event.
+    /// </summary>
+    AuditEvent AppendCapture(Capture capture, DateTimeOffset at, string actor);
     Capture? FindCapture(string captureRef);
     IReadOnlyList<Capture> Captures();
 
     /// <summary>
-    /// Stores one mark revision: rev 1 for a new ref, the next rev for an edit, or the same rev when only its
-    /// state changes. Earlier revisions are kept.
+    /// Stores one mark revision and the event that records it (<see cref="MarkingAudit.For(Mark)"/>): rev 1 for a new
+    /// ref, the next rev for an edit, or the same rev when only its state changes. Earlier revisions are kept. As with
+    /// captures, the event is durable before the revision is.
     /// </summary>
-    void PutMark(Mark mark);
+    AuditEvent PutMark(Mark mark, DateTimeOffset at, string actor);
     /// <summary>The given revision, or the latest when <paramref name="rev"/> is null.</summary>
     Mark? FindMark(string markRef, int? rev = null);
     IReadOnlyList<Mark> LatestMarks();
@@ -29,6 +34,64 @@ public interface IMarkingStore
     /// <summary>Appends one chained audit event; the store assigns seq and prev.</summary>
     AuditEvent AppendAudit(DateTimeOffset at, string actor, string type, string subject, string? digest);
     IReadOnlyList<string> AuditLines();
+}
+
+/// <summary>
+/// Which audit event records each stored line, and the load-time check that every line has one. A capture or mark
+/// revision with no matching event was never audited (a crash or I/O failure under an older write order, or a line
+/// added by hand); a store holding one is refused on open, by name and line, rather than loaded silently.
+/// </summary>
+public static class MarkingAudit
+{
+    public const string UnauditedCapture = "UnauditedCapture", UnauditedMark = "UnauditedMark";
+
+    public static (string Type, string Subject, string? Digest) For(Capture capture) =>
+        (AuditTypes.CaptureAdd, capture.Ref, null);
+
+    public static (string Type, string Subject, string? Digest) For(Mark mark) => (mark.State switch
+    {
+        MarkingService.Proposed => mark.Rev == 1 ? AuditTypes.MarkCreate : AuditTypes.MarkEdit,
+        MarkingService.Accepted => AuditTypes.MarkAccept,
+        MarkingService.Rejected => AuditTypes.MarkReject,
+        MarkingService.Withdrawn => AuditTypes.MarkWithdraw,
+        _ => throw new MarkingRejected(MarkingRefusal.InvalidValue),
+    }, MarkingService.Subject(mark), mark.ContentSha256);
+
+    /// <summary>
+    /// The first capture line or mark line (1-based, in its own file) without its own matching event, or null when
+    /// every line is accounted for. Each event accounts for at most one line. An event with no line is allowed: it is
+    /// the record of a write that failed after its event was made durable.
+    /// </summary>
+    public static UnauditedRecord? FindUnaudited(IReadOnlyList<Capture> captures, IReadOnlyList<Mark> markLines,
+        IReadOnlyList<AuditEvent> events)
+    {
+        var open = new Dictionary<(string, string, string?), int>();
+        foreach (var e in events)
+            open[(e.Type, e.Subject, e.Digest)] = open.GetValueOrDefault((e.Type, e.Subject, e.Digest)) + 1;
+        bool Take((string, string, string?) key)
+        {
+            if (open.GetValueOrDefault(key) == 0)
+                return false;
+            open[key]--;
+            return true;
+        }
+        for (int i = 0; i < captures.Count; i++)
+            if (!Take(For(captures[i])))
+                return new UnauditedRecord(UnauditedCapture, "captures.jsonl", i + 1);
+        for (int i = 0; i < markLines.Count; i++)
+            if (!Take(For(markLines[i])))
+                return new UnauditedRecord(UnauditedMark, "marks.jsonl", i + 1);
+        return null;
+    }
+}
+
+/// <summary>A stored capture or mark line that no audit event records. <see cref="Reason"/> names which.</summary>
+public sealed class UnauditedRecord(string reason, string file, int line)
+    : IOException($"{reason}: line {line} of {file} has no audit event.")
+{
+    public string Reason { get; } = reason;
+    public string File { get; } = file;
+    public int Line { get; } = line;
 }
 
 /// <summary>Plans this household issued, so a capture on a filtered clock can be mapped back to source time.</summary>
@@ -58,13 +121,18 @@ public class InMemoryMarkingStore : IMarkingStore, IIssuedPlanLookup
             return _plans.GetValueOrDefault(planRev);
     }
 
-    public virtual void AppendCapture(Capture capture)
+    public AuditEvent AppendCapture(Capture capture, DateTimeOffset at, string actor)
     {
         lock (Gate)
         {
             if (_captures.Any(c => c.Ref == capture.Ref))
                 throw new MarkingRejected(MarkingRefusal.DuplicateReference);
+            var (type, subject, digest) = MarkingAudit.For(capture);
+            // Audit first: if the capture write then fails, the record holds an event with no capture, never the reverse.
+            var e = Audit(at, actor, type, subject, digest);
+            OnCaptureLine(capture);
             _captures.Add(capture);
+            return e;
         }
     }
 
@@ -80,12 +148,17 @@ public class InMemoryMarkingStore : IMarkingStore, IIssuedPlanLookup
             return _captures.ToArray();
     }
 
-    public virtual void PutMark(Mark mark)
+    public AuditEvent PutMark(Mark mark, DateTimeOffset at, string actor)
     {
         lock (Gate)
         {
             MarkingDocuments.CheckMark(mark);
-            PutMarkUnlocked(mark);
+            var slot = Placement(mark);
+            var (type, subject, digest) = MarkingAudit.For(mark);
+            var e = Audit(at, actor, type, subject, digest);
+            OnMarkLine(mark);
+            Apply(mark, slot);
+            return e;
         }
     }
 
@@ -105,15 +178,19 @@ public class InMemoryMarkingStore : IMarkingStore, IIssuedPlanLookup
             return _markOrder.Select(r => _marks[r][^1]).ToArray();
     }
 
-    public virtual AuditEvent AppendAudit(DateTimeOffset at, string actor, string type, string subject, string? digest)
+    public AuditEvent AppendAudit(DateTimeOffset at, string actor, string type, string subject, string? digest)
     {
         lock (Gate)
-        {
-            var (e, line) = AuditLog.Next(_audit.Count == 0 ? null : _audit[^1], _audit.Count, at, actor, type, subject, digest);
-            _audit.Add(line);
-            OnAuditLine(line);
-            return e;
-        }
+            return Audit(at, actor, type, subject, digest);
+    }
+
+    /// <summary>Validates, persists, then remembers one event: memory never holds an event the disk refused.</summary>
+    private AuditEvent Audit(DateTimeOffset at, string actor, string type, string subject, string? digest)
+    {
+        var (e, line) = AuditLog.Next(_audit.Count == 0 ? null : _audit[^1], _audit.Count, at, actor, type, subject, digest);
+        OnAuditLine(line);
+        _audit.Add(line);
+        return e;
     }
 
     public IReadOnlyList<string> AuditLines()
@@ -122,11 +199,24 @@ public class InMemoryMarkingStore : IMarkingStore, IIssuedPlanLookup
             return _audit.ToArray();
     }
 
+    /// <summary>Persists one audit line. Runs before the data line it records; a throw stops the write.</summary>
     protected virtual void OnAuditLine(string line) { }
+    /// <summary>Persists one capture, after its event is durable.</summary>
+    protected virtual void OnCaptureLine(Capture capture) { }
+    /// <summary>Persists one mark revision or state change, after its event is durable.</summary>
+    protected virtual void OnMarkLine(Mark mark) { }
 
-    /// <summary>Loads previously persisted state without re-chaining it. Used by <see cref="FileMarkingStore"/>.</summary>
-    protected void Load(IEnumerable<Capture> captures, IEnumerable<Mark> markLines, IEnumerable<string> auditLines)
+    /// <summary>
+    /// Loads previously persisted state without re-chaining it, refusing any capture or mark line that no audit event
+    /// records (<see cref="UnauditedRecord"/>). Used by <see cref="FileMarkingStore"/> and the plugin's store.
+    /// </summary>
+    protected void Load(IReadOnlyList<Capture> captures, IReadOnlyList<Mark> markLines, IReadOnlyList<string> auditLines)
     {
+        var verified = AuditLog.Verify(auditLines);
+        if (!verified.Accepted)
+            throw new InvalidDataException($"audit.jsonl chain is broken at line {verified.Line}.");
+        if (MarkingAudit.FindUnaudited(captures, markLines, verified.Value!) is { } missing)
+            throw missing;
         foreach (var c in captures)
             AppendCaptureCore(c);
         foreach (var m in markLines)
@@ -143,37 +233,51 @@ public class InMemoryMarkingStore : IMarkingStore, IIssuedPlanLookup
 
     private void PutMarkCore(Mark m)
     {
-        try { PutMarkUnlocked(m); }
+        try { Apply(m, Placement(m)); }
         catch (MarkingRejected) { throw new InvalidDataException("Mark revisions in the store are out of order."); }
     }
 
     private static bool SameContent(Mark a, Mark b) =>
         MarkingDocuments.WriteMark(a with { State = "proposed" }).AsSpan().SequenceEqual(MarkingDocuments.WriteMark(b with { State = "proposed" }));
 
-    private void PutMarkUnlocked(Mark mark)
+    private enum Slot { NewRef, NextRev, SameRev }
+
+    /// <summary>Where a revision goes, or <c>StaleRevision</c>; changes nothing, so it runs before any write.</summary>
+    private Slot Placement(Mark mark)
     {
         if (!_marks.TryGetValue(mark.Ref, out var revisions))
-        {
-            if (mark.Rev != 1)
-                throw new MarkingRejected(MarkingRefusal.StaleRevision);
-            _marks[mark.Ref] = [mark];
-            _markOrder.Add(mark.Ref);
-            return;
-        }
+            return mark.Rev == 1 ? Slot.NewRef : throw new MarkingRejected(MarkingRefusal.StaleRevision);
         var latest = revisions[^1];
         if (mark.Rev == latest.Rev + 1)
-            revisions.Add(mark);
-        else if (mark.Rev == latest.Rev && SameContent(mark, latest))
-            revisions[^1] = mark;
-        else
-            throw new MarkingRejected(MarkingRefusal.StaleRevision);
+            return Slot.NextRev;
+        if (mark.Rev == latest.Rev && SameContent(mark, latest))
+            return Slot.SameRev;
+        throw new MarkingRejected(MarkingRefusal.StaleRevision);
+    }
+
+    private void Apply(Mark mark, Slot slot)
+    {
+        switch (slot)
+        {
+            case Slot.NewRef:
+                _marks[mark.Ref] = [mark];
+                _markOrder.Add(mark.Ref);
+                break;
+            case Slot.NextRev:
+                _marks[mark.Ref].Add(mark);
+                break;
+            default:
+                _marks[mark.Ref][^1] = mark;
+                break;
+        }
     }
 }
 
 /// <summary>
 /// Three JSON Lines files in one private directory: <c>captures.jsonl</c>, <c>marks.jsonl</c> (every revision and state
-/// change, latest line wins) and <c>audit.jsonl</c>. Everything is re-read strictly on open. For the CLI and the
-/// disposable lab; the plugin's store (slice 2) adds a recorded audit head behind the same interface.
+/// change, latest line wins) and <c>audit.jsonl</c>. Each event is flushed before the line it records. Everything is
+/// re-read strictly on open, and a capture or mark line without its event is refused. For the CLI and the disposable
+/// lab; the plugin's store (slice 2) adds a recorded audit head behind the same interface.
 /// </summary>
 public sealed class FileMarkingStore : InMemoryMarkingStore
 {
@@ -189,29 +293,15 @@ public sealed class FileMarkingStore : InMemoryMarkingStore
         var verified = AuditLog.Verify(audit);
         if (!verified.Accepted)
             throw new InvalidDataException($"audit.jsonl chain is broken at line {verified.Line}.");
-        Load(ReadLines(_captures).Select(l => Require(MarkingDocuments.ParseCapture(Encoding.UTF8.GetBytes(l)))),
-            ReadLines(_marks).Select(l => Require(MarkingDocuments.ParseMark(Encoding.UTF8.GetBytes(l)))), audit);
-    }
-
-    public override void AppendCapture(Capture capture)
-    {
-        lock (Gate)
-        {
-            base.AppendCapture(capture);
-            AppendLine(_captures, Encoding.UTF8.GetString(MarkingDocuments.WriteCapture(capture)));
-        }
-    }
-
-    public override void PutMark(Mark mark)
-    {
-        lock (Gate)
-        {
-            base.PutMark(mark);
-            AppendLine(_marks, Encoding.UTF8.GetString(MarkingDocuments.WriteMark(mark)));
-        }
+        Load(ReadLines(_captures).Select(l => Require(MarkingDocuments.ParseCapture(Encoding.UTF8.GetBytes(l)))).ToList(),
+            ReadLines(_marks).Select(l => Require(MarkingDocuments.ParseMark(Encoding.UTF8.GetBytes(l)))).ToList(), audit);
     }
 
     protected override void OnAuditLine(string line) => AppendLine(_audit, line);
+    protected override void OnCaptureLine(Capture capture) =>
+        AppendLine(_captures, Encoding.UTF8.GetString(MarkingDocuments.WriteCapture(capture)));
+    protected override void OnMarkLine(Mark mark) =>
+        AppendLine(_marks, Encoding.UTF8.GetString(MarkingDocuments.WriteMark(mark)));
 
     private static void AppendLine(string path, string line)
     {

@@ -201,8 +201,15 @@ public static class AuditTypes
         SnapshotPublish = "snapshot.publish", TaxonomyChange = "taxonomy.change", GovernanceChange = "governance.change",
         PrefsChange = "prefs.change", ExceptionGrant = "exception.grant", ExceptionRevoke = "exception.revoke";
 
+    /// <summary>
+    /// Compensates a <see cref="SnapshotPublish"/> with the same subject and digest whose bytes were recorded but never
+    /// reached the resolver: the record says the publish failed rather than claiming it took effect.
+    /// </summary>
+    public const string SnapshotPublishFailed = "snapshot.publish-failed";
+
     public static readonly ImmutableArray<string> All = [CaptureAdd, MarkCreate, MarkEdit, MarkAccept, MarkReject,
-        MarkWithdraw, SnapshotPublish, TaxonomyChange, GovernanceChange, PrefsChange, ExceptionGrant, ExceptionRevoke];
+        MarkWithdraw, SnapshotPublish, TaxonomyChange, GovernanceChange, PrefsChange, ExceptionGrant, ExceptionRevoke,
+        SnapshotPublishFailed];
 }
 
 /// <summary>Source-clock position of a capture after any filtered-clock mapping.</summary>

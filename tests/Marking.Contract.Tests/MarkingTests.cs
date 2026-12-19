@@ -24,7 +24,7 @@ public class MarkingTests
     internal static readonly SourceBinding Binding = Require(MarkingDocuments.ParseBinding(Fixture("binding.v1.json")));
     internal static readonly ImmutableArray<Capture> Phone =
         Require(MarkingDocuments.ParseCaptureExport(Fixture("pwa-export.captures.json"))).Captures;
-    private static readonly MarkEdit Golden = new(5480, 10520, "violence", null, 2, "skip");
+    internal static readonly MarkEdit Golden = new(5480, 10520, "violence", null, 2, "skip");
 
     // ---------- the chain ----------
 
@@ -247,7 +247,7 @@ public class MarkingTests
         // Even a fully classified mark is refused while its bounds are still the capture's window.
         var store = new InMemoryMarkingStore();
         var windowOnly = draft with { Category = "violence", Severity = 2, Action = "skip" };
-        store.PutMark(windowOnly with { ContentSha256 = windowOnly.ComputeContentSha256() });
+        store.PutMark(windowOnly with { ContentSha256 = windowOnly.ComputeContentSha256() }, Issued, Parent);
         var service2 = new MarkingService(store, Gov, Tax, new FixedClock(Issued));
         Assert.Equal(MarkingRefusal.BoundsNotRefined, service2.Accept(MarkRef, 1, Parent).Reason);
     }
@@ -255,10 +255,11 @@ public class MarkingTests
     [Fact]
     public void PublishNeedsARecordedAcceptanceNotJustAnAcceptedState()
     {
-        var store = new InMemoryMarkingStore();
+        // Every store write is audited, so an accepted state without its mark.accept can only come from outside the
+        // service (a file store refuses it on open; see DurabilityTests). Publish still checks the record itself.
         var mark = new Mark(MarkRef, 1, Binding.BindingRev, 5480, 10520, Mark.ReviewerBounds, "violence", null, 2, "skip",
             "accepted", new([], "refined", Parent, "household-private"), Parent, null);
-        store.PutMark(mark with { ContentSha256 = mark.ComputeContentSha256() });
+        var store = new AcceptedWithoutRecord(new InMemoryMarkingStore(), mark with { ContentSha256 = mark.ComputeContentSha256() });
         var service = new MarkingService(store, Gov, Tax, new FixedClock(Issued));
         Assert.Equal(MarkingRefusal.NoRecordedAcceptance, service.Publish(Binding, Parent, "home:review:1").Reason);
     }
@@ -486,12 +487,26 @@ public class MarkingTests
         public string AllocateRevision() => "local:resolved:1";
     }
 
-    private sealed class TamperedStore(IMarkingStore inner, IReadOnlyList<string> audit) : IMarkingStore
+    /// <summary>A store view whose latest marks include one with no audit event behind it.</summary>
+    private sealed class AcceptedWithoutRecord(IMarkingStore inner, Mark unrecorded) : IMarkingStore
     {
-        public void AppendCapture(Capture capture) => inner.AppendCapture(capture);
+        public AuditEvent AppendCapture(Capture capture, DateTimeOffset at, string actor) => inner.AppendCapture(capture, at, actor);
         public Capture? FindCapture(string captureRef) => inner.FindCapture(captureRef);
         public IReadOnlyList<Capture> Captures() => inner.Captures();
-        public void PutMark(Mark mark) => inner.PutMark(mark);
+        public AuditEvent PutMark(Mark mark, DateTimeOffset at, string actor) => inner.PutMark(mark, at, actor);
+        public Mark? FindMark(string markRef, int? rev = null) => markRef == unrecorded.Ref ? unrecorded : inner.FindMark(markRef, rev);
+        public IReadOnlyList<Mark> LatestMarks() => [.. inner.LatestMarks(), unrecorded];
+        public AuditEvent AppendAudit(DateTimeOffset at, string actor, string type, string subject, string? digest) =>
+            inner.AppendAudit(at, actor, type, subject, digest);
+        public IReadOnlyList<string> AuditLines() => inner.AuditLines();
+    }
+
+    private sealed class TamperedStore(IMarkingStore inner, IReadOnlyList<string> audit) : IMarkingStore
+    {
+        public AuditEvent AppendCapture(Capture capture, DateTimeOffset at, string actor) => inner.AppendCapture(capture, at, actor);
+        public Capture? FindCapture(string captureRef) => inner.FindCapture(captureRef);
+        public IReadOnlyList<Capture> Captures() => inner.Captures();
+        public AuditEvent PutMark(Mark mark, DateTimeOffset at, string actor) => inner.PutMark(mark, at, actor);
         public Mark? FindMark(string markRef, int? rev = null) => inner.FindMark(markRef, rev);
         public IReadOnlyList<Mark> LatestMarks() => inner.LatestMarks();
         public AuditEvent AppendAudit(DateTimeOffset at, string actor, string type, string subject, string? digest) =>

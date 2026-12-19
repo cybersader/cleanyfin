@@ -115,8 +115,10 @@ public static class MarkingCli
             }
         }
 
-        var published = Check(service.Publish(binding, actor, snapshotRev, expires), "publish");
-        WriteAtomic(outFile, published.Utf8);
+        // Staged before the snapshot.publish event and renamed into place after it, so the record never claims a
+        // file that was not written.
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outFile))!);
+        var published = Check(service.Publish(binding, actor, snapshotRev, expires, new FileSnapshotTarget(outFile)), "publish");
         output.WriteLine($"published {snapshotRev} with {published.Snapshot.Annotations.Length} mark(s) to {outFile} " +
             $"(sha256 {published.Event.Digest}, audit #{published.Event.Seq})");
         return 0;

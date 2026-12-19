@@ -5,21 +5,103 @@ The crowdsourced content-segment API — the source-of-truth hub for cleanyfin
 API. It stores and serves **only** timestamps + category metadata (R01), never
 audio/video.
 
-Go single static binary · pure-Go SQLite (WAL) · configured by env vars.
+Go single static binary, pure-Go SQLite (WAL), configured by env vars.
 
 ## Run it
 
 ```bash
 # from the repo root — the golden path:
 docker compose up -d --build          # http://localhost:8080
-docker compose logs -f api
+docker compose logs -f api            # the first lines show the effective config
 docker compose down                   # data persists in the cleanyfin-data volume
 ```
 
-No local Go toolchain needed — the image builds the binary. Backup = copy the
+No local Go toolchain needed — the image builds the binaries. Backup = copy the
 SQLite file from the `cleanyfin-data` volume.
 
+## How a segment gets served
+
+1. A contributor submits a **signed** segment. It is stored as `pending`.
+2. A **moderator** approves it. Only `approved` segments are served by default.
+3. Anyone with a key can vote. Votes are tallied per key but **never change a
+   segment's status**.
+4. Taking an approved segment down (to `pending` or `hidden`) is a moderator
+   decision, and the hub allows it only once `CLEANYFIN_HIDE_QUORUM` (default 3)
+   distinct **verified** keys are downvoting it, with more verified downvotes
+   than upvotes. Moderators count as verified. Fresh keys cost nothing, so they
+   never count.
+5. `hidden` segments are never served, but they stay in the public dump with
+   their status so mirrors and curators can apply their own policy.
+
+| Trust | Who | Can |
+|---|---|---|
+| `new` | any key, by default | submit, vote (recorded, never counted toward quorum) |
+| `verified` | set by a moderator | the same, and its votes count toward quorum |
+| `banned` | set by a moderator | nothing: writes get 403 |
+| `moderator` | `CLEANYFIN_MODERATOR_KEYS` only | change segment status and other keys' trust; its writes use up neither rate limit |
+
+Every status and trust change is recorded in the `moderation_log` table
+(actor, from, to, reason, time).
+
+## Signed requests (`cleanyfin-request-v1`)
+
+Reads are public. Every write is signed with an Ed25519 key. The caller's
+identity is its key, never a string it claims:
+
+```
+submitterId = "ed25519:" + first 32 hex chars of SHA-256(raw 32-byte public key)
+```
+
+Send four headers (key and signature in standard, padded base64):
+
+| Header | Value |
+|---|---|
+| `X-Cleanyfin-Key` | the raw 32-byte Ed25519 public key |
+| `X-Cleanyfin-Timestamp` | Unix seconds; must be within 5 minutes of the hub clock |
+| `X-Cleanyfin-Nonce` | 16-64 chars of `[A-Za-z0-9_-]`, new for every request |
+| `X-Cleanyfin-Signature` | Ed25519 signature of the canonical message below |
+
+The canonical message is six lines joined by `\n`, with no trailing newline:
+
+```
+cleanyfin-request-v1
+POST
+/api/v1/segments/<id>/vote
+1766000000
+<nonce>
+<lowercase hex SHA-256 of the exact request body bytes>
+```
+
+The path is the hub route (no query, no reverse-proxy prefix). Unsigned,
+malformed, stale, tampered or replayed requests get **401**. A body
+`submitterId` is optional; if sent it must equal the signing key's id (else 400).
+The reference implementation is `internal/signing` (`Sign`, `Verify`); clients
+in other languages follow the spec above, and operators can use `hubctl`.
+
+## Operator quick start
+
+```bash
+# 1. Make a moderator key. Keep moderator.pem private: whoever holds it moderates.
+go run ./server/cmd/hubctl keygen -out moderator.pem
+#    Docker only: docker compose run --rm --entrypoint hubctl api keygen -out /data/moderator.pem
+#    (a key in the data volume is included in every backup of that volume)
+
+# 2. Put the printed public key in .env and restart.
+echo 'CLEANYFIN_MODERATOR_KEYS=<public key>' >> .env && docker compose up -d
+
+# 3. Review pending submissions, then approve (or hide) them.
+curl -s 'http://localhost:8080/api/v1/dump' | jq '.segments[] | select(.status == "pending")'
+hubctl send -key moderator.pem POST /api/v1/segments/<id>/status '{"status":"approved"}'
+hubctl send -key moderator.pem POST /api/v1/submitters/<key id>/trust '{"trust":"verified"}'
+#    Docker only: docker compose exec api hubctl send -key /data/moderator.pem POST ...
+```
+
+`hubctl send` defaults to `$CLEANYFIN_HUB` or `http://localhost:8080`, reads a
+body from an argument, `@file` or `-` (stdin), and exits 1 on a non-2xx reply.
+
 ## Configuration (env)
+
+Malformed values stop startup instead of falling back to a default.
 
 | Var | Default | Meaning |
 |---|---|---|
@@ -27,6 +109,15 @@ SQLite file from the `cleanyfin-data` volume.
 | `CLEANYFIN_DB` | `/data/cleanyfin.db` | SQLite file path |
 | `CLEANYFIN_PORT` | `8080` | (compose) host port to publish |
 | `CLEANYFIN_CORS_ORIGIN` | `*` | origin allowed to call the API (the marking PWA) |
+| `CLEANYFIN_MODERATOR_KEYS` | empty | comma-separated base64 Ed25519 public keys of moderators; with none, nothing is ever approved |
+| `CLEANYFIN_HIDE_QUORUM` | `3` | verified downvoters needed before a moderator can take an approved segment down; `0` waives it |
+| `CLEANYFIN_WRITE_RATE_PER_IP` | `30` | signed writes per minute per client address (IPv6 per /64); `0` disables |
+| `CLEANYFIN_WRITE_RATE_PER_KEY` | `30` | signed writes per minute per key; `0` disables |
+| `CLEANYFIN_MAX_DB_BYTES` | `1073741824` | refuse new segments and votes (507) at this database size; `0` disables |
+| `CLEANYFIN_TRUSTED_PROXIES` | empty | CIDRs/IPs of reverse proxies whose `X-Forwarded-For` is believed |
+
+The server sets read-header (10 s), read (30 s), write (60 s) and idle (120 s)
+timeouts and a 64 KiB header limit.
 
 ## API (v1)
 
@@ -34,35 +125,73 @@ SQLite file from the `cleanyfin-data` volume.
 |---|---|
 | `GET /healthz` | liveness (`ok`) |
 | `GET /readyz` | readiness (DB reachable) |
-| `GET /api/v1/stats` | segment counts |
-| `GET /api/v1/segments?fp=<fingerprint>` | visible segments for a release fingerprint (auto-hidden at votes ≤ −2, R08) |
-| `GET /api/v1/segments/hash/{prefix}` | **k-anonymity** lookup (R08): segments for all fingerprints whose SHA-256 hex starts with a 4–16 char `{prefix}`, grouped by fingerprint — the client filters locally so the server never learns the exact title |
-| `POST /api/v1/segments` | submit a segment |
-| `POST /api/v1/segments/{id}/vote` | up/down vote (`value`: `1` or `-1`; one per submitter) |
-| `GET /api/v1/dump` | **public data dump** (R03) for mirrors/federation: all visible segments (auto-hidden excluded) across every fingerprint as `{generatedAtUnix, count, segments[]}`, ordered by fingerprint then start_ms |
+| `GET /api/v1/stats` | counts: `segments`, `pending`, `approved`, `hidden`, `visible` (= approved) |
+| `GET /api/v1/segments?fp=<fingerprint>` | approved segments for a release fingerprint; add `&includePending=true` to include pending ones for review or testing |
+| `GET /api/v1/segments/hash/{prefix}` | **k-anonymity** lookup (R08): approved segments for all fingerprints whose SHA-256 hex starts with a 4–16 char `{prefix}`, grouped by fingerprint, so the client filters locally and the server never learns the exact title; `?includePending=true` as above. An indexed range query. |
+| `POST /api/v1/segments` | signed: submit a segment (stored `pending`), 201 |
+| `POST /api/v1/segments/{id}/vote` | signed: `{"value": 1}` or `-1`; one vote per key, replaced on revote; returns `votes`, `verifiedUpvotes`, `verifiedDownvotes`, `status` |
+| `POST /api/v1/segments/{id}/status` | signed, moderator: `{"status": "pending" \| "approved" \| "hidden", "reason": "..."}`; 409 when quorum is missing |
+| `POST /api/v1/submitters/{id}/trust` | signed, moderator: `{"trust": "new" \| "verified" \| "banned", "reason": "..."}` |
+| `GET /api/v1/dump?cursor=&limit=` | **public data dump** (R03) for mirrors and federation, one page at a time (below) |
+
+Hidden segments are never served by the lookups. `votes` is the net score from
+all non-banned keys and is informational only; `verifiedUpvotes` and
+`verifiedDownvotes` count verified or moderator keys at their current trust.
 
 ### Submit body
 
 ```json
 {
-  "fingerprint": "oshash:abc123+7200000",
+  "fingerprint": "osh:0123456789abcdef",
   "durationMs": 7200000,
   "startMs": 723000,
   "endMs": 729000,
   "category": "profanity",
   "severity": 2,
-  "action": "mute",
-  "submitterId": "pseudonymous-id"
+  "action": "mute"
 }
 ```
 
-`category` ∈ {profanity, sexual_dialogue, sex_scene, nudity, violence, gore,
-disturbing, substance_use, crude} (R05). `action` ∈ {mute, skip, mark} (R06;
-blur/crop schema-reserved, rendered as skip in v1). `severity` ∈ 0–3.
+- `fingerprint`: `osh:` + 16 lowercase hex (OpenSubtitles moviehash) or `jf:` +
+  32 lowercase hex (Jellyfin item id), exactly as the plugin computes it (R04).
+- `0 < durationMs <= 172800000` (48 h) and `0 <= startMs < endMs <= durationMs`.
+- The span `endMs - startMs` is at most 600000 ms (10 min) **and** at most 20% of
+  `durationMs`, so one submission cannot skip or mute a whole title.
+- `category` ∈ {profanity, sexual_dialogue, sex_scene, nudity, violence, gore,
+  disturbing, substance_use, crude} (R05). `action` ∈ {mute, skip, mark} (R06;
+  blur/crop schema-reserved, rendered as skip in v1). `severity` ∈ 0–3.
+- Unknown fields, trailing data and bodies over 4 KiB are refused. There is no
+  free-text field on segments (R01).
 
-## Scope of this slice
+### Paged dump
 
-This is Phase-3 slice 1: the backbone. Deliberately **not** yet included —
-release/title tables + fingerprint calibration tiers (R04), the SponsorBlock-style
-hash-prefix privacy query (R08), curator/profile tables (R09), public data
-dumps + mirrors (R03), and the plugin/PWA clients. Those are the next slices.
+`GET /api/v1/dump` returns `{generatedAtUnix, count, limit, nextCursor,
+segments[]}`. Segments of every status, hidden included, come in `id` order,
+at most `limit` (1–1000, default 1000) per page. Pass `nextCursor` back as
+`?cursor=` until it is empty. Pages use the immutable primary key, so a full
+walk sees every segment that existed for the whole walk exactly once.
+
+### Errors
+
+All errors are JSON `{"error": "..."}`: 400 invalid input, 401 missing or bad
+signature, 403 banned key or not a moderator, 404 unknown segment, 409 quorum
+missing or moderator trust (configuration-managed), 413 body too large, 429 rate
+limited (with `Retry-After`), 503 replay cache full (retry), 507 database size
+limit reached.
+
+## Upgrading from the unsigned API
+
+- Unsigned writes now get 401. Clients must sign (the plugin and the standalone
+  PWA do not yet; until they do, contribute through `hubctl`).
+- Existing segments keep their stored status, which is `pending`: nothing is
+  served until a moderator reviews and approves it. Review them in the dump.
+- Old votes from free-form submitter strings still count in `votes` but never
+  toward quorum. The old rule that hid any segment at a score of -2 is gone.
+- The dump is paged: mirrors must follow `nextCursor`.
+
+## Scope
+
+Built: signed submit and vote, moderator status and trust, the verified-voter
+quorum, exact and hash-prefix lookups, the paged public dump, rate limits and a
+size guard. Not yet built: release/title tables and fingerprint calibration
+tiers (R04), curator profiles (R09), and request signing in the plugin and PWA.

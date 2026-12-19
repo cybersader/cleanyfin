@@ -1,0 +1,893 @@
+{
+  "startedUtc": "20261218T185042Z",
+  "recording": "no capture takes; synthetic fixture barcode observations only",
+  "mode": "private-transport-only",
+  "dryRun": true,
+  "captureHarnessSha256": "cf8ef68d2d52603db3cfdb524a930b5bb388552591f207c0080016dd515c930b",
+  "emulatorProof": null,
+  "observations": {
+    "milestone": "one-mark stock transport probe",
+    "verifiedSettings": {
+      "backend": "MPV",
+      "mpvOptions": [
+        "hwdec=no",
+        "vo=gpu",
+        "gpu-context=android",
+        "opengl-es=yes",
+        "msg-level=all=warn,cplayer=v,ad=v",
+        "ad-lavc-o=cons_noisegen=1"
+      ],
+      "verification": "Verbose logging, MPV and saved mpv.conf read back after restart on verified lab profile",
+      "verboseLogging": true
+    },
+    "sessionIdentity": {
+      "client": "Wholphin",
+      "version": "1.1.2-0-gc530f5c5",
+      "deviceIdSha256": "def80cb9c0ab27bc5adac33db688ab1bfa5a952fea406531ba0201cb971679ce",
+      "exactDeviceEnrollment": true,
+      "labTuple": {
+        "adapterId": "mpv-edl",
+        "adapterRevision": "4",
+        "appId": "Wholphin",
+        "appVersion": "1.1.2-0-gc530f5c5",
+        "appBuild": "60305215500d033ffd55333adc0066a8ab15dc146f2262735cbb6e7e60ce692d",
+        "backend": "mpv",
+        "deviceMode": "Dolby cons_noisegen 1, Android VFR screenrecord SurfaceFlinger, not HDMI playback mix s16 stereo 48 kHz, dry-run emulator sdk_google_atv64_amati_x86_64, build sha256 0f2a83037c159988ad15e9dcb84ac22273c108537366bb56a49ef1df7ce45daf, vo-gpu GLES",
+        "jellyfinVersion": "12.4.0",
+        "pluginBuild": "05bb2afb80230f84c2d8d8d998f61f2f5adc95b7012f8a366f3a2a3b44a636af",
+        "source": {
+          "container": "mp4",
+          "videoCodec": "h264",
+          "audioCodec": "eac3",
+          "trackLayout": "0 video h264 High 8 bit SDR 1280x720 25 fps tb 1/12800 at 0 ms, 1 audio eac3 6 ch 48000 Hz tb 1/48000 at 0 ms plays",
+          "durationMs": 20000
+        }
+      }
+    },
+    "admitted": false,
+    "transportProbe": {
+      "start": {
+        "requestedStartMs": 5480,
+        "session": {
+          "matches": 1,
+          "supportsRemoteControl": true,
+          "canSeek": true
+        },
+        "presentedFrame": 266,
+        "grantRouteDeltas": [
+          1,
+          1,
+          3
+        ],
+        "audioCodecs": [
+          "aac",
+          "eac3"
+        ]
+      },
+      "seek-resume": {
+        "warmRemote": {
+          "itemTitleMatched": true,
+          "uniqueFocus": true,
+          "uniquePlayChoice": true,
+          "choice": "Play",
+          "session": {
+            "matches": 1,
+            "supportsRemoteControl": true,
+            "canSeek": false
+          }
+        },
+        "itemTitleMatched": true,
+        "uniqueFocus": true,
+        "uniquePlayChoice": true,
+        "stockStart": "Play",
+        "session": {
+          "matches": 1,
+          "supportsRemoteControl": true,
+          "canSeek": true
+        },
+        "remoteReadyBeforePause": true,
+        "presentedFrame": 263,
+        "grantRouteDeltas": [
+          1,
+          1,
+          4
+        ],
+        "audioCodecs": [
+          "aac",
+          "eac3"
+        ]
+      },
+      "persisted-resume": {
+        "session": {
+          "matches": 1,
+          "supportsRemoteControl": true,
+          "canSeek": true
+        },
+        "pausedFrameBeforeStop": 40,
+        "bookmarkTicks": 10000000,
+        "stockResumeActivated": true,
+        "presentedFrame": 33,
+        "grantRouteDeltas": [
+          2,
+          2,
+          8
+        ],
+        "audioCodecs": [
+          "aac",
+          "eac3"
+        ]
+      }
+    },
+    "pausedSeekLandings": [
+      268,
+      263
+    ]
+  },
+  "hostBeforeRun": {
+    "load1": 0.71,
+    "cpus": 24,
+    "availableGiB": 18.54,
+    "ioFull10sPct": 0.0,
+    "scopeMemoryFull10sPct": 0.0,
+    "scopeIOFull10sPct": 0.0,
+    "busy": false
+  },
+  "emulatorVersion": "37.2.12",
+  "graphicsAdapter": "Android Emulator OpenGL ES Translator (ANGLE (Google, Vulkan 1.2.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftSha",
+  "device": {
+    "uiSize": "1280x720",
+    "manufacturer": "Google",
+    "brand": "google",
+    "model": "sdk_google_atv64_amati_x86_64",
+    "device": "emu64xa",
+    "soc": "ranchu",
+    "securityPatch": "2026-04-01",
+    "abiList": [
+      "x86_64",
+      "arm64-v8a"
+    ],
+    "android": "16",
+    "sdk": "36",
+    "build": "google/sdk_google_atv64_amati_x86_64/emu64xa:16/BT2A.260319.001/15058170:user/dev-keys",
+    "abi": "x86_64",
+    "characteristics": "emulator",
+    "leanback": true,
+    "googleTvLauncher": true,
+    "emulator": true
+  },
+  "familyUpdate": {
+    "authenticatedSyntheticSession": true,
+    "syntheticBaselineSeeded": true,
+    "operation": "keep",
+    "syntheticDrawerShapes": [
+      {
+        "focusRect": [
+          117,
+          403,
+          420,
+          573
+        ],
+        "homeTextRect": [
+          64,
+          195,
+          85,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": []
+      },
+      {
+        "focusRect": [
+          0,
+          170,
+          298,
+          245
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": [
+          "Home"
+        ]
+      },
+      {
+        "focusRect": [
+          0,
+          90,
+          298,
+          165
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": [
+          "Search"
+        ]
+      },
+      {
+        "focusRect": [
+          0,
+          0,
+          298,
+          85
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 3,
+        "seedLabels": [
+          "Synthetic Household",
+          "one"
+        ]
+      },
+      {
+        "focusRect": [
+          117,
+          403,
+          420,
+          573
+        ],
+        "homeTextRect": [
+          64,
+          195,
+          85,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": []
+      },
+      {
+        "focusRect": [
+          0,
+          170,
+          298,
+          245
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": [
+          "Home"
+        ]
+      },
+      {
+        "focusRect": [
+          0,
+          90,
+          298,
+          165
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": [
+          "Search"
+        ]
+      },
+      {
+        "focusRect": [
+          0,
+          0,
+          298,
+          85
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 3,
+        "seedLabels": [
+          "Synthetic Household",
+          "one"
+        ]
+      },
+      {
+        "focusRect": [
+          117,
+          403,
+          420,
+          573
+        ],
+        "homeTextRect": [
+          64,
+          195,
+          85,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": []
+      },
+      {
+        "focusRect": [
+          0,
+          170,
+          298,
+          245
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": [
+          "Home"
+        ]
+      },
+      {
+        "focusRect": [
+          0,
+          90,
+          298,
+          165
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": [
+          "Search"
+        ]
+      },
+      {
+        "focusRect": [
+          0,
+          0,
+          298,
+          85
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 3,
+        "seedLabels": [
+          "one"
+        ]
+      },
+      {
+        "focusRect": [
+          117,
+          403,
+          420,
+          573
+        ],
+        "homeTextRect": [
+          64,
+          195,
+          85,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": []
+      },
+      {
+        "focusRect": [
+          0,
+          170,
+          298,
+          245
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": [
+          "Home"
+        ]
+      },
+      {
+        "focusRect": [
+          0,
+          90,
+          298,
+          165
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": [
+          "Search"
+        ]
+      },
+      {
+        "focusRect": [
+          0,
+          0,
+          298,
+          85
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 3,
+        "seedLabels": [
+          "one"
+        ]
+      },
+      {
+        "focusRect": [
+          117,
+          403,
+          420,
+          573
+        ],
+        "homeTextRect": [
+          64,
+          195,
+          85,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": []
+      },
+      {
+        "focusRect": [
+          0,
+          170,
+          298,
+          245
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": [
+          "Home"
+        ]
+      },
+      {
+        "focusRect": [
+          0,
+          90,
+          298,
+          165
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": [
+          "Search"
+        ]
+      },
+      {
+        "focusRect": [
+          0,
+          0,
+          298,
+          85
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 3,
+        "seedLabels": [
+          "one"
+        ]
+      },
+      {
+        "focusRect": [
+          117,
+          403,
+          420,
+          573
+        ],
+        "homeTextRect": [
+          64,
+          195,
+          85,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": []
+      },
+      {
+        "focusRect": [
+          0,
+          170,
+          298,
+          245
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": [
+          "Home"
+        ]
+      },
+      {
+        "focusRect": [
+          0,
+          90,
+          298,
+          165
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": [
+          "Search"
+        ]
+      },
+      {
+        "focusRect": [
+          0,
+          0,
+          298,
+          85
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 3,
+        "seedLabels": [
+          "one"
+        ]
+      },
+      {
+        "focusRect": [
+          117,
+          403,
+          270,
+          632
+        ],
+        "homeTextRect": [
+          64,
+          195,
+          85,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": []
+      },
+      {
+        "focusRect": [
+          0,
+          170,
+          298,
+          245
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": [
+          "Home"
+        ]
+      },
+      {
+        "focusRect": [
+          0,
+          90,
+          298,
+          165
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": [
+          "Search"
+        ]
+      },
+      {
+        "focusRect": [
+          0,
+          0,
+          298,
+          85
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 3,
+        "seedLabels": [
+          "one"
+        ]
+      },
+      {
+        "focusRect": [
+          117,
+          403,
+          270,
+          632
+        ],
+        "homeTextRect": [
+          64,
+          195,
+          85,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": []
+      },
+      {
+        "focusRect": [
+          0,
+          170,
+          298,
+          245
+        ],
+        "homeTextRect": [
+          75,
+          195,
+          133,
+          220
+        ],
+        "subtreeLabels": 1,
+        "seedLabels": [
+          "Home"
+        ]
+      }
+    ],
+    "syntheticPickerCaptions": [
+      {
+        "rect": "[503,89][778,145]",
+        "label": "Select Server"
+      },
+      {
+        "rect": "[457,447][619,504]",
+        "label": "Synthetic Household"
+      },
+      {
+        "rect": "[527,343][549,384]",
+        "label": "S"
+      },
+      {
+        "rect": "[661,447][823,472]",
+        "label": "Add Server"
+      }
+    ],
+    "syntheticPickerShapes": [
+      {
+        "rect": "[452,243][624,415]",
+        "click": "true",
+        "longClick": "true",
+        "scroll": "false",
+        "labelCount": 1,
+        "seedLabels": [
+          "S"
+        ]
+      },
+      {
+        "rect": "[656,243][828,415]",
+        "click": "true",
+        "longClick": "true",
+        "scroll": "false",
+        "labelCount": 0,
+        "seedLabels": []
+      }
+    ],
+    "beforeBuild": {
+      "package": "com.github.damontecres.wholphin",
+      "version": "1.1.2-0-gc530f5c5",
+      "code": 63,
+      "certificate": "e54fda99b452214b3522deb5de14e2dddc06da8de5db1fa7591dce2d80af96a8",
+      "sha256": "60305215500d033ffd55333adc0066a8ab15dc146f2262735cbb6e7e60ce692d",
+      "split_abi": null
+    },
+    "beforeUI": {
+      "servers": "53e610493986662d984b069bc9abd8edc4291ebe4ba90c1e20514e7e1d7ea4f5",
+      "active": "785aa655434ea9b6bf2910ffc44f7579167f41ab98fcb037b014a58fd30a5f8e",
+      "user": "9bc74aa735b5efb705021a2cf9ff90389db7b072d356bc9104e70eab8039c1dc"
+    },
+    "keptInPlace": true,
+    "afterKeepBuild": {
+      "package": "com.github.damontecres.wholphin",
+      "version": "1.1.2-0-gc530f5c5",
+      "code": 63,
+      "certificate": "e54fda99b452214b3522deb5de14e2dddc06da8de5db1fa7591dce2d80af96a8",
+      "sha256": "60305215500d033ffd55333adc0066a8ab15dc146f2262735cbb6e7e60ce692d",
+      "split_abi": null
+    },
+    "afterKeep": {
+      "servers": "53e610493986662d984b069bc9abd8edc4291ebe4ba90c1e20514e7e1d7ea4f5",
+      "profileAuthentication": "not tested"
+    },
+    "liveLabProfileVerified": true,
+    "labSettingsBefore": {
+      "backend": "6f2118fe17ea5e5c6621c1583e5dd06378c25f87223d8f5cfebac42d184ebc4e",
+      "options": "074c0feb3864f26b2e390cda3f253c1369d7c325b0e56c3dfb10dedb05975dab",
+      "verboseLogging": false
+    },
+    "restoreAttempted": true,
+    "verboseLoggingRestored": true,
+    "exactLabDeleteActivated": true,
+    "labAbsentAfter": true,
+    "labSettingsAfter": {
+      "backend": "6f2118fe17ea5e5c6621c1583e5dd06378c25f87223d8f5cfebac42d184ebc4e",
+      "options": "074c0feb3864f26b2e390cda3f253c1369d7c325b0e56c3dfb10dedb05975dab",
+      "verboseLogging": false
+    },
+    "afterRestoreBuild": {
+      "package": "com.github.damontecres.wholphin",
+      "version": "1.1.2-0-gc530f5c5",
+      "code": 63,
+      "certificate": "e54fda99b452214b3522deb5de14e2dddc06da8de5db1fa7591dce2d80af96a8",
+      "sha256": "60305215500d033ffd55333adc0066a8ab15dc146f2262735cbb6e7e60ce692d",
+      "split_abi": null
+    },
+    "afterRestore": {
+      "servers": "53e610493986662d984b069bc9abd8edc4291ebe4ba90c1e20514e7e1d7ea4f5",
+      "profileAuthentication": "not tested"
+    },
+    "visibleStateRestored": true
+  },
+  "manifestBefore": {
+    "packageCount": 109,
+    "packageListSha256": "4ab1e917b77584f4e5f2f8fd11e4a080260fa4611cca893e6a85d3956483eeeb",
+    "legacyAdb5555": "listening",
+    "settings": {
+      "global/encoded_surround_output": null,
+      "secure/match_content_frame_rate": null,
+      "global/encoded_surround_output_enabled_formats": null,
+      "global/user_preferred_resolution_width": null,
+      "global/user_preferred_resolution_height": null,
+      "global/user_preferred_refresh_rate": null,
+      "global/adb_wifi_enabled": "0"
+    },
+    "musicVolume": {
+      "value": 3,
+      "min": 0,
+      "max": 15
+    },
+    "wholphinVersion": "1.1.2-0-gc530f5c5"
+  },
+  "internalRestore": {
+    "wholphinAbsentBefore": false,
+    "pathsVerifiedAbsentBeforeOptions": false,
+    "screenrecordAbsentBefore": true,
+    "helperAbsentBefore": true,
+    "stop": true,
+    "revoke-audio": true,
+    "remove": true,
+    "helperAbsentAfter": true,
+    "screenrecordRemoved": true,
+    "combinedCleanupVerified": true
+  },
+  "androidFingerprint": "google/sdk_google_atv64_amati_x86_64/emu64xa:16/BT2A.260319.001/15058170:user/dev-keys",
+  "apkSha256": "60305215500d033ffd55333adc0066a8ab15dc146f2262735cbb6e7e60ce692d",
+  "pluginBuild": "05bb2afb80230f84c2d8d8d998f61f2f5adc95b7012f8a366f3a2a3b44a636af",
+  "fixtureSha256": "5181d7ecefbacac69aa7c2e8b8e59b9a74d17cf368b3e3ec9dda1d73287861c3",
+  "playbackPolicy": {
+    "syntheticOnly": true,
+    "layout": "mp4-h264-eac351",
+    "allowed": "generated test pattern and its filtered pointer, lab viewer and server only",
+    "fixtureSha256": "5181d7ecefbacac69aa7c2e8b8e59b9a74d17cf368b3e3ec9dda1d73287861c3"
+  },
+  "splitCapture": false,
+  "manifestAfter": {
+    "packageCount": 109,
+    "packageListSha256": "4ab1e917b77584f4e5f2f8fd11e4a080260fa4611cca893e6a85d3956483eeeb",
+    "legacyAdb5555": "listening",
+    "settings": {
+      "global/encoded_surround_output": null,
+      "secure/match_content_frame_rate": null,
+      "global/encoded_surround_output_enabled_formats": null,
+      "global/user_preferred_resolution_width": null,
+      "global/user_preferred_resolution_height": null,
+      "global/user_preferred_refresh_rate": null,
+      "global/adb_wifi_enabled": "0"
+    },
+    "musicVolume": {
+      "value": 3,
+      "min": 0,
+      "max": 15
+    },
+    "wholphinVersion": "1.1.2-0-gc530f5c5"
+  },
+  "manifestDiff": [],
+  "unexpectedResidue": [],
+  "restored": true,
+  "privateAdbExited": true,
+  "privateNamespaceExited": true,
+  "emulatorExited": true,
+  "scratchPeakBytesObserved": 1361920000,
+  "hostWorstObservedIo": {
+    "load1": 3.11,
+    "cpus": 24,
+    "availableGiB": 16.43,
+    "ioFull10sPct": 7.29,
+    "scopeMemoryFull10sPct": 0.0,
+    "scopeIOFull10sPct": 0.0,
+    "busy": true
+  },
+  "hostWorstScopedFullPsi": {
+    "scopeMemoryFull10sPct": 1.58,
+    "scopeIOFull10sPct": 0.36
+  },
+  "hostAfterRun": {
+    "load1": 3.11,
+    "cpus": 24,
+    "availableGiB": 18.77,
+    "ioFull10sPct": 7.05,
+    "scopeMemoryFull10sPct": 0.0,
+    "scopeIOFull10sPct": 0.0,
+    "busy": true
+  },
+  "defaultSinkUnchanged": true,
+  "defaultSourceUnchanged": true,
+  "hostSinkListUnchanged": true,
+  "hostSourceListUnchanged": true,
+  "ownedHostAudioAbsent": true,
+  "hostSinkNamesChanged": 0,
+  "hostSourceNamesChanged": 0,
+  "ownedContainersRemaining": 0,
+  "scratchRemoved": true,
+  "elapsedSeconds": 1728.1,
+  "blocker": null,
+  "claims": [
+    "not-measured R24 mp4-h264-eac351 \u2014 0/24 positions clear; no admission",
+    "not-measured marked sound \u2014 0/24 positions clear; no admission",
+    "not-measured marked picture \u2014 0/24 positions clear; no admission"
+  ],
+  "evidenceDirectory": "delivery/evidence/runs/tv-20261218T185042Z-35da69d5e2",
+  "candidateWritten": false
+}

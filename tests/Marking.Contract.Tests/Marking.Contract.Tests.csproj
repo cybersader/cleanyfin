@@ -19,4 +19,9 @@
     <None Include="../Delivery.Contract.Tests/Fixtures/hard-fixture.*" Link="Golden/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../delivery/schema/*.schema.json" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The plugin's marking store and private-tree link rule have no Jellyfin types; test them as shipped. -->
+    <Compile Include="../../plugin/AuthRange/PrivateTree.cs" Link="Plugin/PrivateTree.cs" />
+    <Compile Include="../../plugin/Marking/PluginMarkingStore.cs" Link="Plugin/PluginMarkingStore.cs" />
+  </ItemGroup>
 </Project>

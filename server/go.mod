@@ -1,10 +1,13 @@
 module github.com/cybersader/cleanyfin/server
 
-go 1.23
+go 1.26.0
 
-// Dependencies are resolved by `go mod tidy` at build time (see Dockerfile).
+toolchain go1.27.5
+
 // The only external dependency is the CGo-free pure-Go SQLite driver, which
 // keeps the server a single static binary (decision R05 / tech-stack).
+// go.sum is committed and authoritative: builds use -mod=readonly and
+// `go mod verify` (Dockerfile, server-ci.yml), never `go mod tidy`.
 require modernc.org/sqlite v1.34.1
 
 require (
