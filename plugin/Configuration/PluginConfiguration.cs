@@ -8,8 +8,14 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Base URL of the cleanyfin API server (the crowdsourced hub).</summary>
     public string ApiBaseUrl { get; set; } = "http://localhost:8080";
 
-    /// <summary>Optional pseudonymous submitter id used for any future writes.</summary>
+    /// <summary>
+    /// Pseudonymous submitter id forwarded with every segment this server submits to the hub. A submitter
+    /// named in a request body is never used; when this is empty each Jellyfin user gets a derived pseudonym.
+    /// </summary>
     public string SubmitterId { get; set; } = string.Empty;
+
+    /// <summary>Comma-separated hub categories to turn into skip segments; empty means every category.</summary>
+    public string SegmentCategories { get; set; } = string.Empty;
 
     // Disposable auth-range fixture only (server version fixed by JellyfinTarget). Not household playback configuration.
     public bool EnableAuthRangeLab { get; set; }

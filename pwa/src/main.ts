@@ -3,6 +3,7 @@ import {
   QUICK_CATEGORIES, allCaptures, estimate, exportJson, newCaptureRef, pointCapture, saveCapture, spanCapture,
   type CaptureV1, type Estimate, type QuickCategory, type SessionReport,
 } from './capture';
+import { normId, playingFor, selectSession, sessionLabel, submitterFrom, type JfSession } from './sessions';
 
 const $ = <T extends HTMLElement>(id: string): T => {
   const el = document.getElementById(id);
@@ -23,6 +24,8 @@ const resultEl = $<HTMLPreElement>('result');
 const categoryEl = $<HTMLSelectElement>('category');
 const severityEl = $<HTMLSelectElement>('severity');
 const actionEl = $<HTMLSelectElement>('action');
+const sessionPickEl = $<HTMLSelectElement>('sessionPick');
+const sessionPickRowEl = $<HTMLLabelElement>('sessionPickRow');
 
 const TICKS_PER_MS = 10000; // Jellyfin ticks are 100ns; 10000 ticks = 1 ms
 
@@ -30,13 +33,6 @@ interface NowPlaying {
   id: string;
   name: string;
   runtimeMs: number;
-}
-
-interface JfSession {
-  UserId?: string;
-  LastPlaybackCheckIn?: string;
-  NowPlayingItem?: { Id: string; Name: string; RunTimeTicks?: number };
-  PlayState?: { PositionTicks?: number; IsPaused?: boolean; MediaSourceId?: string };
 }
 
 const state: {
@@ -49,9 +45,13 @@ const state: {
   report: SessionReport | null;
   spanStart: Estimate | null;
   spanCategory: QuickCategory | undefined;
+  /** The signed-in user (GET /Users/Me); only their sessions are considered. */
+  meId: string | null;
+  /** The session the person picked when several are playing. */
+  chosenSessionId: string | null;
 } = {
   timer: undefined, item: null, fp: null, posMs: 0, inMs: null, outMs: null,
-  report: null, spanStart: null, spanCategory: undefined,
+  report: null, spanStart: null, spanCategory: undefined, meId: null, chosenSessionId: null,
 };
 
 // ---- Mark while watching (capture-v1, stored on this phone) ----
@@ -158,29 +158,88 @@ function setStatus(msg: string, ok = true): void {
   statusEl.style.color = ok ? '#8fce9b' : '#f08a8a';
 }
 
+function clearPlaying(nowPlaying: string, capture: string): void {
+  nowPlayingEl.textContent = nowPlaying;
+  captureNowEl.textContent = capture;
+  state.item = null;
+  state.report = null;
+  setCaptureEnabled(false);
+}
+
+function showSessionChoice(options: JfSession[]): void {
+  const current = Array.from(sessionPickEl.options).map((o) => o.value).join('|');
+  const next = options.map((s) => s.Id ?? '').join('|');
+  if (current !== `|${next}`) {
+    const prompt = document.createElement('option');
+    prompt.value = '';
+    prompt.textContent = 'Choose the TV you are watching…';
+    sessionPickEl.replaceChildren(prompt, ...options.map((s) => {
+      const o = document.createElement('option');
+      o.value = s.Id ?? '';
+      o.textContent = sessionLabel(s);
+      return o;
+    }));
+  }
+  sessionPickRowEl.hidden = false;
+}
+
+sessionPickEl.addEventListener('change', () => {
+  state.chosenSessionId = sessionPickEl.value || null;
+  void poll();
+});
+
+/** Who the token belongs to. An API key has no user, so marks could not be tied to anyone's playback. */
+async function whoAmI(jf: string): Promise<string | null> {
+  const res = await fetch(`${jf}/Users/Me`, { headers: { 'X-Emby-Token': jfTokenEl.value } });
+  if (!res.ok) return null;
+  const me = (await res.json()) as { Id?: string };
+  return normId(me.Id) || null;
+}
+
 async function poll(): Promise<void> {
   const jf = jfBaseEl.value.replace(/\/+$/, '');
   try {
+    if (!state.meId) {
+      state.meId = await whoAmI(jf);
+      if (!state.meId) {
+        setStatus('Jellyfin /Users/Me failed: sign in with your own user access token, not an API key', false);
+        return;
+      }
+    }
     const res = await fetch(`${jf}/Sessions`, { headers: { 'X-Emby-Token': jfTokenEl.value } });
     if (!res.ok) {
       setStatus(`Jellyfin /Sessions -> HTTP ${res.status}`, false);
       return;
     }
     const sessions = (await res.json()) as JfSession[];
-    const active = sessions.find((s) => s.NowPlayingItem);
-    if (!active?.NowPlayingItem) {
-      nowPlayingEl.textContent = '— nothing playing on any session —';
-      captureNowEl.textContent = 'Nothing is playing. Start a movie on the TV.';
-      state.item = null;
-      state.report = null;
-      setCaptureEnabled(false);
+    const selection = selectSession(sessions, state.meId, state.chosenSessionId);
+    if (selection.kind === 'none') {
+      sessionPickRowEl.hidden = true;
+      clearPlaying('— nothing playing on your account —', 'Nothing is playing on your account. Start a movie on the TV.');
       return;
+    }
+    if (selection.kind === 'choose') {
+      // Several of this person's sessions are playing: never guess which one the marks belong to.
+      showSessionChoice(selection.options);
+      clearPlaying('— several sessions are playing: choose one —', 'Several TVs are playing. Choose the one you are watching.');
+      setStatus('connected: choose a session');
+      return;
+    }
+    const active = selection.session;
+    if (!active.NowPlayingItem) return;
+    // Keep the picker visible while several are playing, so the person can switch TVs.
+    const playing = playingFor(sessions, state.meId);
+    if (playing.length > 1) {
+      showSessionChoice(playing);
+      sessionPickEl.value = active.Id ?? '';
+    } else {
+      sessionPickRowEl.hidden = true;
     }
     const polledAt = Date.now();
     const checkIn = active.LastPlaybackCheckIn ? Date.parse(active.LastPlaybackCheckIn) : NaN;
     state.report = {
       serverRef: serverRefEl.value || 'home',
-      userId: active.UserId ?? 'unknown',
+      userId: state.meId,
       itemId: active.NowPlayingItem.Id,
       mediaSourceId: active.PlayState?.MediaSourceId ?? active.NowPlayingItem.Id,
       positionMs: Math.round((active.PlayState?.PositionTicks ?? 0) / TICKS_PER_MS),
@@ -223,6 +282,12 @@ $<HTMLButtonElement>('connectBtn').addEventListener('click', () => {
     window.clearInterval(state.timer);
   }
   void poll();
+  // A new connection may be a different person: forget who was signed in and which TV they chose.
+  state.meId = null;
+  state.chosenSessionId = null;
+  sessionPickEl.replaceChildren();
+  sessionPickRowEl.hidden = true;
+  void poll();
   state.timer = window.setInterval(() => void poll(), 1000);
 });
 
@@ -245,6 +310,11 @@ $<HTMLButtonElement>('submitBtn').addEventListener('click', async () => {
     setStatus('mark IN then OUT (out must be after in)', false);
     return;
   }
+  const submitterId = submitterFrom(submitterEl.value);
+  if (!submitterId) {
+    setStatus('enter your own submitter id (1-64 characters); there is no shared default', false);
+    return;
+  }
   const body = {
     fingerprint: state.fp ?? `jf:${state.item.id}`,
     durationMs: state.item.runtimeMs,
@@ -253,7 +323,7 @@ $<HTMLButtonElement>('submitBtn').addEventListener('click', async () => {
     category: categoryEl.value,
     severity: Number(severityEl.value),
     action: actionEl.value,
-    submitterId: submitterEl.value || 'anonymous',
+    submitterId,
   };
   try {
     const api = apiBaseEl.value.replace(/\/+$/, '');

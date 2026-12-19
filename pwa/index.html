@@ -36,13 +36,16 @@
       <label>Jellyfin API token <input id="jfToken" type="password" placeholder="access token / API key" /></label>
       <label>Household server name <input id="serverRef" type="text" value="home" /></label>
       <label>cleanyfin API URL <input id="apiBase" type="url" placeholder="http://localhost:8080" /></label>
-      <label>Your submitter id <input id="submitterId" type="text" placeholder="pseudonymous-id" /></label>
+      <label>Your submitter id <input id="submitterId" type="text" placeholder="pseudonymous-id" required maxlength="64" /></label>
       <button id="connectBtn">Connect</button>
       <p id="status" class="status"></p>
     </section>
 
     <section class="card">
       <h2>2 · Now playing</h2>
+      <label id="sessionPickRow" hidden>Which TV are you watching?
+        <select id="sessionPick"></select>
+      </label>
       <p id="nowPlaying" class="mono">— (connect to a session that is playing something) —</p>
       <p>Position: <span id="position" class="mono">0.000</span> s</p>
     </section>

@@ -17,6 +17,12 @@
                 <div class="inputContainer">
                     <label class="inputLabel inputLabelUnfocused" for="SubmitterId">Submitter id (optional)</label>
                     <input id="SubmitterId" name="SubmitterId" type="text" is="emby-input" />
+                    <div class="fieldDescription">Sent with every segment this server submits. Leave empty to give each Jellyfin user their own derived pseudonym.</div>
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="SegmentCategories">Categories to skip (optional)</label>
+                    <input id="SegmentCategories" name="SegmentCategories" type="text" is="emby-input" />
+                    <div class="fieldDescription">Comma-separated, e.g. nudity,sex_scene,gore. Leave empty to use every category.</div>
                 </div>
                 <button is="emby-button" type="submit" class="raised button-submit block">
                     <span>Save</span>
@@ -31,6 +37,7 @@
             ApiClient.getPluginConfiguration(CleanyfinPluginId).then(function (config) {
                 document.querySelector('#ApiBaseUrl').value = config.ApiBaseUrl || '';
                 document.querySelector('#SubmitterId').value = config.SubmitterId || '';
+                document.querySelector('#SegmentCategories').value = config.SegmentCategories || '';
                 Dashboard.hideLoadingMsg();
             });
         });
@@ -40,6 +47,7 @@
             ApiClient.getPluginConfiguration(CleanyfinPluginId).then(function (config) {
                 config.ApiBaseUrl = document.querySelector('#ApiBaseUrl').value;
                 config.SubmitterId = document.querySelector('#SubmitterId').value;
+                config.SegmentCategories = document.querySelector('#SegmentCategories').value;
                 ApiClient.updatePluginConfiguration(CleanyfinPluginId, config).then(function (result) {
                     Dashboard.processPluginConfigurationUpdateResult(result);
                 });

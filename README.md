@@ -46,8 +46,8 @@ cleanyfin distributes **only timestamps + category metadata + edit-decisions —
    │  position + fingerprint│<─  fingerprint (moviehash) ───│  • submit / vote / moderate │
    └──────────────────────┘                                │  • k-anon lookup · public   │
                                                             │    dumps for mirrors        │
-   ┌──────────────────────┐   GET /api/v1/segments?fp=      │  • SQLite (one file)        │
-   │  Jellyfin plugin (C#) │──  by release fingerprint  ───>│  one `docker compose up`    │
+   ┌──────────────────────┐   GET /api/v1/segments/hash/    │  • SQLite (one file)        │
+   │  Jellyfin plugin (C#) │──  {SHA-256 prefix}, k-anon ──>│  one `docker compose up`    │
    │  IMediaSegmentProvider│<─  matching segments  ─────────└────────────────────────────┘
    │  → native skip in     │
    │  Web / Android TV / … │

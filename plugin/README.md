@@ -87,17 +87,30 @@ Jellyfin calls `GetMediaSegments`, and the provider:
 1. computes the release **fingerprint** — the OpenSubtitles-style **moviehash**
    (`osh:` + filesize/first+last-64KiB checksum) of the item's file (R04), with a
    `jf:ItemId` fallback if the file can't be read,
-2. `GET`s `{ApiBaseUrl}/api/v1/segments?fp=...` from the cleanyfin server,
-3. maps each returned segment to a `MediaSegmentDto` (start/end ticks = ms × 10000).
+2. `GET`s `{ApiBaseUrl}/api/v1/segments/hash/{prefix}`, where `prefix` is the first
+   5 hex characters of `SHA-256(fingerprint)`, and keeps only the entries for its exact
+   fingerprint, so neither the fingerprint nor its full hash leaves the server (R08),
+3. keeps only `skip` segments (`mark` is annotation-only, `mute` has no Jellyfin
+   segment form yet), in the categories listed in **Categories to skip** if any, with
+   `0 <= startMs < endMs <= runtime` and a span of at most 10 minutes and 20% of the
+   runtime, and maps each to a `MediaSegmentDto` (start/end ticks = ms × 10000).
 
 The plugin also exposes `GET /Cleanyfin/Fingerprint?itemId=...` so the marking
 PWA can resolve the same fingerprint (the browser can't read file bytes).
 
 For the write path, `POST /Cleanyfin/Segments` accepts a mark
-(`{ itemId, startMs, endMs, category, severity, action, submitterId }`),
+(`{ itemId, startMs, endMs, category, severity, action }`),
 resolves the item's fingerprint + duration server-side, and **forwards** it to
 `{ApiBaseUrl}/api/v1/segments` on the cleanyfin API (the live-insert path, R14),
-proxying that API's status and body back to the caller. This keeps writes keyed
+relaying that API's status and JSON body back to the caller as `application/json`
+(a non-JSON or 5xx reply becomes `{"error":"UpstreamInvalid"}`; a network failure
+`{"error":"UpstreamUnavailable"}`). The submitter sent to the hub is the configured
+**Submitter id**, or a per-user pseudonym derived from the Jellyfin user id when that
+is empty; a `submitterId` in the body is ignored.
+
+Both routes need a signed-in user (an API key gets 403) and only resolve items that
+user can see (the user-scoped lookup plus `IsVisibleStandalone`, as household marking
+does), so a restricted profile gets the same 404 for a hidden title as for a missing one. This keeps writes keyed
 on the SAME fingerprint the provider later queries (R04).
 
 ## Honest limits (this slice)

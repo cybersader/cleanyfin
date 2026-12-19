@@ -36,8 +36,8 @@ Native-skip, EDL, mirror, Litestream and binary/systemd arrows are proposed/unve
            │                                                              │  │  net9)  │ │   Android TV
            v                                                              │  └────┬────┘ │   clients
 ┌────────────────────────────────────────────┐   GetMediaSegments()          │      │
-│  cleanyfin API SERVER  (Go, ONE static bin) │<── GET /api/v1/segments?fp= ──┘      │
-│  ┌────────────────────────────────────────┐│      (or hash-prefix, k-anon)       │
+│  cleanyfin API SERVER  (Go, ONE static bin) │<── GET /…/hash/{prefix} ──────┘      │
+│  ┌────────────────────────────────────────┐│      (k-anon; exact match local)    │
 │  │ GET ?fp=   ·   GET /…/hash/{prefix}    ││                                     │
 │  │ POST submit   ·   POST /{id}/vote      ││   EDL export (action 1 = mute,      │
 │  │ CORS · auto-hide ≤ −2 · healthz/readyz ││   0 = cut) ─────────────────────────┼──> Kodi /
@@ -52,7 +52,7 @@ _Correction: a response proxy could select per-user metadata, not enforce playba
 
 ## How it works — the two loops
 
-**Read (filter) loop.** The plugin's `GetMediaSegments(item)` resolves the local file to a release **fingerprint** — the real OpenSubtitles **moviehash** (`osh:` + filesize/first+last-64 KiB, `jf:<ItemId>` fallback, R04) — then fetches matching community segments over `GET /api/v1/segments?fp=<fingerprint>` (or the privacy-preserving hash-prefix query, below) and emits native Jellyfin Media Segments. Because no content-filter segment *type* exists, each is emitted as `MediaSegmentType.Unknown` and the real category/action stays in cleanyfin's own DB (R14). Web v10.11.11 defaults Unknown to None and requests enabled types only. Nonzero-start short-span/replay guards require testing; configured Unknown is not proven impossible. The provider discards action/category; no household-profile resolver is implemented. Native convenience-segment support is not a filtering guarantee.
+**Read (filter) loop.** The plugin's `GetMediaSegments(item)` resolves the local file to a release **fingerprint** — the real OpenSubtitles **moviehash** (`osh:` + filesize/first+last-64 KiB, `jf:<ItemId>` fallback, R04) — then fetches community segments over the privacy-preserving hash-prefix query (`GET /api/v1/segments/hash/{first 5 hex of SHA-256(fingerprint)}`, below), keeps only its exact fingerprint's entries, and emits native Jellyfin Media Segments. Because no content-filter segment *type* exists, each is emitted as `MediaSegmentType.Unknown` and the real category/action stays in cleanyfin's own DB (R14). Web v10.11.11 defaults Unknown to None and requests enabled types only. Nonzero-start short-span/replay guards require testing; configured Unknown is not proven impossible. The provider emits only `skip` actions (dropping `mark` and, until it has a segment form, `mute`), optionally limited to configured categories, and drops spans outside `[0, runtime]` or longer than 10 minutes or 20% of runtime; no household-profile resolver is implemented. Native convenience-segment support is not a filtering guarantee.
 
 **Write (mark) loop.** The PWA authenticates to Jellyfin, polls `/Sessions` for the active `PlayState.PositionTicks` ([tech stack & DevOps](/cleanyfin/research/tech-stack/) F6), resolves the file's fingerprint by calling the plugin's `GET /Cleanyfin/Fingerprint?itemId=…` (the browser can't read file bytes, so the plugin computes the same moviehash the provider queries), lets the viewer stamp in/out + a category, and POSTs the segment to `POST /api/v1/segments`. It is a *side-car*, not a client plugin — there is no official Jellyfin client UI-extension API, so marking runs alongside the player ([Jellyfin integration mechanics](/cleanyfin/research/jellyfin/) F9, R4).
 
