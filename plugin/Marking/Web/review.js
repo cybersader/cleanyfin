@@ -359,6 +359,7 @@ async function loadItem(itemId, keepMark) {
     state.frame = null;
     state.captureRef = null;
     state.videoError = null;
+    video.closest('.player')?.classList.remove('unplayable');
     $('videoNote').hidden = true;
     video.src = streamUrl(itemId);
     // A file this browser cannot decode (MKV, HEVC, AC-3 ...) must not stop the review: marks can still be typed.
@@ -496,9 +497,11 @@ video.addEventListener('play', () => { $('playBtn').textContent = 'Pause'; });
 video.addEventListener('pause', () => { $('playBtn').textContent = 'Play'; });
 // Standard timing reads the playback clock, so keep the readout current while it plays or seeks.
 for (const ev of ['timeupdate', 'seeked']) video.addEventListener(ev, () => { if (state.detail && !frameNav()) render(); });
+video.addEventListener('loadeddata', () => { video.closest('.player')?.classList.remove('unplayable'); });
 video.addEventListener('error', () => {
   const code = video.error?.code;
   state.videoError = code === 4 ? 'format not supported' : code === 3 ? 'decode error' : code === 2 ? 'network error' : 'cannot play';
+  video.closest('.player')?.classList.add('unplayable');
   const note = $('videoNote');
   note.textContent = `Direct preview is not playable in this browser (${state.videoError}; files such as MKV, HEVC or AC-3 often are not). ` +
     'You can still type start and end times, use phone captures, and propose, accept and publish marks.';

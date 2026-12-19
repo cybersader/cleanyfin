@@ -379,7 +379,7 @@
                 document.querySelector('#SegmentType').value = config.SegmentType || 'Commercial';
             }).catch(function (err) {
                 cleanyfinError('Could not load the Cleanyfin settings' + cleanyfinReason(err) + '. Check that the server is reachable, then reopen this page.');
-            }).then(function () {
+            }).finally(function () {
                 // Always, success or failure: never leave the dashboard behind a loading overlay.
                 Dashboard.hideLoadingMsg();
             });
@@ -402,7 +402,7 @@
                 Dashboard.processPluginConfigurationUpdateResult(result);
             }).catch(function (err) {
                 cleanyfinError('Settings were not saved' + cleanyfinReason(err) + '. Check that the server is reachable and try again.');
-            }).then(function () {
+            }).finally(function () {
                 cleanyfinSaving = false;
                 save.disabled = false;
                 Dashboard.hideLoadingMsg();

@@ -116,9 +116,10 @@ button.ghost { --btn-bg: transparent; --btn-fg: var(--text-2); --btn-border: tra
 button.quiet-danger { --btn-bg: transparent; --btn-fg: var(--danger-text); --btn-border: var(--control-border); --btn-bg-hover: var(--danger-tint); }
 button.link {
   --btn-bg: transparent; --btn-fg: var(--text-2); --btn-border: transparent; --btn-bg-hover: transparent;
-  padding: 0 4px; font-size: 14px; font-weight: 500; text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px;
+  gap: 6px; padding: 0 4px; font-size: 14px; font-weight: 500; text-decoration: none;
 }
-@media (hover: hover) { button.link:hover { color: var(--text); } }
+@media (hover: hover) { button.link:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; } }
+button.link #whoami { color: var(--text-3); font-weight: 400; text-decoration: none; }
 button.small { min-height: 32px; padding: 4px 12px; font-size: 13px; }
 button.block { width: 100%; }
 button.icon { min-width: 44px; padding: 0; font-size: 22px; font-weight: 400; }
@@ -144,8 +145,6 @@ button:focus-visible, a:focus-visible, summary:focus-visible, select:focus-visib
 .login-head p { font-size: 14px; color: var(--text-2); }
 .login input:not([type="checkbox"]) { min-height: 46px; }
 .login button { width: 100%; min-height: 46px; margin-top: 4px; }
-/* The error line keeps its height so the card never jumps. */
-.login .status, .login .status:empty { display: block; min-height: 20px; }
 .login .status[data-state="error"] { color: var(--danger-text); }
 
 /* ================= phone: mark while watching ================= */
@@ -233,7 +232,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible, select:focus-visib
 /* phone: the preview first and pinned, then the editor, then the lists */
 @media (max-width: 699.98px) {
   .stage { display: contents; }
-  .player { order: 1; position: sticky; top: 0; z-index: 2; }
+  .review .player { order: 1; position: sticky; top: 0; z-index: 2; }
   .video-note { order: 2; }
   .stage-panel { order: 3; }
   .editor { order: 4; }
@@ -256,10 +255,11 @@ button:focus-visible, a:focus-visible, summary:focus-visible, select:focus-visib
 
 .side { display: flex; flex-direction: column; gap: 12px; }
 .side h2 { display: flex; align-items: baseline; gap: 8px; margin-top: 4px; }
-.side details { border: 1px solid var(--hairline); border-radius: var(--r-ctrl); padding: 8px 12px; font-size: 14px; color: var(--text-2); }
+.side details { border: 1px solid var(--hairline); border-radius: var(--r-ctrl); padding: 6px 12px; font-size: 14px; color: var(--text-2); }
+.side details[open] { padding-bottom: 12px; }
 .side details > * + * { margin-top: 8px; }
 .side details ul { margin: 8px 0 0; padding-left: 20px; }
-summary { cursor: pointer; min-height: 32px; display: list-item; color: var(--text); font-weight: 500; border-radius: 4px; }
+summary { cursor: pointer; padding: 4px 0; line-height: 24px; display: list-item; color: var(--text); font-weight: 500; border-radius: 4px; }
 #testControl { display: flex; align-items: center; gap: 12px; min-height: 44px; font-size: 14px; color: var(--text); cursor: pointer; }
 
 .list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
@@ -285,6 +285,7 @@ summary { cursor: pointer; min-height: 32px; display: list-item; color: var(--te
 }
 
 .player { position: relative; background: #000; border: 1px solid var(--hairline); border-radius: var(--r-panel); overflow: hidden; }
+.player.unplayable { display: none; }
 .player video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
 .player-empty {
   position: absolute; inset: 0; display: none; place-items: center; padding: 16px;
