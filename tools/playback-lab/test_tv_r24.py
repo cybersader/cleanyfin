@@ -217,7 +217,7 @@ class WirelessGate(unittest.TestCase):
             self.assertEqual(len(control['attempts']),2);self.assertNotIn('soundClearedAttempt',control)
             self.assertEqual(control['attempts'][1]['tapVerified'],fault!='tap')
 
-    def _wireless_sweep(self,obs,counts,fault=None):
+    def _wireless_sweep(self,obs,counts,fault=None,*,profile='full'):
         from fractions import Fraction
         from pathlib import Path
         from tempfile import TemporaryDirectory
@@ -294,7 +294,7 @@ class WirelessGate(unittest.TestCase):
                 stock.return_value.resume.side_effect=lambda info:start(1000,info)
                 stock.return_value.start_at.side_effect=start;stock.return_value.seek_and_resume.side_effect=seek
                 witness.return_value.score.side_effect=score
-                measure(host,tv,lab,Mock(),obs,matrix)
+                measure(host,tv,lab,Mock(),obs,matrix,profile=profile)
 
     def test_full_wireless_sweep_with_real_matrix_and_mock_taps(self):
         from unittest.mock import patch
@@ -324,3 +324,18 @@ class WirelessGate(unittest.TestCase):
         with patch.dict(long['takes']['straight']['sound'],clear=False,outcome='unmeasured'):
             self.assertEqual(verdict(obs,None)[0],'not-measured')
         with patch.dict(s,markedSoundDetections=1):self.assertEqual(verdict(obs,None)[0],'FAIL')
+
+    def test_representative_wireless_profile_runs_four_marks_four_modes_strict_zero_leak(self):
+        from unittest.mock import patch
+        from tv_r24 import REPRESENTATIVE_POSITIONS, REPRESENTATIVE_SOUND_SCOPE, material_claims
+        obs={};counts={};self._wireless_sweep(obs,counts,profile='representative')
+        self.assertEqual(obs['profile'],'representative')
+        self.assertEqual(len(obs['positions']),len(REPRESENTATIVE_POSITIONS))
+        self.assertEqual([len(p['plannedTakes']) for p in obs['positions']],[4,4,4,4])
+        self.assertTrue(obs['admitted']);self.assertEqual(verdict(obs,None)[0],'PASS')
+        self.assertIn('4/4 representative TV marks',verdict(obs,None)[1])
+        self.assertEqual(material_claims(obs,None)['marked sound'],('PASS',REPRESENTATIVE_SOUND_SCOPE))
+        take=obs['positions'][0]['takes']['straight']
+        with patch.dict(take,markedPictures=1):self.assertEqual(verdict(obs,None)[0],'FAIL')
+        with patch.dict(take['sound'],markedSoundDetections=1):self.assertEqual(verdict(obs,None)[0],'FAIL')
+        with patch.dict(obs,positions=obs['positions'][:3]):self.assertEqual(verdict(obs,None)[0],'not-measured')

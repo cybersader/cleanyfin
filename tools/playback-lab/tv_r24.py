@@ -75,6 +75,13 @@ def resolution(pic,info):
 
 PICTURE_TAP = 'Android compositor VFR screenrecord + SurfaceFlinger --latency, not physical HDMI'
 SOUND_SCOPE = '22/22 marks >= 10 ms clear at 10 ms floor; 2 sub-10 ms marks below R26 floor'
+REPRESENTATIVE_POSITIONS = (
+    (5480, 10520),   # mid-GOP and mid-E-AC-3-packet cut
+    (6000, 12000),   # keyframe-aligned cut (both edges on keyframes)
+    (0, 1000),       # start-of-file cut (cold start into a mark)
+    (18000, 10**9),  # end-of-file cut (EOF drain / tail stop)
+)
+REPRESENTATIVE_SOUND_SCOPE = '4/4 representative marks clear at 10 ms floor (24-mark EDL sweep on desktop mpv)'
 EOF_SLACK = 192       # 4 ms of digital-zero drain, never at a cut
 START_SLACK = 1536    # one E-AC-3 packet at the expected kept landing
 
@@ -173,10 +180,12 @@ def position_results(pos):
 def material_claims(obs,blocker):
     """Report both materials even after interruption or a safety-only run."""
     positions=obs.get('positions',[]); wireless=obs.get('gate')=='R27'
-    complete=bool(not blocker and len(positions)==24 and len({p.get('mark') for p in positions})==24)
+    rep=obs.get('profile')=='representative'
+    target_count=len(REPRESENTATIVE_POSITIONS) if rep else 24
+    complete=bool(not blocker and len(positions)==target_count and len({p.get('mark') for p in positions})==target_count)
     if wireless:
         below={p.get('mark') for p in positions if p.get('soundEligible') is False}
-        complete=complete and below=={'[4000, 4001) ms','[12345, 12346) ms'}
+        complete=complete and (below==set() if rep else below=={'[4000, 4001) ms','[12345, 12346) ms'})
         results=[position_results(p) for p in positions]
     else:
         results=[]
@@ -189,10 +198,11 @@ def material_claims(obs,blocker):
     def claim(failed,index,reason):
         if failed:return ('FAIL',f'{failed} positive windows/IDs across attempts')
         clear=sum(bool(r[index]) for r in results)
-        if complete and clear==24:return ('PASS',reason)
-        return ('not-measured',f'{clear}/24 positions clear; no admission')
+        if complete and clear==target_count:return ('PASS',reason)
+        return ('not-measured',f'{clear}/{target_count} positions clear; no admission')
     pic_status,reason=claim(pictures,0,'all scheduled takes resolved')
-    return {'marked sound':claim(sounds,1,SOUND_SCOPE if wireless else 'all scheduled takes clear at stated capture resolution'),
+    sound_pass=(REPRESENTATIVE_SOUND_SCOPE if rep else SOUND_SCOPE) if wireless else 'all scheduled takes clear at stated capture resolution'
+    return {'marked sound':claim(sounds,1,sound_pass),
             'marked picture':(pic_status,reason+('; '+PICTURE_TAP if wireless else ''))}
 
 
@@ -201,19 +211,26 @@ def verdict(observations, blocker):
     if pictures or sounds:
         return 'FAIL',f'Observed marked picture IDs: {pictures}; marked sound detections: {sounds}. No admission.'
     positions=observations.get('positions',[]);count=sum(bool(p.get('clear')) for p in positions)
+    rep=observations.get('profile')=='representative'
+    target_count=len(REPRESENTATIVE_POSITIONS) if rep else 24
     claims=material_claims(observations,blocker)
-    if observations.get('admitted') and count==24 and all(c[0]=='PASS' for c in claims.values()):
-        return 'PASS','24/24 positions on this tuple only; '+claims['marked picture'][1]+'; '+claims['marked sound'][1]
-    return 'not-measured',blocker or f'{count}/24 positions clear; no admission'
+    if observations.get('admitted') and count==target_count and all(c[0]=='PASS' for c in claims.values()):
+        scope=(f'{target_count}/{target_count} representative TV marks on this tuple only; ' if rep
+               else '24/24 positions on this tuple only; ')
+        return 'PASS',scope+claims['marked picture'][1]+'; '+claims['marked sound'][1]
+    return 'not-measured',blocker or f'{count}/{target_count} positions clear; no admission'
 
 
-def measure(h,tv,lab,ui,out,matrix):
+def measure(h,tv,lab,ui,out,matrix,*,profile='full'):
+    if profile not in ('full','representative'):
+        raise ValueError('unknown TV measurement profile: '+str(profile))
     from tv_dolby_control import read
     layout=lab.r24_layout; spec=ff.LAYOUTS[layout]; binding=lab.r24_binding; av=lab.r24_anchor
     source,whole,out['controlClock']=read(lab,matrix)
     lead=out['controlClock']['discardedBeforeOrigin']
     scorer=h.module('analyze-capture');out['audioLevels']=tv.configure_audio();out['layout']=layout;out['audioSignature']=lab.r24_fixture['audioSignature']
-    out['plannedPositions']=matrix.POSITIONS;out['tuple']=lab.stub_register()['rows'][0]['tuple'];out['positions']=[]
+    planned=list(REPRESENTATIVE_POSITIONS) if profile=='representative' else matrix.POSITIONS
+    out['profile']=profile;out['plannedPositions']=planned;out['tuple']=lab.stub_register()['rows'][0]['tuple'];out['positions']=[]
     out['admitted']=False
     wireless=getattr(tv,'combined',False)
     resolved=picture_vfr_resolved if wireless else resolution
@@ -289,7 +306,7 @@ def measure(h,tv,lab,ui,out,matrix):
 
     transport=StockTransport(h,tv,lab,ui,scorer)
     # Rehearse the entire transaction including starts, seeks and resume, not all 24 marks.
-    positions=matrix.POSITIONS[:1] if getattr(tv,'combined',False) and tv.emulator is not None else matrix.POSITIONS
+    positions=planned[:1] if getattr(tv,'combined',False) and tv.emulator is not None else planned
     out['requestedPositionCount']=len(positions)
     for rel,end in positions:
         end=min(end,binding['durationMs']-av);mark=fm.Mark(dict(videoAnchorMs=av,durationMs=binding['durationMs']),av+rel,av+end)
@@ -302,7 +319,8 @@ def measure(h,tv,lab,ui,out,matrix):
             pos['soundRouteChallenge']=route_challenge(witness,{label:(raw,out['controls'][label])
                 for label,raw in zip(('positive','held-out'),controls)},bounds)
         target=rel if mark.landing(Fraction(rel,1000)) is not None else max(0,rel-200)
-        starts=sorted({max(0,rel-200),max(0,rel-1),rel,rel+520});landings=[]
+        starts=([target] if profile=='representative' else sorted({max(0,rel-200),max(0,rel-1),rel,rel+520}))
+        landings=[]
         modes=[('straight',None,mark.kept_frames[0]),*[(f'start-{t}',lambda i,t=t:transport.start_at(t,i),mark.landing(Fraction(t,1000))) for t in starts if mark.landing(Fraction(t,1000)) is not None],('seek-resume',lambda i:transport.seek_and_resume(target,mark,landings,i),mark.landing(Fraction(target,1000))),('persisted-resume',transport.resume,None)]
         pos['plannedTakes']=[m[0] for m in modes]
         def filtered_attempt(evidence):

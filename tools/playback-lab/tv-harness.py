@@ -1615,10 +1615,10 @@ def device_session(opts,work,sdk,stack,summary,history):
         tv.bind(emu.transport)
     else:
         import warnings
-        from tv_internal import harness_digest
-        digest=harness_digest(HERE)
-        if digest!=summary.get('captureHarnessSha256') or not summary.get('emulatorProof',{}).get('familySafety'):raise ValueError('safety proof no longer current; no device contacted')
-        client=stack.enter_context(AdbLab());client._witnessed();client._witnessed(harness=digest)
+        from tv_internal import safety_digest
+        safety=safety_digest(HERE)
+        if (safety!=summary.get('safetyHarnessSha256') and safety!=summary.get('captureHarnessSha256')) or not summary.get('emulatorProof',{}).get('familySafety'):raise ValueError('safety proof no longer current; no device contacted')
+        client=stack.enter_context(AdbLab());client._witnessed();client._witnessed(harness=safety)
         if opts.pair_file:
             pair,code,address=dev.pair_file(opts.pair_file)
         else:
@@ -2041,6 +2041,7 @@ def main():
     parser.add_argument('--split-capture',action='store_true',help='diagnostic: use separate 1x audio and display takes, without changing player outputs')
     parser.add_argument('--projection-control',action='store_true',help='emulator-only uncut Dolby audio measurement, never admission')
     parser.add_argument('--r24',action='store_true',help='measure the Dolby test-tier gate; never installs evidence')
+    parser.add_argument('--profile',choices=('representative','full'),default='full',help='R24 TV profile: representative (4 marks, ~15 min) or full (24 marks)')
     parser.add_argument('--layout',choices=('mp4-h264-eac351','mkv-h264-ac351','mkv-h264-eac351'))
     parser.add_argument('--jellyfin',choices=('12.4','10.11'),help='R24 default: 12.4; legacy AAC default: 10.11')
     box=parser.add_argument_group('real TV box (HDMI capture adapter on this PC)')
@@ -2094,12 +2095,13 @@ def main():
     if opts.llvmpipe_threads is not None and opts.gpu!='host':parser.error('--llvmpipe-threads requires --gpu host')
     proof=None
     if opts.no_capture:
-        from tv_internal import harness_digest
+        from tv_internal import harness_digest, safety_digest
         from tv_safety import prior_safety
+        safety=safety_digest(HERE)
         digest=harness_digest(HERE)
         if not opts.dry_run_emulator:
             runs=HERE.parents[1]/'delivery/evidence/runs'
-            try:proof={'familySafety':prior_safety(runs,digest,agent_consent=opts.agent_consent,mode=opts.existing_wholphin)}
+            try:proof={'familySafety':prior_safety(runs,safety,agent_consent=opts.agent_consent,mode=opts.existing_wholphin)}
             except ValueError as exc:parser.error(str(exc))
     if opts.r24:
         from tv_device import ASSETS
@@ -2119,7 +2121,7 @@ def main():
         summary.update(mode='device-internal' if opts.no_capture else 'device',dryRun=bool(opts.capture_file or opts.dry_run_emulator),
                        recording=('Synthetic Android screenrecord with per-frame PTS and libmpv ao=pcm decoded WAV; no AudioTrack, HDMI or passthrough witness' if opts.no_capture else 'DRY RUN: recorded files through the device capture path' if opts.capture_file else
                                   'Synthetic fixture only; box HDMI output via USB capture adapter: UVC video stored 320x180 gray FFV1, UAC s16le stereo 48000 Hz'))
-    if opts.no_capture:summary.update(captureHarnessSha256=digest,emulatorProof=proof)
+    if opts.no_capture:summary.update(safetyHarnessSha256=safety,captureHarnessSha256=digest,emulatorProof=proof)
     if opts.existing_wholphin:summary.update(mode='device-combined',recording='Android compositor VFR screenrecord + SurfaceFlinger --latency and Wholphin UID/USAGE_MEDIA AudioPlaybackCapture; no shared clock or physical HDMI')
     if opts.private_transport_only:summary.update(mode='private-transport-only',recording='no capture takes; synthetic fixture barcode observations only')
     if opts.family_safety_only:summary.update(mode='family-safety-only',recording='short idle capture on synthetic lab profile; no movie or R24 measurement')
@@ -2252,7 +2254,7 @@ def main():
                 elif opts.r24:
                     import tv_r24
                     row=None
-                    tv_r24.measure(sys.modules[__name__],tv,lab,ui,raw,module('format-matrix'))
+                    tv_r24.measure(sys.modules[__name__],tv,lab,ui,raw,module('format-matrix'),profile=opts.profile)
                 else: measure(tv,lab,ui,raw,opts.split_capture)
     except PlannedSafetyStop:
         if not opts.family_safety_only:raise
@@ -2281,11 +2283,11 @@ def main():
         if opts.keep:summary['privateScratch']=str(work)
         elif not remove_scratch(work):error='Scratch ownership or mount check failed; cleanup refused'
         summary['scratchRemoved']=not work.exists()
-    if opts.no_capture and harness_digest(HERE)!=digest:error=error or 'harness changed during rehearsal; cannot arm a physical run'
+    if opts.no_capture and safety_digest(HERE)!=safety:error=error or 'harness changed during rehearsal; cannot arm a physical run'
     summary.update(elapsedSeconds=round(time.monotonic()-start,1),blocker=error)
     if opts.family_safety_only:
         from tv_safety import safety_proof
-        row=None;passed=safety_proof(summary,digest,mode=opts.existing_wholphin);claims={'family safety rehearsal':('PASS' if passed else 'not-measured',error or (f'{opts.existing_wholphin}, fresh consent callback and restoration verified' if passed else 'incomplete safety evidence'))}
+        row=None;passed=safety_proof(summary,safety,mode=opts.existing_wholphin);claims={'family safety rehearsal':('PASS' if passed else 'not-measured',error or (f'{opts.existing_wholphin}, fresh consent callback and restoration verified' if passed else 'incomplete safety evidence'))}
     elif opts.lab_removal_only:
         from tv_internal import removal_proof
         row=None;passed=removal_proof(summary,digest);claims={'standalone lab removal':('PASS' if passed else 'not-measured',error or ('exact addition, deletion and original inventory verified' if passed else 'cleanup not verified'))}

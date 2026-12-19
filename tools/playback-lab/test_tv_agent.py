@@ -34,12 +34,18 @@ class PairTests(unittest.TestCase):
         self.assertNotEqual(invoke('--pair-file',self.path).returncode,0)
         result=invoke('--pair-file',self.path,'--agent-consent');self.assertEqual(result.returncode,0)
         args=result.stdout.splitlines()
-        self.assertEqual(args[:4],['--unit-slice','heavy-builds.slice','--max-runtime','14400'])
+        self.assertEqual(args[:4],['--unit-slice','heavy-builds.slice','--max-runtime','3600'])
         self.assertEqual(args[-5:],['--existing-wholphin','update','--pair-file',str(self.path),'--agent-consent'])
-        for flag in ('--device','--r24','--no-capture'):self.assertIn(flag,args)
+        for flag in ('--device','--r24','--profile','representative','--no-capture'):self.assertIn(flag,args)
         keep=invoke('--existing-wholphin=keep','--pair-file',self.path,'--agent-consent')
         args[-4]='keep';self.assertEqual(keep.stdout.splitlines(),args)
+        full=invoke('--existing-wholphin=keep','--profile=full','--pair-file',self.path,'--agent-consent')
+        self.assertEqual(full.returncode,0)
+        full_args=full.stdout.splitlines()
+        self.assertEqual(full_args[:4],['--unit-slice','heavy-builds.slice','--max-runtime','14400'])
+        self.assertIn('full',full_args)
         self.assertNotEqual(invoke('--existing-wholphin=other','--pair-file',self.path,'--agent-consent').returncode,0)
+        self.assertNotEqual(invoke('--profile=other','--pair-file',self.path,'--agent-consent').returncode,0)
 
     def test_discovery_confined_to_expected_address_and_matching_service_pair(self):
         def row(service,port):return f'=;en1;IPv4;adb-test;_adb-tls-{service}._tcp;local;box.local;192.168.9.23;{port};""\n'

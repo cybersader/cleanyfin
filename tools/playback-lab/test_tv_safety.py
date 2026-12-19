@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import Mock,patch
 
 from adb_lab import AdbLab,LabError
-from tv_internal import harness_digest
+from tv_internal import SAFETY_FILES, SCORING_FILES, harness_digest, safety_digest
 from tv_safety import prior_safety,safety_proof
 from tv_update import APP,OFFICIAL_CERT,TARGET
 
@@ -184,7 +184,7 @@ class SafetyTests(unittest.TestCase):
         opts=SimpleNamespace(no_capture=True,existing_wholphin='keep',dry_run_emulator=False,pair_file='test',agent_consent=True,expect_model=None)
         address='192.168.9.23:45612';transient=LabError('Connection not accepted. Use the separate debugging port.')
         for attempts,restored in (([None],True),([transient,None],False),([transient,transient],None),([LabError('Unpaired')],None)):
-            summary={'captureHarnessSha256':harness_digest(HERE),'emulatorProof':{'familySafety':'private'},'restored':restored}
+            summary={'safetyHarnessSha256':safety_digest(HERE),'captureHarnessSha256':harness_digest(HERE),'emulatorProof':{'familySafety':'private'},'restored':restored}
             with self.subTest(attempts=attempts),ExitStack() as mocks:
                 def mock(name,**kw):return mocks.enter_context(patch(name,**kw))
                 client=mock('adb_lab.AdbLab').return_value.__enter__.return_value
@@ -218,8 +218,19 @@ class SafetyTests(unittest.TestCase):
             (root/'witness').write_bytes(lab._receipt());lab._relay=Mock()
             for stale in (None,'2'*64):
                 if stale:(root/'witness-tv').write_bytes(lab._receipt(harness=stale))
-                with self.assertRaises(LabError):h.device_session(opts,root,root,stack,{'captureHarnessSha256':harness_digest(HERE),'emulatorProof':{'familySafety':'private'}},[])
+                with self.assertRaises(LabError):h.device_session(opts,root,root,stack,{'safetyHarnessSha256':safety_digest(HERE),'captureHarnessSha256':harness_digest(HERE),'emulatorProof':{'familySafety':'private'}},[])
             prompt.assert_not_called();lab._relay.assert_not_called()
-            digest=harness_digest(HERE);(root/'witness-tv').write_bytes(lab._receipt(harness=digest));lab._witnessed(harness=digest)
+            digest=safety_digest(HERE);(root/'witness-tv').write_bytes(lab._receipt(harness=digest));lab._witnessed(harness=digest)
             lab.public=b'changed cleanyfin@lab'
             with self.assertRaises(LabError):lab._witnessed(harness=digest)
+
+    def test_safety_digest_ignores_scoring_edits_and_tracks_safety_edits(self):
+        with tempfile.TemporaryDirectory() as w:
+            root=Path(w)
+            for name in SAFETY_FILES+SCORING_FILES:(root/name).write_bytes(name.encode())
+            s0,h0=safety_digest(root),harness_digest(root)
+            (root/'tv_r24.py').write_bytes(b'modified scoring')
+            self.assertEqual(safety_digest(root),s0)
+            self.assertNotEqual(harness_digest(root),h0)
+            (root/'tv_safety.py').write_bytes(b'modified safety')
+            self.assertNotEqual(safety_digest(root),s0)

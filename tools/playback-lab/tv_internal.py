@@ -120,11 +120,36 @@ class InternalCapture:
         return video,audio
 
 
-def harness_digest(here):
+SAFETY_FILES = (
+    'r24-tv-agent','adb_relay.py','tv-harness.py','tv_internal.py','tv_safety.py',
+    'tv_stock_transport.py','verify-adb-label.py','onn-test','tv_device.py',
+    'tv_family_ui.py','tv_update.py','adb_lab.py','adb_lab_playback.py',
+    'tv-wire.py','tv_combined.py',
+    'ProjectionConsent.java','ProjectionRecorder.java','ProjectionManifest.xml',
+)
+
+SCORING_FILES = (
+    'tv_r24.py','tv_score.py','tv_pcm.py','tv_marked.py','tv_sound.py',
+    'r24_detector.py','marked_oracle.py','format_fixtures.py',
+    'format_measure.py','format-matrix.py','tv_dolby_control.py',
+)
+
+
+def _digest_files(here, names):
     h=hashlib.sha256()
-    for name in ('r24-tv-agent','adb_relay.py','tv-harness.py','tv_internal.py','tv_safety.py','tv_stock_transport.py','verify-adb-label.py','onn-test','tv_r24.py','tv_device.py','tv_score.py','tv_pcm.py','tv_family_ui.py','tv_update.py','adb_lab.py','adb_lab_playback.py','tv-wire.py','tv_combined.py','tv_marked.py','tv_sound.py','r24_detector.py','marked_oracle.py','format_fixtures.py','format_measure.py','format-matrix.py','tv_dolby_control.py','ProjectionConsent.java','ProjectionRecorder.java','ProjectionManifest.xml'):
+    for name in names:
         h.update((here/name).read_bytes());h.update(b'\0')
     return h.hexdigest()
+
+
+def safety_digest(here):
+    """Files that touch device identity, Wholphin install/keep/update, consent, UI navigation, or cleanup."""
+    return _digest_files(here, SAFETY_FILES)
+
+
+def harness_digest(here):
+    """Full provenance digest covering both safety and measurement/scoring files."""
+    return _digest_files(here, SAFETY_FILES + SCORING_FILES)
 
 
 def emulator_proof(row,digest,*,update=False):

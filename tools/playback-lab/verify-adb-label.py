@@ -18,7 +18,8 @@ from adb_lab import ADB, AdbLab, LABEL, LabError
 
 
 def main():
-    from tv_internal import harness_digest
+    from tv_internal import harness_digest, safety_digest
+    safety=safety_digest(HERE)
     digest=harness_digest(HERE)
     spec = importlib.util.spec_from_file_location('tv_harness', HERE/'tv-harness.py')
     harness = importlib.util.module_from_spec(spec)
@@ -88,14 +89,14 @@ def main():
         exact = re.compile(rb'(?:^|[=\s"])' + re.escape(lab.public) + rb'(?:[\r\n"]|$)', re.M)
         harness.eventually(lambda: exact.search(shell('dumpsys', 'adb')), 15,
                            'Android did not persist the exact neutral peer key.')
-        if harness_digest(HERE)!=digest:raise LabError('Harness changed during qualification.')
+        if safety_digest(HERE)!=safety:raise LabError('Harness changed during qualification.')
         (lab.state/'witness').write_bytes(lab._receipt())
-        (lab.state/'witness-tv').write_bytes(lab._receipt(harness=digest))
-        lab._witnessed(harness=digest)
+        (lab.state/'witness-tv').write_bytes(lab._receipt(harness=safety))
+        lab._witnessed(harness=safety)
         print(f'PASS: fresh Google TV received and stored the exact dedicated key labelled {LABEL}.')
 
     out=HERE.parents[1]/'delivery/evidence/runs'/('tv-pair-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+secrets.token_hex(5));out.mkdir()
-    (out/'summary.json').write_text(json.dumps(dict(mode='private-wireless-pair',captureHarnessSha256=digest,label=LABEL,guestKeystoreMatched=True,localWitnessVerified=True),indent=2)+'\n')
+    (out/'summary.json').write_text(json.dumps(dict(mode='private-wireless-pair',safetyHarnessSha256=safety,captureHarnessSha256=digest,label=LABEL,guestKeystoreMatched=True,localWitnessVerified=True),indent=2)+'\n')
     print(out)
 
 
