@@ -275,7 +275,7 @@ async function refine(b) {
   result.proposed = await b.eval(`document.getElementById('editStatus').textContent`);
   // Wait for the page to hold the new revision itself, not just any proposed one (the rough draft is proposed too).
   const rev = /rev (\d+)/.exec(result.proposed)?.[1];
-  await b.waitFor(`document.getElementById('markTitle').textContent.includes('rev ${rev} · proposed')`, 'new revision loaded');
+  await b.waitFor(`(() => { const t = document.getElementById('markTitle').textContent; return t.includes('rev ${rev},') && t.includes('proposed'); })()`, 'new revision loaded');
   if (config.accept) {
     await b.key('a');
     await b.waitFor(`['accepted', 'refused'].includes(document.getElementById('editStatus').dataset.result)`, 'accept answered');

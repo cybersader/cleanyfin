@@ -109,8 +109,8 @@ public class PhoneAccessTests
         Assert.Equal("capture", root.GetProperty("start_url").GetString());
         Assert.Equal("./", root.GetProperty("scope").GetString());
         Assert.Equal("standalone", root.GetProperty("display").GetString());
-        Assert.Equal("#0b1220", root.GetProperty("background_color").GetString());
-        Assert.Equal("#0b1220", root.GetProperty("theme_color").GetString());
+        Assert.Equal("#100f0d", root.GetProperty("background_color").GetString());
+        Assert.Equal("#100f0d", root.GetProperty("theme_color").GetString());
         var icons = root.GetProperty("icons").EnumerateArray().Select(i => i.GetProperty("src").GetString()!).ToArray();
         Assert.Equal(["assets/icon-192.png", "assets/icon-512.png", "assets/icon.svg"], icons);
         // Every icon the manifest names is actually served.
@@ -163,6 +163,8 @@ public class PhoneAccessTests
         Assert.Contains("<meta name=\"apple-mobile-web-app-capable\" content=\"yes\" />", html, StringComparison.Ordinal);
         Assert.Contains("<meta name=\"mobile-web-app-capable\" content=\"yes\" />", html, StringComparison.Ordinal);
         Assert.Contains("<meta name=\"apple-mobile-web-app-title\" content=\"Cleanyfin\" />", html, StringComparison.Ordinal);
+        // The browser chrome matches the manifest and the page background.
+        Assert.Contains("<meta name=\"theme-color\" content=\"#100f0d\" />", html, StringComparison.Ordinal);
     }
 
     [Fact]

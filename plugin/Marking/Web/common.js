@@ -92,6 +92,10 @@ export function loginForm(device, onReady) {
   };
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const button = form.querySelector('button[type="submit"]');
+    if (button.disabled) return;
+    button.disabled = true;
+    status.dataset.state = '';
     status.textContent = 'Signing in…';
     try {
       const s = await signIn(device, $('username').value, $('password').value);
@@ -100,7 +104,10 @@ export function loginForm(device, onReady) {
       show(true);
       onReady(s);
     } catch (err) {
-      status.textContent = err.message;
+      status.dataset.state = 'error';
+      status.textContent = err instanceof TypeError ? 'Cannot reach the server. Check the connection and try again.' : err.message;
+    } finally {
+      button.disabled = false;
     }
   });
   const s = session();

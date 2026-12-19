@@ -12,6 +12,8 @@ const state = {
   admin: false, sessionId: null, pickKey: '',
 };
 const captureNow = $('captureNow');
+const nowBlock = $('nowBlock');
+const offlineBadge = $('offlineBadge');
 const captureStatus = $('captureStatus');
 const markBtn = $('markBtn');
 const spanBtn = $('spanBtn');
@@ -23,11 +25,35 @@ function setEnabled(enabled) {
   for (const b of [markBtn, spanBtn, ...catBtns]) b.disabled = !enabled;
 }
 
+/** Where the page stands: live (a fresh report), idle (nothing playing) or offline (cannot reach the server). */
+function setNow(text, nowState) {
+  captureNow.textContent = text;
+  nowBlock.dataset.state = nowState;
+  offlineBadge.hidden = nowState !== 'offline';
+}
+
+/** Start span, or End span while one is open (pressed, with a recording dot). */
+function setSpanOpen(open) {
+  spanBtn.textContent = open ? 'End span' : 'Start span';
+  spanBtn.classList.toggle('open', open);
+  spanBtn.setAttribute('aria-pressed', String(open));
+}
+
+const piece = (tag, cls, text) => {
+  const el = document.createElement(tag);
+  el.className = cls;
+  el.textContent = text;
+  return el;
+};
+
 function renderRecent() {
+  // One row per press: when, what, and whether the server has it.
   $('captureList').replaceChildren(...recent.slice(-5).reverse().map(({ c, sent }) => {
     const li = document.createElement('li');
     const when = c.kind === 'span' ? `${fmt(c.atMs)}–${fmt(c.endAtMs ?? c.atMs)}` : `≈${fmt(c.atMs)}`;
-    li.textContent = `${when} · ${label(c.category)} · ${sent}`;
+    const state = piece('span', 'sent', sent);
+    state.dataset.state = sent === 'sent' ? 'sent' : sent.startsWith('refused') ? 'refused' : 'waiting';
+    li.append(piece('time', 'mono', when), ' ', piece('span', 'cat-name', label(c.category)), ' ', state);
     return li;
   }));
 }
@@ -137,7 +163,7 @@ for (const b of catBtns) {
     if (state.spanStart) {
       // While a span is open, a category names the span instead of saving a separate moment.
       state.spanCategory = category;
-      captureStatus.textContent = `Span started at ${fmt(state.spanStart.atMs)} · ${label(category)}. Tap End when it is over.`;
+      captureStatus.textContent = `Span started at ${fmt(state.spanStart.atMs)}, ${label(category)}. Tap End span when it is over.`;
       return;
     }
     const now = Date.now();
@@ -151,16 +177,14 @@ spanBtn.addEventListener('click', () => {
   if (!state.spanStart) {
     state.spanStart = estimate(state.report, now);
     state.spanCategory = undefined;
-    spanBtn.textContent = 'End';
-    spanBtn.classList.add('open');
-    captureStatus.textContent = `Span started at ${fmt(state.spanStart.atMs)}. Tap a category if you like, then End.`;
+    setSpanOpen(true);
+    captureStatus.textContent = `Span started at ${fmt(state.spanStart.atMs)}. Tap a category if you like, then End span.`;
     return;
   }
   const capture = spanCapture(state.spanStart, state.report, now, newCaptureRef(now), state.spanCategory);
   state.spanStart = null;
   state.spanCategory = undefined;
-  spanBtn.textContent = 'Start';
-  spanBtn.classList.remove('open');
+  setSpanOpen(false);
   void record(capture);
 });
 
@@ -218,8 +242,7 @@ $('sessionPick').addEventListener('change', (e) => {
   if (state.spanStart) {
     state.spanStart = null;
     state.spanCategory = undefined;
-    spanBtn.textContent = 'Start';
-    spanBtn.classList.remove('open');
+    setSpanOpen(false);
     captureStatus.textContent = 'Switched TV. The open span was dropped.';
   }
   void poll();
@@ -242,9 +265,9 @@ async function poll() {
     const active = pickSession(playing, own);
     if (!active || !state.serverRef) {
       state.report = null;
-      captureNow.textContent = state.admin
+      setNow(state.admin
         ? 'Nothing is playing in the household. Start a movie on the TV.'
-        : 'Nothing is playing on your account. Start a movie on the TV.';
+        : 'Nothing is playing on your account. Start a movie on the TV.', 'idle');
       setEnabled(false);
       return;
     }
@@ -262,14 +285,15 @@ async function poll() {
       paused: active.PlayState?.IsPaused ?? false,
     };
     state.reportSeenAt = polledAt;
-    captureNow.textContent = `${active.NowPlayingItem.Name}, ${fmt(estimate(state.report, polledAt).atMs)}` +
-      `${state.report.paused ? ', paused' : ''}, on ${tvName(active, own)}`;
+    setNow(`${active.NowPlayingItem.Name}, ${fmt(estimate(state.report, polledAt).atMs)}` +
+      `${state.report.paused ? ', paused' : ''}, on ${tvName(active, own)}`, 'live');
     setEnabled(true);
     document.body.dataset.playing = itemId;
   } catch {
     // Offline or the server is restarting: keep the last report for a while so a press still lands in the outbox.
     if (!live()) setEnabled(false);
-    captureNow.textContent = state.report ? `${captureNow.textContent.replace(/ \(offline\)$/, '')} (offline)` : 'Cannot reach the server.';
+    // The last known title stays; the Offline badge says the server cannot be reached right now.
+    setNow(state.report ? captureNow.textContent : 'Cannot reach the server.', 'offline');
   }
   await flush();
 }

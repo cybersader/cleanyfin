@@ -6,34 +6,79 @@
 <body>
 <div id="CleanyfinConfigPage" data-role="page" class="page type-interior pluginConfigurationPage"
      data-controller="__plugin/cleanyfinConfigPage.js">
+    <style>
+        /* Scoped to this page and drawn from the active Jellyfin theme's own text colour, so it fits every theme. */
+        #CleanyfinConfigPage .cf-links { display: flex; flex-wrap: wrap; gap: 0.6em; margin: 0 0 1.2em; }
+        #CleanyfinConfigPage .cf-links .emby-button { margin: 0; }
+        #CleanyfinConfigPage .cf-phone {
+            display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 1.25em;
+            margin: 0 0 1.25em; padding: 1em; border-radius: 12px;
+            border: 1px solid rgba(128, 128, 128, 0.35);
+            border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+        }
+        #CleanyfinConfigPage .cf-phone > [hidden] + div { grid-column: 1 / -1; }
+        #CleanyfinConfigPage .cf-qr-frame { padding: 8px; border-radius: 14px; background: #1c1c1c; line-height: 0; }
+        #CleanyfinConfigPage .cf-qr { padding: 12px; border-radius: 10px; background: #fff; line-height: 0; }
+        #CleanyfinConfigPage .cf-qr svg { display: block; width: clamp(160px, 38vw, 192px); height: auto; shape-rendering: crispEdges; }
+        #CleanyfinConfigPage .cf-phone h3 { margin: 0 0 0.3em; }
+        #CleanyfinConfigPage .cf-phone .fieldDescription { margin: 0 0 0.8em; }
+        #CleanyfinConfigPage .cf-url-row { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0.6em; }
+        #CleanyfinConfigPage .cf-url {
+            flex: 1 1 14em; min-width: 0; display: flex; align-items: center; padding: 0.55em 0.8em; border-radius: 8px;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 1.05em;
+            overflow-wrap: anywhere; word-break: break-word; user-select: all;
+            background: rgba(128, 128, 128, 0.12); background: color-mix(in srgb, currentColor 7%, transparent);
+            border: 1px solid rgba(128, 128, 128, 0.35); border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+        }
+        #CleanyfinConfigPage .cf-url-row .emby-button { margin: 0; flex: none; }
+        #CleanyfinConfigPage .cf-copy-status { min-height: 1.4em; margin: 0.4em 0 0.6em; opacity: 0.85; }
+        #CleanyfinConfigPage .cf-about { margin: 0 0 1.5em; }
+        #CleanyfinConfigPage .cf-about p { margin: 0 0 0.3em; }
+        #CleanyfinConfigPage details.cf-advanced {
+            margin: 0 0 1.5em; padding: 0.6em 1em; border-radius: 10px;
+            border: 1px solid rgba(128, 128, 128, 0.35); border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+        }
+        #CleanyfinConfigPage details.cf-advanced > summary { cursor: pointer; padding: 0.4em 0; font-weight: 500; }
+        #CleanyfinConfigPage details.cf-advanced[open] > summary { margin-bottom: 0.8em; }
+        #CleanyfinConfigPage .cf-error {
+            margin: 0 0 1em; padding: 0.7em 1em; border-radius: 8px;
+            border: 1px solid rgba(220, 80, 60, 0.6); background: rgba(220, 80, 60, 0.12);
+        }
+        #CleanyfinConfigPage summary:focus-visible, #CleanyfinConfigPage .cf-url:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+        @media (max-width: 520px) {
+            #CleanyfinConfigPage .cf-phone { grid-template-columns: minmax(0, 1fr); justify-items: start; }
+            #CleanyfinConfigPage .cf-links .emby-button { flex: 1 1 100%; text-align: center; }
+        }
+    </style>
     <div data-role="content">
         <div class="content-primary">
             <div class="verticalSection">
                 <h2 class="sectionTitle">Household marking</h2>
-                <p>
+                <div class="cf-links">
                     <a is="emby-linkbutton" class="raised button-submit emby-button" id="CleanyfinCaptureLink" href="/Cleanyfin/marking/capture" target="_blank" rel="noopener">Mark while watching (phone)</a>
                     <a is="emby-linkbutton" class="raised emby-button" id="CleanyfinReviewLink" href="/Cleanyfin/marking/review" target="_blank" rel="noopener">Review and publish marks</a>
-                </p>
-                <div id="CleanyfinPhoneBox" style="display:flex;flex-wrap:wrap;align-items:center;gap:1.2em;margin:1em 0;padding:1em;border:1px solid rgba(128,128,128,0.35);border-radius:8px;">
-                    <div id="CleanyfinQr" style="background:#fff;padding:0;line-height:0;border-radius:4px;"></div>
-                    <div style="flex:1 1 16em;min-width:0;">
-                        <h3 style="margin:0 0 0.4em;">Open on your phone</h3>
-                        <div class="fieldDescription" style="margin:0 0 0.6em;">Point your phone camera at the code, or type this address:</div>
-                        <div style="margin:0 0 0.6em;font-size:1.15em;"><code id="CleanyfinPhoneUrl" style="word-break:break-all;user-select:all;">/cleanyfin</code></div>
-                        <button is="emby-button" type="button" class="raised emby-button" id="CleanyfinCopyLink"><span>Copy phone link</span></button>
-                        <span id="CleanyfinCopyStatus" aria-live="polite" style="margin-left:0.6em;"></span>
-                        <div class="fieldDescription" style="margin-top:0.6em;">On the phone, add it to the home screen for 1-tap marking. Review on a computer at <code id="CleanyfinReviewUrl">/cleanyfin/review</code>.</div>
+                </div>
+                <div id="CleanyfinPhoneBox" class="cf-phone">
+                    <div id="CleanyfinQrFrame" class="cf-qr-frame"><div id="CleanyfinQr" class="cf-qr"></div></div>
+                    <div>
+                        <h3>Open on your phone</h3>
+                        <div class="fieldDescription">Point your phone camera at the code, or type this address:</div>
+                        <div class="cf-url-row">
+                            <code id="CleanyfinPhoneUrl" class="cf-url" tabindex="0">/cleanyfin</code>
+                            <button is="emby-button" type="button" class="raised emby-button" id="CleanyfinCopyLink"><span>Copy</span></button>
+                        </div>
+                        <div id="CleanyfinCopyStatus" class="cf-copy-status" aria-live="polite"></div>
+                        <div class="fieldDescription">Add it to the phone's home screen for 1-tap marking. Review on a computer at <code id="CleanyfinReviewUrl">/cleanyfin/review</code>.</div>
                     </div>
                 </div>
-                <div class="fieldDescription">
-                    Mark moments from your phone while a movie plays, then review and publish them. Published skip and cut
-                    marks become native Jellyfin Media Segments for that movie. These are best-effort cooperative skips: the
-                    player decides whether to skip, and Wholphin checks about every 500 ms, so a short moment can show before
-                    the jump. In Wholphin, turn on skipping for the segment type chosen below (for the default, "Skip
-                    Commercials"). Mute and note-only marks are never sent as skips.
+                <div class="fieldDescription cf-about">
+                    <p>Published skip and cut marks become native Jellyfin Media Segments for that movie.</p>
+                    <p>Skips are best-effort: the player decides, and Wholphin checks about every 500 ms, so a short moment can show.</p>
+                    <p>In Wholphin, turn on skipping for the segment type below. Mute and note-only marks are never sent as skips.</p>
                 </div>
             </div>
             <form id="CleanyfinConfigForm">
+                <div id="CleanyfinConfigError" class="cf-error" role="alert" hidden></div>
                 <div class="selectContainer">
                     <label class="selectLabel" for="SegmentType">Segment type for skips</label>
                     <select id="SegmentType" name="SegmentType" is="emby-select">
@@ -46,20 +91,23 @@
                     </select>
                     <div class="fieldDescription">Jellyfin has no content-filter segment type, so skips borrow one. Pick a type your player is set to skip automatically.</div>
                 </div>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="ApiBaseUrl">cleanyfin hub URL (optional)</label>
-                    <input id="ApiBaseUrl" name="ApiBaseUrl" type="url" is="emby-input" />
-                    <div class="fieldDescription">e.g. http://localhost:8080, the cleanyfin server that holds crowdsourced segments. Leave blank to use your household's own marks only, with no hub lookups.</div>
-                </div>
-                <div class="inputContainer">
-                    <div class="fieldDescription">Segments are signed with each Jellyfin user's own key; the hub records that key's id (<code>ed25519:…</code>) as the submitter. A signed-in user can read theirs at <code>/Cleanyfin/SigningIdentity</code>. The keys are derived from a private file in this server's plugin data and are never shown here.</div>
-                </div>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="SegmentCategories">Categories to skip (optional)</label>
-                    <input id="SegmentCategories" name="SegmentCategories" type="text" is="emby-input" />
-                    <div class="fieldDescription">Comma-separated, e.g. nudity,sex_scene,gore. Applies to household and hub marks. Leave empty to use every category.</div>
-                </div>
-                <button is="emby-button" type="submit" class="raised button-submit block">
+                <details class="cf-advanced">
+                    <summary>Advanced: hub sync and category filter</summary>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="ApiBaseUrl">cleanyfin hub URL (optional)</label>
+                        <input id="ApiBaseUrl" name="ApiBaseUrl" type="url" is="emby-input" />
+                        <div class="fieldDescription">e.g. http://localhost:8080, the cleanyfin server that holds crowdsourced segments. Leave blank to use your household's own marks only, with no hub lookups.</div>
+                    </div>
+                    <div class="inputContainer">
+                        <div class="fieldDescription">Segments are signed with each Jellyfin user's own key; the hub records that key's id (<code>ed25519:…</code>) as the submitter. A signed-in user can read theirs at <code>/Cleanyfin/SigningIdentity</code>. The keys are derived from a private file in this server's plugin data and are never shown here.</div>
+                    </div>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="SegmentCategories">Categories to skip (optional)</label>
+                        <input id="SegmentCategories" name="SegmentCategories" type="text" is="emby-input" />
+                        <div class="fieldDescription">Comma-separated, e.g. nudity,sex_scene,gore. Applies to household and hub marks. Leave empty to use every category.</div>
+                    </div>
+                </details>
+                <button is="emby-button" type="submit" id="CleanyfinSave" class="raised button-submit block">
                     <span>Save</span>
                 </button>
             </form>
@@ -272,9 +320,8 @@
             document.querySelector('#CleanyfinPhoneUrl').textContent = url;
             document.querySelector('#CleanyfinReviewUrl').textContent = cleanyfinAbsolute('cleanyfin/review');
             var svg = CleanyfinQr.svg(url, 176);
-            var box = document.querySelector('#CleanyfinQr');
-            box.innerHTML = svg || '';
-            box.style.display = svg ? '' : 'none';
+            document.querySelector('#CleanyfinQr').innerHTML = svg || '';
+            document.querySelector('#CleanyfinQrFrame').hidden = !svg;
         }
         function cleanyfinCopy(text) {
             if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
@@ -292,15 +339,31 @@
                 if (ok) resolve(); else reject(new Error('copy failed'));
             });
         }
+        var cleanyfinCopyTimer = null;
         document.querySelector('#CleanyfinCopyLink').addEventListener('click', function () {
             var status = document.querySelector('#CleanyfinCopyStatus');
+            clearTimeout(cleanyfinCopyTimer);
             cleanyfinCopy(document.querySelector('#CleanyfinPhoneUrl').textContent).then(function () {
                 status.textContent = 'Copied';
             }, function () {
                 status.textContent = 'Select the address above to copy it';
             });
-            setTimeout(function () { status.textContent = ''; }, 2500);
+            cleanyfinCopyTimer = setTimeout(function () { status.textContent = ''; }, 2500);
         });
+        /** Shows (or with no text, clears) the inline error above the form. */
+        function cleanyfinError(text) {
+            var box = document.querySelector('#CleanyfinConfigError');
+            box.textContent = text || '';
+            box.hidden = !text;
+        }
+        function cleanyfinReason(err) {
+            var status = err && (err.status || (err.response && err.response.status));
+            return status ? ' (HTTP ' + status + ')' : '';
+        }
+        // Wraps a call that may throw before returning a promise, so every failure lands in .catch.
+        function cleanyfinCall(fn) {
+            return new Promise(function (resolve) { resolve(fn()); });
+        }
         document.querySelector('#CleanyfinConfigPage').addEventListener('viewshow', function () {
             // Respect a server base URL (reverse proxy prefix) when linking to the marking pages.
             if (window.ApiClient && ApiClient.getUrl) {
@@ -308,24 +371,41 @@
                 document.querySelector('#CleanyfinReviewLink').href = ApiClient.getUrl('Cleanyfin/marking/review');
             }
             cleanyfinShowPhoneLink();
+            cleanyfinError('');
             Dashboard.showLoadingMsg();
-            ApiClient.getPluginConfiguration(CleanyfinPluginId).then(function (config) {
+            cleanyfinCall(function () { return ApiClient.getPluginConfiguration(CleanyfinPluginId); }).then(function (config) {
                 document.querySelector('#ApiBaseUrl').value = config.ApiBaseUrl || '';
                 document.querySelector('#SegmentCategories').value = config.SegmentCategories || '';
                 document.querySelector('#SegmentType').value = config.SegmentType || 'Commercial';
+            }).catch(function (err) {
+                cleanyfinError('Could not load the Cleanyfin settings' + cleanyfinReason(err) + '. Check that the server is reachable, then reopen this page.');
+            }).then(function () {
+                // Always, success or failure: never leave the dashboard behind a loading overlay.
                 Dashboard.hideLoadingMsg();
             });
         });
+        var cleanyfinSaving = false;
         document.querySelector('#CleanyfinConfigForm').addEventListener('submit', function (e) {
             e.preventDefault();
+            if (cleanyfinSaving) return false;
+            cleanyfinSaving = true;
+            var save = document.querySelector('#CleanyfinSave');
+            save.disabled = true;
+            cleanyfinError('');
             Dashboard.showLoadingMsg();
-            ApiClient.getPluginConfiguration(CleanyfinPluginId).then(function (config) {
+            cleanyfinCall(function () { return ApiClient.getPluginConfiguration(CleanyfinPluginId); }).then(function (config) {
                 config.ApiBaseUrl = document.querySelector('#ApiBaseUrl').value.trim();
                 config.SegmentCategories = document.querySelector('#SegmentCategories').value;
                 config.SegmentType = document.querySelector('#SegmentType').value;
-                ApiClient.updatePluginConfiguration(CleanyfinPluginId, config).then(function (result) {
-                    Dashboard.processPluginConfigurationUpdateResult(result);
-                });
+                return ApiClient.updatePluginConfiguration(CleanyfinPluginId, config);
+            }).then(function (result) {
+                Dashboard.processPluginConfigurationUpdateResult(result);
+            }).catch(function (err) {
+                cleanyfinError('Settings were not saved' + cleanyfinReason(err) + '. Check that the server is reachable and try again.');
+            }).then(function () {
+                cleanyfinSaving = false;
+                save.disabled = false;
+                Dashboard.hideLoadingMsg();
             });
             return false;
         });

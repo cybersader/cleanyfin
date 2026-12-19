@@ -226,7 +226,7 @@ function render() {
   const readout = $('frameReadout');
   if (state.frame != null && state.fps) {
     const ms = frameStart(state.frame);
-    readout.textContent = `frame ${state.frame} · ${fmt(ms, true)} source`;
+    readout.textContent = `frame ${state.frame}, ${fmt(ms, true)} source`;
     readout.dataset.frame = String(state.frame);
     readout.dataset.ms = String(Math.floor(ms));
   }
@@ -244,6 +244,9 @@ function render() {
   cut.disabled = standard;
   if (standard && $('action').value === 'cut') $('action').value = 'skip';
   $('typedBounds').hidden = !standard;
+  // Typed bounds replace the read-only values on screen; the values stay in the page for assistive tech and tests.
+  $('inMs').classList.toggle('sr-only', standard);
+  $('outMs').classList.toggle('sr-only', standard);
   $('startEdit').disabled = $('endEdit').disabled = !refine;
   for (const [id, ms] of [['startEdit', state.inMs], ['endEdit', state.outMs]]) {
     if (document.activeElement !== $(id)) $(id).value = ms == null ? '' : fmt(ms, true);
@@ -256,28 +259,49 @@ function render() {
   $('acceptBtn').hidden = !state.me?.mayReview;
   $('rejectBtn').hidden = !state.me?.mayReview;
   $('publishBtn').hidden = !state.me?.mayReview;
+  $('publishSection').hidden = !state.me?.mayReview;
   $('publishBtn').disabled = !state.detail?.binding;
   $('inMs').textContent = state.inMs == null ? '–' : `${fmt(state.inMs, true)} (${state.inMs} ms)`;
   $('outMs').textContent = state.outMs == null ? '–' : `${fmt(state.outMs, true)} (${state.outMs} ms)`;
   const m = state.mark;
-  $('markTitle').textContent = m ? `${m.ref.slice(0, 13)}… rev ${m.rev} · ${m.state}${m.boundsSource === 'capture-window' ? ' · rough' : ''}` : '(choose a mark)';
+  $('markTitle').textContent = m ? `${m.ref.slice(0, 13)}… rev ${m.rev}, ${m.state}${m.boundsSource === 'capture-window' ? ', rough' : ''}` : '(choose a mark)';
   if (!m && state.captureRef) $('markTitle').textContent = '(new mark from a phone capture)';
   document.body.dataset.refine = refine ? '1' : '0';
 }
 
-function li(text, buttons = [], onClick) {
+const piece = (tag, cls, text, dataState) => {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  el.textContent = text;
+  if (dataState) el.dataset.state = dataState;
+  return el;
+};
+
+/** Enter or Space on a focused row does what a click does, and never reaches the page shortcuts. */
+function pickable(el, onPick) {
+  el.tabIndex = 0;
+  el.addEventListener('keydown', (e) => {
+    if (e.target !== el || (e.key !== 'Enter' && e.key !== ' ')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onPick();
+  });
+}
+
+/** A list row: the first span holds the row's words (space-separated pieces), then any row buttons. */
+function li(pieces, buttons = [], onClick) {
   const el = document.createElement('li');
   const span = document.createElement('span');
-  span.textContent = text;
+  pieces.filter(Boolean).forEach((p, i) => { if (i) span.append(' '); span.append(p); });
   el.append(span);
   for (const [label, fn, cls] of buttons) {
     const b = document.createElement('button');
     b.textContent = label;
-    b.className = `small ${cls ?? 'secondary'}`;
+    b.className = `small ${cls ?? ''}`.trim();
     b.addEventListener('click', (e) => { e.stopPropagation(); void fn(); });
     el.append(b);
   }
-  if (onClick) { el.classList.add('pick'); el.addEventListener('click', onClick); }
+  if (onClick) { el.classList.add('pick'); el.addEventListener('click', onClick); pickable(el, onClick); }
   return el;
 }
 
@@ -289,21 +313,31 @@ function renderLists() {
     const go = () => (standardMode() ? seedFromCapture(c, state.me.mayMark) : showFrame(frameAt(Math.max(0, c.atMs - c.window.beforeMs))));
     const buttons = [['Go', go]];
     if (state.me.mayMark) buttons.push(['Draft mark', () => draft(c.ref)]);
-    return li(`${at} · ${c.category ?? 'no category'}${c.clock.kind === 'filtered' ? ' · filtered clock' : ''} · ${c.author.slice(8, 16)}`, buttons);
+    return li([
+      piece('time', 'mono', at),
+      piece('span', 'what', `${c.category ?? 'no category'}${c.clock.kind === 'filtered' ? ', filtered clock' : ''}`),
+      piece('span', 'by', c.author.slice(8, 16)),
+    ], buttons);
   }));
-  // On standard timing, clicking a capture sets start and end from it.
+  // On standard timing, clicking a capture (or Enter / Space on it) sets start and end from it.
   for (const [i, c] of d.captures.entries()) {
     const el = $('captures').children[i];
+    const pick = () => { if (standardMode()) seedFromCapture(c, state.me.mayMark); };
     el.dataset.ref = c.ref;
     el.classList.toggle('pick', standardMode());
     el.classList.toggle('selected', state.captureRef === c.ref && !state.mark);
-    el.addEventListener('click', () => { if (standardMode()) seedFromCapture(c, state.me.mayMark); });
+    el.addEventListener('click', pick);
+    if (standardMode()) pickable(el, pick);
   }
   $('markCount').textContent = String(d.marks.length);
   $('marks').replaceChildren(...d.marks.map((m) => {
-    const what = m.category ? `${m.category}${m.subcategory ? ` (${m.subcategory})` : ''} · sev ${m.severity} · ${m.action}` : 'not classified';
-    const el = li(`${fmt(m.startMs, true)}–${fmt(m.endMs, true)} · ${what} · ${m.state}${m.boundsSource === 'capture-window' ? ' · rough' : ''}${m.fileChanged ? ' · FILE CHANGED, review again' : ''}`,
-      [], () => select(m.ref));
+    const what = m.category ? `${m.category}${m.subcategory ? ` (${m.subcategory})` : ''}, severity ${m.severity}, ${m.action}` : 'not classified';
+    const el = li([
+      piece('time', 'mono', `${fmt(m.startMs, true)}–${fmt(m.endMs, true)}`),
+      piece('span', 'what', what),
+      piece('span', 'pill', m.boundsSource === 'capture-window' ? `${m.state}, rough` : m.state, m.state),
+      m.fileChanged ? piece('span', 'flag', 'FILE CHANGED, review again') : null,
+    ], [], () => select(m.ref));
     el.dataset.ref = m.ref;
     if (state.mark?.ref === m.ref) el.classList.add('selected');
     return el;
@@ -438,7 +472,7 @@ async function publish() {
 
 // ---------------- wiring ----------------
 
-$('category').replaceChildren(new Option('(choose)', ''), ...CORE.map((c, i) => new Option(`${i + 1} · ${c.replace('_', ' ')}`, c)));
+$('category').replaceChildren(new Option('(choose)', ''), ...CORE.map((c, i) => new Option(`${i + 1}. ${c.replace('_', ' ')}`, c)));
 $('backFrame').addEventListener('click', () => stepFrame(-1));
 $('fwdFrame').addEventListener('click', () => stepFrame(1));
 $('back100').addEventListener('click', () => nudgeBy(-100));
@@ -478,8 +512,19 @@ function follow(_, meta) {
 }
 if (HAS_FRAME_CALLBACK) video.requestVideoFrameCallback(follow);
 
+// Page shortcuts never take a key meant for a focused control, a disclosure or the sign-in form.
+const OWN_KEYS = 'input, textarea, select, button, a[href], summary, [contenteditable]:not([contenteditable="false"])';
+function shortcutTarget(e) {
+  const t = e.target;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return false;
+  if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement ||
+      t instanceof HTMLButtonElement || t instanceof HTMLAnchorElement) return false;
+  if (t instanceof Element && (t.closest(OWN_KEYS) || t.isContentEditable)) return false;
+  return Boolean(state.me && session()) && $('login').hidden;
+}
+
 document.addEventListener('keydown', (e) => {
-  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!shortcutTarget(e)) return;
   const k = e.key;
   const acts = {
     ',': () => stepFrame(-1), '.': () => stepFrame(1),
@@ -503,7 +548,7 @@ async function showTestPlayback() {
   $('testStatus').textContent = !enabled ? 'Off.' : reports.length ? 'On for the measured layouts below only.' : 'On. No measured layouts are available.';
   $('testReports').replaceChildren(...reports.map(r => {
     const li = document.createElement('li');
-    li.textContent = `${r.layout} · ${r.player}. Silence: ${r.silence}; pop: ${r.pop}; picture: ${r.picture}; sync: ${r.sync}; kept sound lost: ${r.loss}.`;
+    li.textContent = `${r.layout}, ${r.player}. Silence: ${r.silence}; pop: ${r.pop}; picture: ${r.picture}; sync: ${r.sync}; kept sound lost: ${r.loss}.`;
     return li;
   }));
 }
@@ -521,7 +566,7 @@ loginForm('Browser', async () => {
   const me = await marking('me');
   if (me.status !== 200) { status(`Cannot use marking (${me.refusal ?? me.status}).`, 'refused'); return; }
   state.me = me.body;
-  $('who').textContent = `${session()?.name ?? ''} · ${me.body.roles.join(', ') || 'no role'}`;
+  $('who').replaceChildren(session()?.name ?? '', ' ', piece('span', 'pill', me.body.roles.join(', ') || 'no role'));
   await showTestPlayback();
   await loadTiming();
   const items = await marking('items');
