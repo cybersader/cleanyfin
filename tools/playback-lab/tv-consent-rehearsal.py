@@ -20,7 +20,7 @@ from tv_combined import CombinedCapture
 from tv_internal import Paths
 
 
-def observe(verify_callback=False):
+def observe(verify_callback=False,agent_consent=False):
     spec=importlib.util.spec_from_file_location('tv_guest_harness',HERE/'tv-harness.py');h=importlib.util.module_from_spec(spec);spec.loader.exec_module(h)
     report={'mode':'private-consent-callback' if verify_callback else 'private-consent-observation','consentClicked':False,'playback':False}
     out=HERE.parents[1]/'delivery/evidence/runs'/('tv-consent-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+secrets.token_hex(5));out.mkdir()
@@ -47,7 +47,12 @@ def observe(verify_callback=False):
             if not image.startswith(b'\x89PNG\r\n\x1a\n') or len(image)>10_000_000:raise ValueError('no bounded private screenshot')
             (out/'stock-prompt.png').write_bytes(image)
             if verify_callback:
-                cap.approve_private(h,tv);report['consentClicked']=True
+                if agent_consent:
+                    tv.agent_consent=True
+                    tv.transport.approve_projection(ui,tv.capture_helper_label)
+                    report['verifiedAgentTap']=True
+                else:cap.approve_private(h,tv)
+                report['consentClicked']=True
                 ready=h.eventually(lambda:(r if (r:=call('status').decode().split())[:1]==['ready'] else None),20,'no fresh projection callback')
                 if len(ready)!=8 or ready[2:5]!=['48000','2','2']:raise ValueError('capture not initialized after callback')
                 report['freshProjectionCallback']=True;report['rateHz']=48000;report['channels']=2;call('finish')
@@ -63,4 +68,6 @@ def observe(verify_callback=False):
 
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--verify-callback',action='store_true');observe(parser.parse_args().verify_callback)
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--verify-callback',action='store_true')
+    parser.add_argument('--agent-consent',action='store_true',help='exercise the guarded button tap and verify callback')
+    args=parser.parse_args();observe(args.verify_callback or args.agent_consent,args.agent_consent)

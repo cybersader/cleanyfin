@@ -62,6 +62,35 @@ def lan_address(text, label):
     return f'{ip}:{port}'
 
 
+def pair_file(path):
+    """Consume one owner-only JSON record. Never report parser input or a path."""
+    import json
+    import stat
+    from adb_lab import endpoint
+    try:
+        path = Path(path)
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+            meta = os.fstat(stream.fileno())
+            if not (stat.S_ISREG(meta.st_mode) and meta.st_uid == os.getuid() and meta.st_nlink == 1
+                    and stat.S_IMODE(meta.st_mode) == 0o600 and os.path.samestat(meta, path.lstat())):
+                raise ValueError
+            path.unlink()  # only this descriptor survives, including on malformed input
+            raw = stream.read(1025)
+        if len(raw) > 1024:raise ValueError
+        def fields(pairs):
+            if len(pairs) != 3:raise ValueError
+            return dict(pairs)
+        row = json.loads(raw.decode('utf-8'), object_pairs_hook=fields)
+        if not (isinstance(row, dict) and set(row) == {'pair_endpoint','code','connect_endpoint'}
+                and all(isinstance(v, str) for v in row.values())):raise ValueError
+        pair, code, address = row['pair_endpoint'], row['code'], row['connect_endpoint']
+        first, second = endpoint(pair), endpoint(address)
+        if first[0] != second[0] or first == second or not re.fullmatch('[0-9]{6}', code):raise ValueError
+        return pair.strip(), code, address.strip()
+    except (OSError, ValueError, TypeError, RecursionError):
+        raise ValueError('Expected a private, single-use mode-0600 Wireless debugging JSON file') from None
+
+
 def connection(env, ask, ask_secret):
     """Pairing address, pairing code and debugging address: from env for this run, else prompted."""
     pair = env.get('CLEANYFIN_TV_PAIR') or ask('Pairing IP address & port (from "Pair device with pairing code"): ')
