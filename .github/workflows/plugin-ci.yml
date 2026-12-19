@@ -1,5 +1,6 @@
 # CI gate for the Jellyfin plugin (plugin/).
-# Restores + builds the C# plugin against Jellyfin.Controller on every change.
+# Restores + builds the C# plugin against Jellyfin.Controller on every change, then runs the
+# plugin trust-boundary tests (tests/Plugin.Tests) against the same Jellyfin line.
 name: plugin-ci
 
 on:
@@ -10,6 +11,7 @@ on:
       - 'delivery/Cleanyfin.Delivery/**'
       - 'delivery/Cleanyfin.Marking/**'
       - 'delivery/evidence/**'
+      - 'tests/Plugin.Tests/**'
       - '.github/workflows/plugin-ci.yml'
   pull_request:
     paths:
@@ -17,6 +19,7 @@ on:
       - 'delivery/Cleanyfin.Delivery/**'
       - 'delivery/Cleanyfin.Marking/**'
       - 'delivery/evidence/**'
+      - 'tests/Plugin.Tests/**'
       - '.github/workflows/plugin-ci.yml'
 
 concurrency:
@@ -52,3 +55,6 @@ jobs:
 
       - name: Build
         run: dotnet build -c Release --no-restore -p:JellyfinTarget=${{ matrix.jellyfin }}
+
+      - name: Test (provider and controller trust boundary)
+        run: dotnet test ../tests/Plugin.Tests -c Release -p:JellyfinTarget=${{ matrix.jellyfin }}

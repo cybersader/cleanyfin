@@ -25,18 +25,42 @@ The top card is the household marking path ([design](../knowledge-base/01-workin
 
 **For a household, use the page the Jellyfin plugin serves instead:** `<your Jellyfin>/Cleanyfin/marking/capture` (slice 2). It is the same card, signs in with your Jellyfin account, needs no CORS setting, and sends each press to the household store as it is taken, keeping an offline outbox. This PWA card remains as a standalone export tool; `test/plugin-capture.test.ts` keeps both builders identical. See [plugin/README](../plugin/README.md#household-marking-slice-2).
 
-`bun test` checks the capture builder.
+`bun test` checks the capture builder, session choice and request signing.
 
 ## How it works (shared-hub submission)
 
-1. Enter your **Jellyfin** server URL + an access token, and the **cleanyfin API**
-   URL + a submitter id, then **Connect**.
+1. Enter your **Jellyfin** server URL + an access token, optionally the
+   **cleanyfin API** URL, then **Connect**.
 2. The app polls Jellyfin `GET /Sessions` (header `X-Emby-Token`) once a second,
    finds the session with a `NowPlayingItem`, and shows the live position
    (`PlayState.PositionTicks / 10000` = ms).
 3. **Mark IN** / **Mark OUT** capture the current position; pick a category,
-   severity, and action; **Submit** POSTs to `{api}/api/v1/segments` with
-   `fingerprint = "jf:" + <ItemId>` — the same scheme the plugin reads.
+   severity, and action; **Submit** sends it one of two ways:
+   - **API URL set: straight to the hub, signed.** The body is serialized once
+     (`fingerprint`, `durationMs`, `startMs`, `endMs`, `category`, `severity`,
+     `action`, `submitterId`), signed with `cleanyfin-request-v1` for
+     `POST /api/v1/segments` and sent to `{api}/api/v1/segments` with
+     `X-Cleanyfin-Key`, `-Timestamp`, `-Nonce` and `-Signature`.
+   - **API URL empty: through your Jellyfin server.** `POST {jellyfin}/Cleanyfin/Segments`
+     with your `X-Emby-Token`; the plugin resolves the moviehash from the file and
+     signs as your Jellyfin user's own key.
+
+### Your signing key
+
+The hub identifies a contributor by an Ed25519 key, never by a typed name. On first
+load this browser makes a 32-byte seed (`crypto.getRandomValues`) and keeps it in
+`localStorage` (`cleanyfin.hubSigningSeed.v1`). The **signing key id**
+(`ed25519:` + 32 hex characters of SHA-256 of the public key) is shown read-only
+with **Copy** (for a moderator's `hubctl … trust`) and **New key** (starts a new
+identity; the old id and any trust it earned are no longer used from this browser).
+Clearing site data also discards the key.
+
+Signing is plain TypeScript (`src/signing.ts`: SHA-256, SHA-512 and RFC 8032
+Ed25519, no dependencies), because on a home LAN the app is often served over
+`http://192.168.x.x`, where browsers do not provide `crypto.subtle`. The tests pin it
+to the RFC 8032 vectors, NIST hash vectors, the runtime's own Ed25519 and a request
+signed by the Go reference; with `CLEANYFIN_LIVE_HUB_URL` set, `test/submit.test.ts`
+also submits to a running hub and checks that replayed and tampered copies get 401.
 
 ## Honest limits (this slice)
 
@@ -47,6 +71,8 @@ The top card is the household marking path ([design](../knowledge-base/01-workin
 - **Fingerprint is a placeholder** (`jf:` + ItemId), matching the plugin — real
   moviehash calibration (R04) is a later slice, so marks apply per Jellyfin item.
 - **Auth token** is kept only in the page (never stored); this is a minimal dev
-  tool, not a hardened client.
+  tool, not a hardened client. The signing seed *is* stored (in `localStorage`), so
+  anything able to run script on this origin can sign as you: serve the app from its
+  own origin.
 - No service worker / icons yet — it's a "PWA" in the installable-manifest sense
   only for now.

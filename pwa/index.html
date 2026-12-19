@@ -35,14 +35,23 @@
       <label>Jellyfin server URL <input id="jfBase" type="url" placeholder="http://localhost:8096" /></label>
       <label>Jellyfin API token <input id="jfToken" type="password" placeholder="access token / API key" /></label>
       <label>Household server name <input id="serverRef" type="text" value="home" /></label>
-      <label>cleanyfin API URL <input id="apiBase" type="url" placeholder="http://localhost:8080" /></label>
-      <label>Your submitter id <input id="submitterId" type="text" placeholder="pseudonymous-id" /></label>
+      <label>cleanyfin API URL <input id="apiBase" type="url" placeholder="empty: submit through your Jellyfin server" /></label>
+      <label>Your signing key id <input id="keyId" class="mono" type="text" readonly aria-describedby="keyHint" /></label>
+      <div class="row">
+        <button id="copyKeyBtn" type="button" class="secondary">Copy</button>
+        <button id="newKeyBtn" type="button" class="secondary">New key</button>
+      </div>
+      <p id="keyStatus" class="status" aria-live="polite"></p>
+      <p id="keyHint" class="hint">With an API URL, segments go straight to that hub, signed with this browser's own key, and the hub records the key id above as the submitter. Leave the API URL empty to submit through your Jellyfin server, which signs as your Jellyfin user.</p>
       <button id="connectBtn">Connect</button>
       <p id="status" class="status"></p>
     </section>
 
     <section class="card">
       <h2>2 · Now playing</h2>
+      <label id="sessionPickRow" hidden>Which TV are you watching?
+        <select id="sessionPick"></select>
+      </label>
       <p id="nowPlaying" class="mono">— (connect to a session that is playing something) —</p>
       <p>Position: <span id="position" class="mono">0.000</span> s</p>
     </section>

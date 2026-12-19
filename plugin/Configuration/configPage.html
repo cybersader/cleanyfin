@@ -15,8 +15,12 @@
                     <div class="fieldDescription">e.g. http://localhost:8080 — the cleanyfin server that holds the crowdsourced segments.</div>
                 </div>
                 <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="SubmitterId">Submitter id (optional)</label>
-                    <input id="SubmitterId" name="SubmitterId" type="text" is="emby-input" />
+                    <div class="fieldDescription">Segments are signed with each Jellyfin user's own key; the hub records that key's id (<code>ed25519:…</code>) as the submitter. A signed-in user can read theirs at <code>/Cleanyfin/SigningIdentity</code>. The keys are derived from a private file in this server's plugin data and are never shown here.</div>
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="SegmentCategories">Categories to skip (optional)</label>
+                    <input id="SegmentCategories" name="SegmentCategories" type="text" is="emby-input" />
+                    <div class="fieldDescription">Comma-separated, e.g. nudity,sex_scene,gore. Leave empty to use every category.</div>
                 </div>
                 <button is="emby-button" type="submit" class="raised button-submit block">
                     <span>Save</span>
@@ -30,7 +34,7 @@
             Dashboard.showLoadingMsg();
             ApiClient.getPluginConfiguration(CleanyfinPluginId).then(function (config) {
                 document.querySelector('#ApiBaseUrl').value = config.ApiBaseUrl || '';
-                document.querySelector('#SubmitterId').value = config.SubmitterId || '';
+                document.querySelector('#SegmentCategories').value = config.SegmentCategories || '';
                 Dashboard.hideLoadingMsg();
             });
         });
@@ -39,7 +43,7 @@
             Dashboard.showLoadingMsg();
             ApiClient.getPluginConfiguration(CleanyfinPluginId).then(function (config) {
                 config.ApiBaseUrl = document.querySelector('#ApiBaseUrl').value;
-                config.SubmitterId = document.querySelector('#SubmitterId').value;
+                config.SegmentCategories = document.querySelector('#SegmentCategories').value;
                 ApiClient.updatePluginConfiguration(CleanyfinPluginId, config).then(function (result) {
                     Dashboard.processPluginConfigurationUpdateResult(result);
                 });
