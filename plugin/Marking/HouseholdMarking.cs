@@ -17,134 +17,6 @@ using MediaBrowser.Controller.Library;
 
 namespace Jellyfin.Plugin.Cleanyfin.Marking;
 
-/// <summary>The store could not be read as written: a broken audit chain, a removed head, or an unreadable line.</summary>
-internal sealed class StoreUnreadable(string reason, int? line = null) : Exception(reason)
-{
-    internal int? Line { get; } = line;
-}
-
-/// <summary>
-/// The household marking record (R16) in one private directory under Jellyfin's plugin configurations folder:
-/// <c>captures.jsonl</c>, <c>marks.jsonl</c> and the hash-chained <c>audit.jsonl</c>, plus <c>audit.head</c> (count and
-/// digest of the newest line) so dropping the newest lines is evident too. Everything is re-read and re-verified when
-/// the store is opened; the household service opens it for every request, so an edit on disk is noticed at once.
-/// This is evidence of accidents, not protection against whoever controls the disk.
-/// </summary>
-internal sealed class PluginMarkingStore : InMemoryMarkingStore
-{
-    private readonly string _captures, _marks, _audit, _head;
-    private long _count;
-
-    internal PluginMarkingStore(string directory)
-    {
-        ShelfStore.NoLinks(directory);
-        Directory.CreateDirectory(directory);
-        _captures = Path.Combine(directory, "captures.jsonl");
-        _marks = Path.Combine(directory, "marks.jsonl");
-        _audit = Path.Combine(directory, "audit.jsonl");
-        _head = Path.Combine(directory, "audit.head");
-        var audit = ReadLines(_audit);
-        var verified = AuditLog.Verify(audit);
-        if (!verified.Accepted)
-            throw new StoreUnreadable("AuditChainBroken", verified.Line);
-        CheckHead(audit);
-        _count = audit.Count;
-        Load(ReadLines(_captures).Select(l => Require(MarkingDocuments.ParseCapture(Encoding.UTF8.GetBytes(l)))),
-            ReadLines(_marks).Select(l => Require(MarkingDocuments.ParseMark(Encoding.UTF8.GetBytes(l)))), audit);
-    }
-
-    internal static string Head(IReadOnlyList<string> lines) => lines.Count == 0 ? AuditLog.Genesis : AuditLog.LineDigest(lines[^1]);
-
-    private void CheckHead(List<string> audit)
-    {
-        ShelfStore.NoLinks(_head);
-        if (!File.Exists(_head))
-        {
-            // A log without its recorded head means the head was removed; refuse rather than re-trust the log.
-            if (audit.Count > 0)
-                throw new StoreUnreadable("AuditHeadMissing");
-            return;
-        }
-        var parts = File.ReadAllText(_head, new UTF8Encoding(false, true)).TrimEnd('\n').Split(' ');
-        if (parts.Length != 2 || !long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var count) ||
-            count < 0 || count > audit.Count || (count == 0 ? AuditLog.Genesis : AuditLog.LineDigest(audit[(int)count - 1])) != parts[1])
-            throw new StoreUnreadable("AuditTruncated", (int)Math.Min(audit.Count + 1, int.MaxValue));
-    }
-
-    public override void AppendCapture(Capture capture)
-    {
-        lock (Gate)
-        {
-            base.AppendCapture(capture);
-            AppendLine(_captures, Encoding.UTF8.GetString(MarkingDocuments.WriteCapture(capture)));
-        }
-    }
-
-    public override void PutMark(Mark mark)
-    {
-        lock (Gate)
-        {
-            base.PutMark(mark);
-            AppendLine(_marks, Encoding.UTF8.GetString(MarkingDocuments.WriteMark(mark)));
-        }
-    }
-
-    protected override void OnAuditLine(string line)
-    {
-        AppendLine(_audit, line);
-        _count++;
-        Atomic(_head, Encoding.UTF8.GetBytes(FormattableString.Invariant($"{_count} {AuditLog.LineDigest(line)}\n")));
-    }
-
-    private static void AppendLine(string path, string line)
-    {
-        ShelfStore.NoLinks(path);
-        using var f = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read);
-        f.Write(Encoding.UTF8.GetBytes(line + "\n"));
-        f.Flush(true);
-    }
-
-    internal static void Atomic(string path, byte[] bytes)
-    {
-        ShelfStore.NoLinks(path);
-        var tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        var created = false;
-        try
-        {
-            using (var f = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                created = true;
-                f.Write(bytes);
-                f.Flush(true);
-            }
-            File.Move(tmp, path, true);
-        }
-        finally
-        {
-            if (created && File.Exists(tmp))
-                File.Delete(tmp);
-        }
-    }
-
-    internal static List<string> ReadLines(string path)
-    {
-        ShelfStore.NoLinks(path);
-        try
-        {
-            return File.Exists(path)
-                ? File.ReadAllText(path, new UTF8Encoding(false, true)).Split('\n').Where(l => l.Length > 0).ToList()
-                : [];
-        }
-        catch (DecoderFallbackException)
-        {
-            throw new StoreUnreadable("UnreadableLine");
-        }
-    }
-
-    private static T Require<T>(MarkingResult<T> result) where T : class =>
-        result.Value ?? throw new StoreUnreadable("UnreadableLine");
-}
-
 /// <summary>One request's view of the household: a freshly opened store, the governance in force and the service.</summary>
 internal sealed record MarkingSession(PluginMarkingStore Store, Governance Governance, string GovernanceSource,
     MarkingService Service, string Actor, ImmutableArray<string> Roles);
@@ -268,15 +140,26 @@ internal sealed class HouseholdMarking(IUserManager users, ILibraryManager libra
 
     internal static string BindingPrefix(string itemId) => "bind:" + itemId + ":";
 
-    /// <summary>Writes the published snapshot where the shelf resolver already reads it.</summary>
-    internal static string WriteSnapshot(string itemId, byte[] bytes)
+    /// <summary>
+    /// Where a published snapshot goes: the shelf's <c>snapshots/&lt;item&gt;.json</c>, which the shelf resolver already
+    /// reads. <see cref="MarkingService.Publish"/> stages the bytes there before its audit event and renames them into
+    /// place after it.
+    /// </summary>
+    internal static FileSnapshotTarget SnapshotTarget(string itemId)
     {
         var dir = Path.Combine(Plugin.Instance!.ShelfRoot, "snapshots");
         ShelfStore.NoLinks(dir);
         System.IO.Directory.CreateDirectory(dir);
         var path = Path.Combine(dir, itemId + ".json");
-        PluginMarkingStore.Atomic(path, bytes);
-        return path;
+        ShelfStore.NoLinks(path);
+        return new FileSnapshotTarget(path);
+    }
+
+    /// <summary>Atomically replaces a file in one of the plugin's private trees, refusing links inside that tree.</summary>
+    internal static void Atomic(string path, byte[] bytes)
+    {
+        ShelfStore.NoLinks(path);
+        PluginMarkingStore.WriteAtomic(path, bytes);
     }
 
     /// <summary>The review-page timing register: an operator file in the marking folder, else the one built in.</summary>

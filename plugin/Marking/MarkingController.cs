@@ -296,16 +296,19 @@ public sealed class MarkingController(IAuthorizationContext auth) : ControllerBa
         return h.Use(user, s =>
         {
             var rev = "home:snap:" + DateTimeOffset.UtcNow.ToString("yyyyMMdd'T'HHmmssfffffff", CultureInfo.InvariantCulture);
-            var published = s.Service.Publish(binding, s.Actor, rev, parsed.Value!.ExpiresAt);
+            // Staged before the snapshot.publish event and renamed into place after it; a failed write is a 503 and
+            // the audit record does not end on a publish that did not happen.
+            var published = s.Service.Publish(binding, s.Actor, rev, parsed.Value!.ExpiresAt,
+                HouseholdMarking.SnapshotTarget(itemId));
             if (!published.Accepted)
                 return Refuse(published.Reason!.Value);
-            HouseholdMarking.WriteSnapshot(itemId, published.Value!.Utf8);
+            var snapshot = published.Value!;
             return Json(new JsonObject
             {
                 ["snapshotRev"] = rev,
-                ["annotations"] = published.Value.Snapshot.Annotations.Length,
-                ["sha256"] = published.Value.Event.Digest,
-                ["auditSeq"] = published.Value.Event.Seq,
+                ["annotations"] = snapshot.Snapshot.Annotations.Length,
+                ["sha256"] = snapshot.Event.Digest,
+                ["auditSeq"] = snapshot.Event.Seq,
                 ["bindingRev"] = binding.BindingRev,
             });
         });

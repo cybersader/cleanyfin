@@ -27,8 +27,7 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
         Require(governance.IsSuggester(capture.Author) == (capture.Surface == "service"), MarkingRefusal.NotPermitted);
         var check = MarkingDocuments.ParseCapture(MarkingDocuments.WriteCapture(capture));
         Require(check.Accepted, check.Reason ?? MarkingRefusal.InvalidValue);
-        store.AppendCapture(capture);
-        store.AppendAudit(clock.GetUtcNow(), capture.Author, AuditTypes.CaptureAdd, capture.Ref, null);
+        store.AppendCapture(capture, clock.GetUtcNow(), capture.Author);
         return capture;
     });
 
@@ -101,8 +100,7 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
             Category = category, Subcategory = subcategory, Severity = edit.Severity, Action = edit.Action, State = Proposed,
             Provenance = latest.Provenance with { Method = "refined" }, EditedBy = actor
         });
-        store.PutMark(next);
-        store.AppendAudit(clock.GetUtcNow(), actor, AuditTypes.MarkEdit, Subject(next), next.ContentSha256);
+        store.PutMark(next, clock.GetUtcNow(), actor);
         return next;
     });
 
@@ -118,15 +116,13 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
         Require(mark.ContentSha256 == mark.ComputeContentSha256(), MarkingRefusal.DigestMismatch);
         Require(governance.Approval.SelfApproval || (mark.Provenance.By != actor && mark.EditedBy != actor),
             MarkingRefusal.SecondReviewerRequired);
-        store.PutMark(mark with { State = Accepted });
-        return store.AppendAudit(clock.GetUtcNow(), actor, AuditTypes.MarkAccept, Subject(mark), mark.ContentSha256);
+        return store.PutMark(mark with { State = Accepted }, clock.GetUtcNow(), actor);
     });
 
     public MarkingResult<AuditEvent> Reject(string markRef, int rev, string actor) => Run(() =>
     {
         var mark = Decide(markRef, rev, actor);
-        store.PutMark(mark with { State = Rejected });
-        return store.AppendAudit(clock.GetUtcNow(), actor, AuditTypes.MarkReject, Subject(mark), mark.ContentSha256);
+        return store.PutMark(mark with { State = Rejected }, clock.GetUtcNow(), actor);
     });
 
     /// <summary>Removes a mark from future snapshots. Reviewers only; the revision stays in the record.</summary>
@@ -136,16 +132,9 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
         var mark = store.FindMark(markRef) ?? throw new MarkingRejected(MarkingRefusal.UnknownMark);
         Require(mark.Rev == rev, MarkingRefusal.StaleRevision);
         Require(mark.State is Proposed or Accepted, MarkingRefusal.NotProposed);
-        store.PutMark(mark with { State = Withdrawn });
-        return store.AppendAudit(clock.GetUtcNow(), actor, AuditTypes.MarkWithdraw, Subject(mark), mark.ContentSha256);
+        return store.PutMark(mark with { State = Withdrawn }, clock.GetUtcNow(), actor);
     });
 
-    /// <summary>
-    /// Accepted marks for one binding → annotation-snapshot-v1 bytes, validated by the existing strict reader. A mark is
-    /// included only if its latest revision is accepted and the verified audit log holds a <c>mark.accept</c> for that
-    /// exact ref@rev and digest. Reviewers only. <paramref name="expiresAt"/> defaults to the household's expiry and may
-    /// not exceed it.
-    /// </summary>
     /// <summary>
     /// Open (proposed or accepted) marks on the same item that were made on a different edition than
     /// <paramref name="current"/>: the "file changed, review again" list. Marks are never moved to the new edition.
@@ -159,8 +148,16 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
         return store.LatestMarks().Where(m => m.BindingRev != current.BindingRev && m.State is Proposed or Accepted && SameItem(m));
     }
 
+    /// <summary>
+    /// Accepted marks for one binding → annotation-snapshot-v1 bytes, validated by the existing strict reader. A mark is
+    /// included only if its latest revision is accepted and the verified audit log holds a <c>mark.accept</c> for that
+    /// exact ref@rev and digest. Reviewers only. <paramref name="expiresAt"/> defaults to the household's expiry and may
+    /// not exceed it. With a <paramref name="target"/>, the bytes are staged there before the <c>snapshot.publish</c>
+    /// event and made visible after it (<see cref="ISnapshotTarget"/>); an I/O failure is rethrown, and the record never
+    /// ends on a publish that did not happen. Without one, the caller owns the bytes and their delivery.
+    /// </summary>
     public MarkingResult<PublishedSnapshot> Publish(SourceBinding binding, string actor, string snapshotRev,
-        DateTimeOffset? expiresAt = null) => Run(() =>
+        DateTimeOffset? expiresAt = null, ISnapshotTarget? target = null) => Run(() =>
     {
         Require(governance.MayReview(actor), MarkingRefusal.NotPermitted);
         Require(StrictJson.IsReference(snapshotRev), MarkingRefusal.InvalidValue);
@@ -190,8 +187,23 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
         var reread = ResolverInputReader.ParseSnapshot(bytes);
         if (!reread.Accepted)
             throw new MarkingRejected(MarkingRefusal.SnapshotInvalid, reread.Reason);
-        var e = store.AppendAudit(now, actor, AuditTypes.SnapshotPublish, snapshotRev,
-            Convert.ToHexStringLower(SHA256.HashData(bytes)));
+        var digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        // Stage first: bytes that never reached the disk are never claimed as published.
+        using var staged = target?.Stage(bytes);
+        var e = store.AppendAudit(now, actor, AuditTypes.SnapshotPublish, snapshotRev, digest);
+        if (staged is not null)
+        {
+            try
+            {
+                staged.Commit();
+            }
+            catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+            {
+                // The resolver never saw these bytes: the record must say so rather than end on the publish.
+                store.AppendAudit(Later(now), actor, AuditTypes.SnapshotPublishFailed, snapshotRev, digest);
+                throw;
+            }
+        }
         return new PublishedSnapshot(bytes, reread.Value!, e);
     });
 
@@ -248,8 +260,7 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
     {
         Require(StrictJson.IsReference(mark.Ref) && StrictJson.IsReference(mark.BindingRev), MarkingRefusal.InvalidValue);
         Require(store.FindMark(mark.Ref) is null, MarkingRefusal.DuplicateReference);
-        store.PutMark(mark);
-        store.AppendAudit(clock.GetUtcNow(), mark.EditedBy, AuditTypes.MarkCreate, Subject(mark), mark.ContentSha256);
+        store.PutMark(mark, clock.GetUtcNow(), mark.EditedBy);
         return mark;
     }
 
@@ -271,6 +282,12 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
             core = rolled.Value;
         }
         return (core ?? throw new MarkingRejected(MarkingRefusal.IncompleteMark), edit.Subcategory);
+    }
+
+    private DateTimeOffset Later(DateTimeOffset earlier)
+    {
+        var now = clock.GetUtcNow();
+        return now < earlier ? earlier : now;
     }
 
     private static Mark WithDigest(Mark mark) => mark with { ContentSha256 = mark.ComputeContentSha256() };

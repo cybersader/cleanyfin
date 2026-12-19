@@ -53,10 +53,14 @@ internal sealed class ShelfStore(ILibraryManager library, IUserManager users, IS
         NoLinks(path); using var s = File.OpenRead(path); Require(s.Length is > 0 and <= ResolverInputReader.MaxDocumentBytes);
         var b = new byte[s.Length]; s.ReadExactly(b); Require(s.ReadByte() == -1); return b;
     }
-    // The tree is private to the operator/plugin. Reject even a mistaken symlink to media.
+    // Each plugin-owned tree under Jellyfin's plugin configurations folder is private: reject even a mistaken symlink
+    // to media at or below its root. The configurations folder and its ancestors belong to the operator (a data
+    // directory moved to a larger disk behind a symlink is an ordinary install) and are not examined. Any other path,
+    // such as a library location, is still checked all the way up.
     internal static void NoLinks(string path)
     {
-        for (string? p = Path.GetFullPath(path); p != null; p = Path.GetDirectoryName(p)) Require(new FileInfo(p).LinkTarget == null);
+        var owned = Plugin.Instance is { } plugin ? PrivateTree.OwnedRoot(path, plugin.ConfigurationsPath) : null;
+        Require(PrivateTree.LinkFree(path, owned ?? Path.GetPathRoot(Path.GetFullPath(path))!));
     }
     private static string Digest(byte[] b) => Convert.ToHexStringLower(SHA256.HashData(b));
     private List<ShelfRow> Rows()
@@ -119,10 +123,14 @@ internal sealed class ShelfStore(ILibraryManager library, IUserManager users, IS
     private void GuardLocations()
     {
         NoLinks(Root);
+        // Root may sit below an operator symlink; a library location spelled through the link target is the same tree.
+        var realRoot = PrivateTree.RealPath(Root);
         foreach (var f in library.GetVirtualFolders()) foreach (var location in f.Locations)
             {
                 NoLinks(location);
-                if (!Overlap(Root, location)) continue;
+                var shelf = Overlap(Root, location);
+                Require(shelf || !Overlap(realRoot, PrivateTree.RealPath(location)));
+                if (!shelf) continue;
                 var uid = Path.GetFileName(location);
                 Require(GrantTable<Binding>.IsHandle(uid) && location == Shelf(uid) && f.Name == Name(uid) && f.Locations.Length == 1);
             }

@@ -313,7 +313,7 @@ internal sealed class HouseholdEditions(IMediaEncoder encoder, ILogger<Household
         FixtureGate.Require(GrantTable<Binding>.IsHandle(record.ItemId), RefusalCode.UnverifiedBinding);
         ShelfStore.NoLinks(Root);
         Directory.CreateDirectory(Root);
-        Marking.PluginMarkingStore.Atomic(System.IO.Path.Combine(Root, record.ItemId + ".json"), record.Write());
+        Marking.HouseholdMarking.Atomic(System.IO.Path.Combine(Root, record.ItemId + ".json"), record.Write());
     }
 
     public void Dispose()
