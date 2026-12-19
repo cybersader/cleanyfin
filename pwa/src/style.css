@@ -30,6 +30,9 @@ button:hover { background: #4a82ff; }
 .row { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
 .mono { font-family: ui-monospace, monospace; }
 .status { min-height: 1.2em; font-size: 0.85rem; }
+.hint { font-size: 0.8rem; color: #7f8db0; }
+.secondary { background: #1d2a46; border: 1px solid #2b3b63; }
+.secondary:hover { background: #26375c; }
 button:disabled { background: #2a3550; color: #7f8db0; cursor: not-allowed; }
 .capture .now { font-size: 0.95rem; color: #c9d4ee; margin: 0 0 0.75rem; }
 .capture button { width: 100%; margin-top: 0.6rem; }
