@@ -1,5 +1,6 @@
-# CI gate for the Go segment API (server/).
-# vet + build + test on every PR/push that touches the server.
+# CI gate for the Go segment API (server/) and its Compose deployment.
+# verify + vet + build + race tests + govulncheck, an image build, and a check
+# that Compose really passes the CORS setting into the container.
 name: server-ci
 
 on:
@@ -7,11 +8,18 @@ on:
     branches: [main]
     paths:
       - 'server/**'
+      - 'docker-compose.yml'
+      - '.env.example'
       - '.github/workflows/server-ci.yml'
   pull_request:
     paths:
       - 'server/**'
+      - 'docker-compose.yml'
+      - '.env.example'
       - '.github/workflows/server-ci.yml'
+
+permissions:
+  contents: read
 
 concurrency:
   group: server-ci-${{ github.ref }}
@@ -30,14 +38,44 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v7
         with:
+          # Uses the toolchain line in go.mod, the same Go as the Dockerfile.
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
+
+      - name: Verify modules
+        run: go mod verify
 
       - name: Vet
         run: go vet ./...
 
       - name: Build
-        run: CGO_ENABLED=0 go build ./...
+        run: CGO_ENABLED=0 go build -mod=readonly ./...
 
-      - name: Test
-        run: go test ./...
+      - name: Test (race detector)
+        run: go test -race -count=1 ./...
+
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build image
+        run: docker build --pull -t cleanyfin-api:ci server
+
+  compose-config:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: CORS origin reaches the container
+        run: |
+          set -eu
+          got=$(CLEANYFIN_CORS_ORIGIN=https://x docker compose config --format json | jq -r '.services.api.environment.CLEANYFIN_CORS_ORIGIN')
+          test "$got" = "https://x" || { echo "configured origin not passed: $got"; exit 1; }
+          got=$(env -u CLEANYFIN_CORS_ORIGIN docker compose config --format json | jq -r '.services.api.environment.CLEANYFIN_CORS_ORIGIN')
+          test "$got" = "*" || { echo "default origin wrong: $got"; exit 1; }

@@ -4,6 +4,10 @@
 #
 # Backup = copy the `cleanyfin-data` volume's DB file. No external database,
 # no orchestrator (decision: super-easy setup + single-node resilience).
+#
+# Every setting below is read from .env (see .env.example) and passed into the
+# container explicitly: Compose uses .env only to fill in ${...} here, so a
+# variable that is not listed below never reaches the API.
 services:
   api:
     build: ./server
@@ -15,6 +19,13 @@ services:
     environment:
       CLEANYFIN_ADDR: ":8080"
       CLEANYFIN_DB: "/data/cleanyfin.db"
+      CLEANYFIN_CORS_ORIGIN: "${CLEANYFIN_CORS_ORIGIN:-*}"
+      CLEANYFIN_MODERATOR_KEYS: "${CLEANYFIN_MODERATOR_KEYS:-}"
+      CLEANYFIN_HIDE_QUORUM: "${CLEANYFIN_HIDE_QUORUM:-3}"
+      CLEANYFIN_WRITE_RATE_PER_IP: "${CLEANYFIN_WRITE_RATE_PER_IP:-30}"
+      CLEANYFIN_WRITE_RATE_PER_KEY: "${CLEANYFIN_WRITE_RATE_PER_KEY:-30}"
+      CLEANYFIN_MAX_DB_BYTES: "${CLEANYFIN_MAX_DB_BYTES:-1073741824}"
+      CLEANYFIN_TRUSTED_PROXIES: "${CLEANYFIN_TRUSTED_PROXIES:-}"
     volumes:
       - cleanyfin-data:/data
     healthcheck:
