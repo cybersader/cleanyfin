@@ -13,15 +13,29 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace PluginTests;
 
+/// <summary>One outgoing request as it would reach the wire: method, URI, exact body bytes and every header.</summary>
+internal sealed record SentRequest(HttpMethod Method, Uri Uri, byte[] Bytes, string? ContentType, Dictionary<string, string> Headers)
+{
+    public string Body => Encoding.UTF8.GetString(Bytes);
+
+    public string Header(string name) => Headers.TryGetValue(name, out var v) ? v : throw new KeyNotFoundException(name);
+
+    public static async Task<SentRequest> Capture(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var bytes = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(cancellationToken);
+        var headers = request.Headers.ToDictionary(h => h.Key, h => string.Join(",", h.Value), StringComparer.OrdinalIgnoreCase);
+        return new(request.Method, request.RequestUri!, bytes, request.Content?.Headers.ContentType?.ToString(), headers);
+    }
+}
+
 /// <summary>Records every outgoing request and answers from a script; nothing leaves the process.</summary>
 internal sealed class RecordingHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
 {
-    public List<(HttpMethod Method, Uri Uri, string Body)> Requests { get; } = [];
+    public List<SentRequest> Requests { get; } = [];
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        var body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken);
-        Requests.Add((request.Method, request.RequestUri!, body));
+        Requests.Add(await SentRequest.Capture(request, cancellationToken));
         return respond(request);
     }
 

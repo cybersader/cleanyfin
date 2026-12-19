@@ -1,8 +1,10 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.Cleanyfin;
 using Jellyfin.Plugin.Cleanyfin.Configuration;
+using Jellyfin.Plugin.Cleanyfin.Signing;
 using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Mvc;
 
@@ -116,26 +118,36 @@ public class ControllerTests
         SubmitterId = submitter,
     };
 
+    private static readonly HubSigningKeys Keys = HubSigningKeys.FromSecret(Convert.FromHexString("c0ffee00" + new string('0', 54) + "01"));
+    private static readonly DateTimeOffset Now = DateTimeOffset.FromUnixTimeSeconds(1_765_000_000);
+    private const string FixedNonce = "nonce_for_this-test";
+
+    private SegmentsController Segments(MediaBrowser.Controller.Net.IAuthorizationContext auth, HttpMessageHandler handler,
+        PluginConfiguration? config, Func<Guid, HubSigningKey>? keyFor = null) =>
+        WithContext(new SegmentsController(_library, new FakeHttpClientFactory(handler), auth, () => config,
+            keyFor ?? Keys.For, () => Now, () => FixedNonce));
+
     private async Task<(int Status, string? ContentType, string Body, RecordingHandler Hub, Microsoft.AspNetCore.Http.IHeaderDictionary Headers)> Post(
         User user, SubmitSegmentRequest request, Func<HttpRequestMessage, HttpResponseMessage>? hub = null, PluginConfiguration? config = null)
     {
         var handler = new RecordingHandler(hub ?? (_ => RecordingHandler.Reply(HttpStatusCode.Created, """{"id":"seg-1","status":"pending"}""")));
         config ??= new PluginConfiguration { ApiBaseUrl = "http://hub.test/" };
-        var c = WithContext(new SegmentsController(_library, new FakeHttpClientFactory(handler), FakeAuth.Person(user), () => config));
+        var c = Segments(FakeAuth.Person(user), handler, config);
         var r = await Results.Run(await c.PostSegment(request, CancellationToken.None), c.HttpContext);
         return (r.Status, r.ContentType, r.Body, handler, r.Headers);
     }
 
-    private static JsonElement Forwarded(RecordingHandler hub)
+    private static JsonElement Forwarded(RecordingHandler hub, string url = "http://hub.test/api/v1/segments")
     {
         var sent = Assert.Single(hub.Requests);
-        Assert.Equal("http://hub.test/api/v1/segments", sent.Uri.AbsoluteUri);
+        Assert.Equal(url, sent.Uri.AbsoluteUri);
         return JsonDocument.Parse(sent.Body).RootElement;
     }
 
     [Fact]
-    public async Task TheConfiguredSubmitterIsForwardedAndTheBodyValueIgnored()
+    public async Task TheMarkIsSignedAsTheUsersOwnKeyAndTheBodyValueIgnored()
     {
+        // A free-text SubmitterId left in an older configuration is ignored too: the hub only accepts the key id.
         var config = new PluginConfiguration { ApiBaseUrl = "http://hub.test", SubmitterId = " household-7 " };
         var (status, type, body, hub, headers) = await Post(_child, Mark(Visible), config: config);
 
@@ -143,26 +155,80 @@ public class ControllerTests
         AssertJson(type);
         Assert.Equal("nosniff", headers["X-Content-Type-Options"].ToString());
         Assert.Equal("seg-1", JsonDocument.Parse(body).RootElement.GetProperty("id").GetString());
+        var key = Keys.For(_child.Id);
         var sent = Forwarded(hub);
-        Assert.Equal("household-7", sent.GetProperty("submitterId").GetString());
+        Assert.Equal(key.KeyId, sent.GetProperty("submitterId").GetString());
         Assert.Equal("jf:" + Visible.ToString("N"), sent.GetProperty("fingerprint").GetString());
         Assert.Equal(RuntimeMs, sent.GetProperty("durationMs").GetInt64());
         Assert.DoesNotContain("someone-elses-pseudonym", hub.Requests[0].Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("household-7", hub.Requests[0].Body, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task WithoutAConfiguredSubmitterEachUserGetsAStableDerivedPseudonym()
+    public async Task TheHubReceivesExactlyTheSignedBytesAndFourHeaders()
     {
-        string Sent(RecordingHandler h) => Forwarded(h).GetProperty("submitterId").GetString()!;
+        var (status, _, _, hub, _) = await Post(_adult, Mark(Visible));
+        Assert.Equal(201, status);
+        var sent = Assert.Single(hub.Requests);
+        var key = Keys.For(_adult.Id);
+
+        Assert.Equal(HttpMethod.Post, sent.Method);
+        Assert.Equal("application/json", sent.ContentType);
+        // camelCase, declared order, nothing else: the hub decodes strictly.
+        Assert.Equal(
+            "{\"fingerprint\":\"jf:" + Visible.ToString("N") + "\",\"durationMs\":" + RuntimeMs
+            + ",\"startMs\":60000,\"endMs\":90000,\"category\":\"nudity\",\"severity\":2,\"action\":\"skip\",\"submitterId\":\"" + key.KeyId + "\"}",
+            sent.Body);
+
+        Assert.Equal(key.PublicKeyBase64, sent.Header("X-Cleanyfin-Key"));
+        Assert.Equal("1765000000", sent.Header("X-Cleanyfin-Timestamp"));
+        Assert.Equal(FixedNonce, sent.Header("X-Cleanyfin-Nonce"));
+        var expected = Ed25519.Sign(key.Seed, HubRequestSigning.CanonicalMessage("POST", "/api/v1/segments", "1765000000", FixedNonce, sent.Bytes));
+        Assert.Equal(Convert.ToBase64String(expected), sent.Header("X-Cleanyfin-Signature"));
+    }
+
+    [Fact]
+    public async Task TheSignedPathIsTheHubRouteEvenBehindAProxyPrefix()
+    {
+        var config = new PluginConfiguration { ApiBaseUrl = "https://example.test/hub/" };
+        var (status, _, _, hub, _) = await Post(_adult, Mark(Visible), config: config);
+        Assert.Equal(201, status);
+        Forwarded(hub, "https://example.test/hub/api/v1/segments");
+        var sent = hub.Requests[0];
+        var key = Keys.For(_adult.Id);
+        var expected = Ed25519.Sign(key.Seed, HubRequestSigning.CanonicalMessage("POST", "/api/v1/segments", "1765000000", FixedNonce, sent.Bytes));
+        Assert.Equal(Convert.ToBase64String(expected), sent.Header("X-Cleanyfin-Signature"));
+    }
+
+    [Fact]
+    public async Task EachUserSignsWithTheirOwnStableKey()
+    {
+        static (string Id, string Key) Sent(RecordingHandler h) =>
+            (Forwarded(h).GetProperty("submitterId").GetString()!, h.Requests[0].Header("X-Cleanyfin-Key"));
 
         var child1 = Sent((await Post(_child, Mark(Visible, "anonymous"))).Hub);
         var child2 = Sent((await Post(_child, Mark(Visible, "adult"))).Hub);
         var adult = Sent((await Post(_adult, Mark(Visible, "anonymous"))).Hub);
 
         Assert.Equal(child1, child2);
-        Assert.NotEqual(child1, adult);
-        Assert.Matches("^jfu-[0-9a-f]{24}$", child1);
-        Assert.DoesNotContain(_child.Id.ToString("N"), child1, StringComparison.OrdinalIgnoreCase);
+        Assert.NotEqual(child1.Id, adult.Id);
+        Assert.NotEqual(child1.Key, adult.Key);
+        Assert.Matches("^ed25519:[0-9a-f]{32}$", child1.Id);
+        Assert.Equal(HubRequestSigning.KeyId(Convert.FromBase64String(child1.Key)), child1.Id);
+        Assert.DoesNotContain(_child.Id.ToString("N"), child1.Id, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task AnUnavailableSigningKeyIsAFixedErrorAndNothingIsSent()
+    {
+        var handler = new RecordingHandler(_ => throw new InvalidOperationException("must not be called"));
+        var c = Segments(FakeAuth.Person(_adult), handler, new PluginConfiguration { ApiBaseUrl = "http://hub.test" },
+            _ => throw new IOException("/var/lib/jellyfin/plugins/configurations/cleanyfin-hub-key-v1/install-secret"));
+        var r = await Results.Run(await c.PostSegment(Mark(Visible), CancellationToken.None), c.HttpContext);
+        Assert.Equal(500, r.Status);
+        AssertJson(r.ContentType);
+        Assert.Equal("""{"error":"SigningKeyUnavailable"}""", r.Body);
+        Assert.Empty(handler.Requests);
     }
 
     [Theory]
@@ -230,10 +296,50 @@ public class ControllerTests
     public async Task SegmentsRefusesAnApiKeyWithNoPerson()
     {
         var handler = new RecordingHandler(_ => throw new InvalidOperationException("must not be called"));
-        var c = WithContext(new SegmentsController(_library, new FakeHttpClientFactory(handler), FakeAuth.ApiKey(), () => null));
+        var c = Segments(FakeAuth.ApiKey(), handler, null);
         var r = await Results.Run(await c.PostSegment(Mark(Visible), CancellationToken.None), c.HttpContext);
         Assert.Equal(403, r.Status);
         AssertJson(r.ContentType);
         Assert.Empty(handler.Requests);
+    }
+
+    // ---------------- /Cleanyfin/SigningIdentity ----------------
+
+    [Fact]
+    public async Task SigningIdentityShowsOnlyThePublicHalfOfTheUsersKey()
+    {
+        var c = Segments(FakeAuth.Person(_child), new RecordingHandler(_ => throw new InvalidOperationException()), null);
+        var r = await Results.Run(await c.GetSigningIdentity(), c.HttpContext);
+        Assert.Equal(200, r.Status);
+        AssertJson(r.ContentType);
+
+        var key = Keys.For(_child.Id);
+        var root = JsonDocument.Parse(r.Body).RootElement;
+        Assert.Equal(["keyId", "publicKey"], root.EnumerateObject().Select(p => p.Name).ToArray());
+        Assert.Equal(key.KeyId, root.GetProperty("keyId").GetString());
+        Assert.Equal(key.PublicKeyBase64, root.GetProperty("publicKey").GetString());
+        Assert.DoesNotContain(Convert.ToBase64String(key.Seed), r.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(Convert.ToHexStringLower(key.Seed), r.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SigningIdentityRefusesAnApiKeyWithNoPerson()
+    {
+        var c = Segments(FakeAuth.ApiKey(), new RecordingHandler(_ => throw new InvalidOperationException()), null,
+            _ => throw new InvalidOperationException("an API key has no user to derive a key for"));
+        var r = await Results.Run(await c.GetSigningIdentity(), c.HttpContext);
+        Assert.Equal(403, r.Status);
+        AssertJson(r.ContentType);
+        Assert.Equal("NotAPerson", Error(r.Body));
+    }
+
+    [Fact]
+    public async Task SigningIdentityReportsAnUnavailableKeyWithoutDetail()
+    {
+        var c = Segments(FakeAuth.Person(_adult), new RecordingHandler(_ => throw new InvalidOperationException()), null,
+            _ => throw new IOException("/secret/path"));
+        var r = await Results.Run(await c.GetSigningIdentity(), c.HttpContext);
+        Assert.Equal(500, r.Status);
+        Assert.Equal("""{"error":"SigningKeyUnavailable"}""", r.Body);
     }
 }

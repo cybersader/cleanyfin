@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { playingFor, selectSession, sessionLabel, submitterFrom, type JfSession } from '../src/sessions';
+import { playingFor, selectSession, sessionLabel, type JfSession } from '../src/sessions';
 
 const me = '3b1c0000-0000-0000-0000-000000000001';
 const other = '9f9f0000000000000000000000000002';
@@ -47,11 +47,12 @@ describe('session selection (C-11)', () => {
 });
 
 describe('submitter (C-11)', () => {
-  test("there is no shared 'anonymous' default", () => {
-    expect(submitterFrom('')).toBeNull();
-    expect(submitterFrom('   ')).toBeNull();
-    expect(submitterFrom('x'.repeat(65))).toBeNull();
-    expect(submitterFrom('  household-7 ')).toBe('household-7');
-    expect(readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8')).not.toContain("'anonymous'");
+  test("there is no shared 'anonymous' default and no typed submitter id", () => {
+    const main = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
+    const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    expect(main).not.toContain("'anonymous'");
+    // Identity is the signing key (test/signing.test.ts): the only id shown is read-only.
+    expect(html).not.toContain('id="submitterId"');
+    expect(html).toMatch(/<input id="keyId"[^>]*readonly/);
   });
 });

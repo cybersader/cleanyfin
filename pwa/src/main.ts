@@ -3,7 +3,9 @@ import {
   QUICK_CATEGORIES, allCaptures, estimate, exportJson, newCaptureRef, pointCapture, saveCapture, spanCapture,
   type CaptureV1, type Estimate, type QuickCategory, type SessionReport,
 } from './capture';
-import { normId, playingFor, selectSession, sessionLabel, submitterFrom, type JfSession } from './sessions';
+import { normId, playingFor, selectSession, sessionLabel, type JfSession } from './sessions';
+import { loadOrCreateKey, newKey, newNonce, type HubKey, type SeedStore } from './signing';
+import { prepareSubmission } from './submit';
 
 const $ = <T extends HTMLElement>(id: string): T => {
   const el = document.getElementById(id);
@@ -14,7 +16,8 @@ const $ = <T extends HTMLElement>(id: string): T => {
 const jfBaseEl = $<HTMLInputElement>('jfBase');
 const jfTokenEl = $<HTMLInputElement>('jfToken');
 const apiBaseEl = $<HTMLInputElement>('apiBase');
-const submitterEl = $<HTMLInputElement>('submitterId');
+const keyIdEl = $<HTMLInputElement>('keyId');
+const keyStatusEl = $<HTMLParagraphElement>('keyStatus');
 const statusEl = $<HTMLParagraphElement>('status');
 const nowPlayingEl = $<HTMLParagraphElement>('nowPlaying');
 const positionEl = $<HTMLSpanElement>('position');
@@ -158,6 +161,52 @@ function setStatus(msg: string, ok = true): void {
   statusEl.style.color = ok ? '#8fce9b' : '#f08a8a';
 }
 
+// ---- This browser's hub signing key (cleanyfin-request-v1) ----
+
+/** localStorage, or a memory-only store when the browser refuses it (the key then lasts for this page only). */
+function seedStore(): { store: SeedStore; persistent: boolean } {
+  try {
+    const probe = '__cleanyfin_probe__';
+    localStorage.setItem(probe, '1');
+    localStorage.removeItem(probe);
+    return { store: localStorage, persistent: true };
+  } catch {
+    const memory = new Map<string, string>();
+    return { store: { getItem: (k) => memory.get(k) ?? null, setItem: (k, v) => void memory.set(k, v) }, persistent: false };
+  }
+}
+
+const seeds = seedStore();
+let hubKey: HubKey = loadOrCreateKey(seeds.store);
+
+function showKey(note = ''): void {
+  keyIdEl.value = hubKey.keyId;
+  keyStatusEl.textContent = note || (seeds.persistent ? '' : 'This browser will not keep the key: it lasts until the page closes.');
+}
+showKey();
+
+$<HTMLButtonElement>('copyKeyBtn').addEventListener('click', async () => {
+  try {
+    // navigator.clipboard needs a secure context; on a plain-http LAN address fall back to the selection.
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(hubKey.keyId);
+    } else {
+      keyIdEl.select();
+      if (!document.execCommand('copy')) throw new Error('copy refused');
+    }
+    showKey('Copied.');
+  } catch {
+    keyIdEl.select();
+    showKey('Selected: copy it with your keyboard or the share menu.');
+  }
+});
+
+$<HTMLButtonElement>('newKeyBtn').addEventListener('click', () => {
+  if (!window.confirm('Start a new signing key? Your current key id, and any trust a moderator gave it, will no longer be used from this browser.')) return;
+  hubKey = newKey(seeds.store);
+  showKey('New key created.');
+});
+
 function clearPlaying(nowPlaying: string, capture: string): void {
   nowPlayingEl.textContent = nowPlaying;
   captureNowEl.textContent = capture;
@@ -281,7 +330,6 @@ $<HTMLButtonElement>('connectBtn').addEventListener('click', () => {
   if (state.timer !== undefined) {
     window.clearInterval(state.timer);
   }
-  void poll();
   // A new connection may be a different person: forget who was signed in and which TV they chose.
   state.meId = null;
   state.chosenSessionId = null;
@@ -310,30 +358,25 @@ $<HTMLButtonElement>('submitBtn').addEventListener('click', async () => {
     setStatus('mark IN then OUT (out must be after in)', false);
     return;
   }
-  const submitterId = submitterFrom(submitterEl.value);
-  if (!submitterId) {
-    setStatus('enter your own submitter id (1-64 characters); there is no shared default', false);
-    return;
-  }
-  const body = {
-    fingerprint: state.fp ?? `jf:${state.item.id}`,
-    durationMs: state.item.runtimeMs,
+  const target = { apiBase: apiBaseEl.value, jfBase: jfBaseEl.value, jfToken: jfTokenEl.value };
+  const req = prepareSubmission(target, {
+    itemId: state.item.id,
     startMs: state.inMs,
     endMs: state.outMs,
     category: categoryEl.value,
     severity: Number(severityEl.value),
     action: actionEl.value,
-    submitterId,
-  };
+  }, {
+    key: hubKey,
+    fingerprint: state.fp ?? `jf:${state.item.id}`,
+    durationMs: state.item.runtimeMs,
+    nowMs: Date.now(),
+    nonce: newNonce(),
+  });
   try {
-    const api = apiBaseEl.value.replace(/\/+$/, '');
-    const res = await fetch(`${api}/api/v1/segments`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    const res = await fetch(req.url, { method: req.method, headers: req.headers, body: req.body });
     const text = await res.text();
-    resultEl.textContent = `HTTP ${res.status}\n${text}`;
+    resultEl.textContent = `HTTP ${res.status} (${req.via === 'hub' ? `signed as ${hubKey.keyId}` : 'via Jellyfin'})\n${text}`;
     setStatus(res.ok ? 'segment submitted' : `submit failed (${res.status})`, res.ok);
   } catch (err) {
     resultEl.textContent = String(err);

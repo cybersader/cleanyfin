@@ -104,9 +104,35 @@ resolves the item's fingerprint + duration server-side, and **forwards** it to
 `{ApiBaseUrl}/api/v1/segments` on the cleanyfin API (the live-insert path, R14),
 relaying that API's status and JSON body back to the caller as `application/json`
 (a non-JSON or 5xx reply becomes `{"error":"UpstreamInvalid"}`; a network failure
-`{"error":"UpstreamUnavailable"}`). The submitter sent to the hub is the configured
-**Submitter id**, or a per-user pseudonym derived from the Jellyfin user id when that
-is empty; a `submitterId` in the body is ignored.
+`{"error":"UpstreamUnavailable"}`).
+
+**Signed writes.** Every forwarded mark is signed with `cleanyfin-request-v1`
+(Ed25519, the hub's scheme in `server/internal/signing`): the body is serialized
+once, those exact bytes are signed for `POST /api/v1/segments` (the hub route, never
+a reverse-proxy prefix) and sent with `X-Cleanyfin-Key`, `-Timestamp`, `-Nonce` and
+`-Signature`. Each Jellyfin user signs as their **own** key, and the body's
+`submitterId` is that key's id (`ed25519:` + 32 hex); a `submitterId` sent to the
+plugin is ignored, and the old free-text **Submitter id** setting is no longer used
+(kept only so older configuration still loads).
+
+- **Keys.** One 32-byte installation secret lives in
+  `<plugin configurations>/cleanyfin-hub-key-v1/install-secret` (directory 0700,
+  file 0600, created atomically on first use, never through a symlink). It is not in
+  the plugin configuration XML, which Jellyfin serves to the dashboard. A user's seed
+  is `HMAC-SHA256(secret, "cleanyfin-hub-key-v1:" + userId)`, so keys are stable per
+  user, distinct between users and unlinkable across servers. Back the file up with
+  the server: losing it retires every user's key id (past submissions keep theirs).
+  A missing or malformed secret answers `{"error":"SigningKeyUnavailable"}` (500);
+  a malformed one is never silently replaced.
+- **Who am I on the hub.** `GET /Cleanyfin/SigningIdentity` returns the signed-in
+  person's `{ "keyId": "ed25519:…", "publicKey": "<base64>" }` (an API key gets 403),
+  so a moderator can look the key up or set its trust with `hubctl`.
+- **The signer** is a self-contained RFC 8032 implementation
+  (`plugin/Signing/Ed25519.cs`, no native library or extra DLL), pinned by the RFC
+  8032 test vectors and a golden request signed by the Go reference
+  (`tests/Plugin.Tests/SigningTests.cs`). With `CLEANYFIN_LIVE_HUB_URL` pointing at a
+  running hub, `LiveHubTests` submits a real mark and checks that a replay and a
+  tampered body are refused (skipped otherwise).
 
 Both routes need a signed-in user (an API key gets 403) and only resolve items that
 user can see (the user-scoped lookup plus `IsVisibleStandalone`, as household marking

@@ -9,8 +9,9 @@ public class PluginConfiguration : BasePluginConfiguration
     public string ApiBaseUrl { get; set; } = "http://localhost:8080";
 
     /// <summary>
-    /// Pseudonymous submitter id forwarded with every segment this server submits to the hub. A submitter
-    /// named in a request body is never used; when this is empty each Jellyfin user gets a derived pseudonym.
+    /// No longer used. Kept so configuration saved by older versions still loads. Hub writes are signed
+    /// (<c>cleanyfin-request-v1</c>) with each Jellyfin user's own Ed25519 key, and the hub records that key's id
+    /// (<c>GET /Cleanyfin/SigningIdentity</c>) as the submitter; a free-text id is refused by the hub.
     /// </summary>
     public string SubmitterId { get; set; } = string.Empty;
 

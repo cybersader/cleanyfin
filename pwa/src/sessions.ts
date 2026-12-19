@@ -47,9 +47,3 @@ export function sessionLabel(s: JfSession): string {
   const where = [s.DeviceName, s.Client].filter(Boolean).join(' / ') || 'unknown device';
   return `${s.NowPlayingItem?.Name ?? 'nothing'} on ${where}`;
 }
-
-/** The submitter typed by the person, or null. There is no shared default identity. */
-export function submitterFrom(input: string): string | null {
-  const id = input.trim();
-  return id.length > 0 && id.length <= 64 ? id : null;
-}

@@ -78,8 +78,8 @@ The **Jellyfin plugin** (`plugin/`) and **marking PWA** (`pwa/`) build cleanly a
 | Component | What it does | Status |
 |---|---|---|
 | **`server/`** — Go API | Crowdsourced segment DB (SQLite/WAL): submit · vote (auto-hide ≤ −2) · exact + **k-anonymity** lookup · public **dump** for mirrors · CORS. One static binary, one `docker compose up`. | ✅ built · tested · CI |
-| **`plugin/`** — C# Jellyfin plugin | `IMediaSegmentProvider` that fetches by **moviehash** fingerprint and emits native Media Segments; a fingerprint + write endpoint. Jellyfin 10.11 / .NET 9 or 12.4 / .NET 10 (one build per line; lab cases pass on both). | ✅ builds · CI |
-| **`pwa/`** — marking app | Vite + TS: reads live `/Sessions` position, stamps in/out + category, submits to the API. | ✅ builds · CI |
+| **`plugin/`** — C# Jellyfin plugin | `IMediaSegmentProvider` that fetches by **moviehash** fingerprint and emits native Media Segments; a fingerprint + signed write endpoint (each Jellyfin user signs with their own Ed25519 key). Jellyfin 10.11 / .NET 9 or 12.4 / .NET 10 (one build per line; lab cases pass on both). | ✅ builds · CI |
+| **`pwa/`** — marking app | Vite + TS: reads live `/Sessions` position, stamps in/out + category, submits to the API signed with its own Ed25519 key (or through the plugin). | ✅ builds · CI |
 | **`docs/`** — docs site | Astro + Starlight, published to GitHub Pages. | ✅ live |
 
 The project is documented *before* it's finished — the whole design + research lives in [`.claude/`](.claude/00-INDEX.md) (orientation) and [`knowledge-base/`](knowledge-base/) (cited deep-dives + the decision log).

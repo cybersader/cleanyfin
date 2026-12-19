@@ -1,11 +1,8 @@
 using System;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using Jellyfin.Database.Implementations.Entities;
-using Jellyfin.Plugin.Cleanyfin.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
@@ -40,22 +37,6 @@ internal static class UserItems
 
         var item = library.GetItemById<Video>(itemId, user);
         return item is not null && item.IsVisibleStandalone(user) && Plugin.Instance?.IsShelfPath(item.Path) != true ? item : null;
-    }
-
-    /// <summary>
-    /// The submitter forwarded to the hub: the admin-configured id, else a stable per-user pseudonym. Never a
-    /// value from the request, so a caller cannot speak as another household or user.
-    /// </summary>
-    internal static string Submitter(PluginConfiguration? config, Guid userId)
-    {
-        var configured = config?.SubmitterId?.Trim();
-        if (!string.IsNullOrEmpty(configured))
-        {
-            return configured;
-        }
-
-        var digest = SHA256.HashData(Encoding.UTF8.GetBytes("cleanyfin-submitter-v1:" + userId.ToString("N")));
-        return "jfu-" + Convert.ToHexString(digest, 0, 12).ToLowerInvariant();
     }
 
     /// <summary>The one content type these routes answer with, whatever the hub sent.</summary>
