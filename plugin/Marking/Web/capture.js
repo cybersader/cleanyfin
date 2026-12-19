@@ -86,6 +86,42 @@ async function record(capture) {
   }
 }
 
+// ---------------- add to home screen ----------------
+
+/** Offers to install this page as a phone app; stays out of the way once installed or dismissed. */
+function setupInstall() {
+  const banner = $('install');
+  const installBtn = $('installBtn');
+  const DISMISSED = 'cleanyfin.install.dismissed';
+  const standalone = () => window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  const dismissed = () => { try { return localStorage.getItem(DISMISSED) === '1'; } catch { return false; } };
+  let deferred = null;
+  const render = () => { banner.hidden = standalone() || dismissed(); };
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferred = e;
+    $('installTip').textContent = 'Install Cleanyfin on this phone for 1-tap marking.';
+    installBtn.hidden = false;
+    render();
+  });
+  installBtn.addEventListener('click', async () => {
+    if (!deferred) return;
+    const prompt = deferred;
+    deferred = null;
+    await prompt.prompt();
+    const choice = await prompt.userChoice.catch(() => null);
+    if (choice?.outcome === 'accepted') banner.hidden = true;
+  });
+  $('installClose').addEventListener('click', () => {
+    try { localStorage.setItem(DISMISSED, '1'); } catch { /* private mode: hide for this visit only */ }
+    banner.hidden = true;
+  });
+  window.addEventListener('appinstalled', () => { banner.hidden = true; });
+  window.matchMedia?.('(display-mode: standalone)').addEventListener?.('change', render);
+  render();
+}
+setupInstall();
+
 const live = () => state.report && Date.now() - state.reportSeenAt < STALE_MS;
 
 markBtn.addEventListener('click', () => {

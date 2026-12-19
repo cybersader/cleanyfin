@@ -84,3 +84,7 @@ a { color: #8fb3ff; }
 .video-note { font-size: 0.82rem; color: #f0c27a; margin: 0.4rem 0 0; }
 .editor .typed { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
 .editor .typed input { font-family: ui-monospace, monospace; }
+.install { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin: 0 0 0.8rem; padding: 0.5rem 0.7rem;
+  border: 1px solid #2b3b63; border-radius: 10px; background: #131d33; font-size: 0.85rem; color: #c9d4ee; }
+.install p { flex: 1 1 14rem; margin: 0; }
+.install button.small { margin: 0; }

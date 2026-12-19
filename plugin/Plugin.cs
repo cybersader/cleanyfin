@@ -50,6 +50,11 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             {
                 Name = Name,
                 EmbeddedResourcePath = GetType().Namespace + ".Configuration.configPage.html",
+                // Listed directly in the dashboard sidebar, so nobody has to find it under Plugins.
+                EnableInMainMenu = true,
+                MenuSection = "server",
+                MenuIcon = "content_cut",
+                DisplayName = Name,
             },
         };
     }

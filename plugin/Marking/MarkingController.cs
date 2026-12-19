@@ -35,7 +35,18 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     IMediaSegmentManager? segments = null, ILogger<MarkingController>? logger = null) : ControllerBase
 {
     private const int MaxBody = 64 * 1024;
-    private static readonly string[] Assets = ["common.js", "capture.js", "capture-core.js", "review.js", "review-core.js", "marking.css"];
+    private static readonly Dictionary<string, string> Assets = new(StringComparer.Ordinal)
+    {
+        ["common.js"] = "text/javascript; charset=utf-8",
+        ["capture.js"] = "text/javascript; charset=utf-8",
+        ["capture-core.js"] = "text/javascript; charset=utf-8",
+        ["review.js"] = "text/javascript; charset=utf-8",
+        ["review-core.js"] = "text/javascript; charset=utf-8",
+        ["marking.css"] = "text/css; charset=utf-8",
+        ["icon.svg"] = "image/svg+xml",
+        ["icon-192.png"] = "image/png",
+        ["icon-512.png"] = "image/png",
+    };
 
     private HouseholdMarking Household => (HouseholdMarking)HttpContext.RequestServices.GetService(typeof(HouseholdMarking))!;
 
@@ -48,9 +59,19 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     public IActionResult ReviewPage() => Page("review.html", "text/html; charset=utf-8");
 
     [AllowAnonymous, HttpGet("assets/{name}")]
-    public IActionResult Asset(string name) => Assets.Contains(name)
-        ? Page(name, name.EndsWith(".css", StringComparison.Ordinal) ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8")
-        : NotFound();
+    public IActionResult Asset(string name) => Assets.TryGetValue(name, out var type) ? Page(name, type) : NotFound();
+
+    /// <summary>Lets a phone add the capture page to its home screen as an app.</summary>
+    [AllowAnonymous, HttpGet("manifest.webmanifest")]
+    public IActionResult Manifest() => Page("manifest.webmanifest", "application/manifest+json; charset=utf-8");
+
+    // Short addresses a person can type or remember. Redirects keep any reverse-proxy base path.
+
+    [AllowAnonymous, HttpGet("~/cleanyfin")]
+    public IActionResult ShortCapture() => Redirect(Request.PathBase.Add("/Cleanyfin/marking/capture").Value!);
+
+    [AllowAnonymous, HttpGet("~/cleanyfin/review")]
+    public IActionResult ShortReview() => Redirect(Request.PathBase.Add("/Cleanyfin/marking/review").Value!);
 
     private IActionResult Page(string name, string type)
     {

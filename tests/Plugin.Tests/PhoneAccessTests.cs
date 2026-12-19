@@ -1,0 +1,179 @@
+using System.Text.Json;
+using Jellyfin.Plugin.Cleanyfin;
+using Jellyfin.Plugin.Cleanyfin.Marking;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace PluginTests;
+
+/// <summary>Short addresses, the home-screen app files and the sidebar entry: everything a person needs without remembering a path.</summary>
+[Trait("Category", "Plugin")]
+public class PhoneAccessTests
+{
+    private static MarkingController Controller(string pathBase = "")
+    {
+        var context = Results.NewContext();
+        context.Request.PathBase = new PathString(pathBase);
+        return new MarkingController(FakeAuth.ApiKey()) { ControllerContext = new ControllerContext { HttpContext = context } };
+    }
+
+    [Theory]
+    [InlineData("", "/Cleanyfin/marking/capture", "/Cleanyfin/marking/review")]
+    [InlineData("/jellyfin", "/jellyfin/Cleanyfin/marking/capture", "/jellyfin/Cleanyfin/marking/review")]
+    public async Task ShortAddressesRedirectAndKeepTheProxyBase(string pathBase, string capture, string review)
+    {
+        var c = Controller(pathBase);
+        var toCapture = await Results.Run(c.ShortCapture(), c.HttpContext);
+        Assert.Equal(302, toCapture.Status);
+        Assert.Equal(capture, toCapture.Headers.Location.ToString());
+
+        c = Controller(pathBase);
+        var toReview = await Results.Run(c.ShortReview(), c.HttpContext);
+        Assert.Equal(302, toReview.Status);
+        Assert.Equal(review, toReview.Headers.Location.ToString());
+    }
+
+    /// <summary>Real ASP.NET Core routing (loopback Kestrel), the way Jellyfin mounts plugin controllers, with an optional base path.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("/jellyfin")]
+    public async Task ShortAddressesRouteThroughRealMvc(string pathBase)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton<MediaBrowser.Controller.Net.IAuthorizationContext>(FakeAuth.ApiKey());
+        builder.Services.AddAuthorization();
+        builder.Services.AddControllers().AddApplicationPart(typeof(MarkingController).Assembly);
+        await using var app = builder.Build();
+        if (pathBase.Length > 0)
+            app.UsePathBase(pathBase);
+        app.UseRouting();
+        app.UseAuthorization();
+        app.MapControllers();
+        await app.StartAsync();
+        try
+        {
+            var address = app.Urls.Single();
+            using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { BaseAddress = new Uri(address) };
+            foreach (var (path, target) in new[]
+            {
+                ("/cleanyfin", "/Cleanyfin/marking/capture"),
+                ("/cleanyfin/review", "/Cleanyfin/marking/review"),
+                ("/Cleanyfin", "/Cleanyfin/marking/capture"),
+            })
+            {
+                using var r = await http.GetAsync(pathBase + path);
+                Assert.Equal(System.Net.HttpStatusCode.Redirect, r.StatusCode);
+                Assert.Equal(pathBase + target, r.Headers.Location!.OriginalString);
+            }
+
+            using var manifest = await http.GetAsync(pathBase + "/Cleanyfin/marking/manifest.webmanifest");
+            Assert.Equal(System.Net.HttpStatusCode.OK, manifest.StatusCode);
+            Assert.Equal("application/manifest+json", manifest.Content.Headers.ContentType!.MediaType);
+            foreach (var (icon, type) in new[] { ("icon.svg", "image/svg+xml"), ("icon-192.png", "image/png"), ("icon-512.png", "image/png") })
+            {
+                using var r = await http.GetAsync(pathBase + "/Cleanyfin/marking/assets/" + icon);
+                Assert.Equal(System.Net.HttpStatusCode.OK, r.StatusCode);
+                Assert.Equal(type, r.Content.Headers.ContentType!.MediaType);
+            }
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(nameof(MarkingController.ShortCapture), "~/cleanyfin")]
+    [InlineData(nameof(MarkingController.ShortReview), "~/cleanyfin/review")]
+    [InlineData(nameof(MarkingController.Manifest), "manifest.webmanifest")]
+    public void ShortAddressesAreRootedAndNeedNoLogin(string action, string template)
+    {
+        var method = typeof(MarkingController).GetMethod(action)!;
+        Assert.Equal(template, Assert.Single(method.GetCustomAttributes(typeof(HttpGetAttribute), false).Cast<HttpGetAttribute>()).Template);
+        Assert.NotEmpty(method.GetCustomAttributes(typeof(AllowAnonymousAttribute), false));
+    }
+
+    [Fact]
+    public void ManifestIsAValidHomeScreenApp()
+    {
+        var file = Assert.IsType<FileContentResult>(Controller().Manifest());
+        Assert.Equal("application/manifest+json; charset=utf-8", file.ContentType);
+        var root = JsonDocument.Parse(file.FileContents).RootElement;
+        Assert.Equal("Cleanyfin", root.GetProperty("name").GetString());
+        Assert.Equal("Cleanyfin", root.GetProperty("short_name").GetString());
+        Assert.Equal("capture", root.GetProperty("start_url").GetString());
+        Assert.Equal("./", root.GetProperty("scope").GetString());
+        Assert.Equal("standalone", root.GetProperty("display").GetString());
+        Assert.Equal("#0b1220", root.GetProperty("background_color").GetString());
+        Assert.Equal("#0b1220", root.GetProperty("theme_color").GetString());
+        var icons = root.GetProperty("icons").EnumerateArray().Select(i => i.GetProperty("src").GetString()!).ToArray();
+        Assert.Equal(["assets/icon-192.png", "assets/icon-512.png", "assets/icon.svg"], icons);
+        // Every icon the manifest names is actually served.
+        foreach (var icon in icons)
+            Assert.IsType<FileContentResult>(Controller().Asset(icon["assets/".Length..]));
+    }
+
+    [Theory]
+    [InlineData("icon-192.png", 192)]
+    [InlineData("icon-512.png", 512)]
+    public void PngIconsAreRealPngsOfTheRightSize(string name, int size)
+    {
+        var file = Assert.IsType<FileContentResult>(Controller().Asset(name));
+        Assert.Equal("image/png", file.ContentType);
+        var b = file.FileContents;
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, b[..8]);
+        Assert.Equal("IHDR", System.Text.Encoding.ASCII.GetString(b, 12, 4));
+        Assert.Equal(size, System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(b.AsSpan(16)));
+        Assert.Equal(size, System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(b.AsSpan(20)));
+        Assert.Equal("IEND", System.Text.Encoding.ASCII.GetString(b, b.Length - 8, 4));
+    }
+
+    [Fact]
+    public async Task SvgIconIsServedAsSvg()
+    {
+        var c = Controller();
+        var r = await Results.Run(c.Asset("icon.svg"), c.HttpContext);
+        Assert.Equal(200, r.Status);
+        Assert.Equal("image/svg+xml", r.ContentType);
+        Assert.Equal("nosniff", r.Headers["X-Content-Type-Options"].ToString());
+        Assert.StartsWith("<svg", r.Body, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("manifest.webmanifest")]
+    [InlineData("../configPage.html")]
+    [InlineData("icon.png")]
+    public void UnlistedAssetsAreNotServed(string name) => Assert.IsType<NotFoundResult>(Controller().Asset(name));
+
+    [Theory]
+    [InlineData("capture.html")]
+    [InlineData("review.html")]
+    public void BothPagesLinkTheManifestAndIcons(string page)
+    {
+        using var s = typeof(MarkingController).Assembly.GetManifestResourceStream("Cleanyfin.Marking.Web." + page)!;
+        var html = new StreamReader(s).ReadToEnd();
+        Assert.Contains("<link rel=\"manifest\" href=\"manifest.webmanifest\" />", html, StringComparison.Ordinal);
+        Assert.Contains("<link rel=\"icon\" href=\"assets/icon.svg\" type=\"image/svg+xml\" />", html, StringComparison.Ordinal);
+        Assert.Contains("<link rel=\"apple-touch-icon\" href=\"assets/icon-192.png\" />", html, StringComparison.Ordinal);
+        Assert.Contains("<meta name=\"apple-mobile-web-app-capable\" content=\"yes\" />", html, StringComparison.Ordinal);
+        Assert.Contains("<meta name=\"mobile-web-app-capable\" content=\"yes\" />", html, StringComparison.Ordinal);
+        Assert.Contains("<meta name=\"apple-mobile-web-app-title\" content=\"Cleanyfin\" />", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SettingsPageIsInTheDashboardSidebar()
+    {
+        // Uninitialized on purpose: the constructor would set the shared Plugin.Instance other tests read.
+        var plugin = (Plugin)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Plugin));
+        var page = Assert.Single(plugin.GetPages());
+        Assert.True(page.EnableInMainMenu);
+        Assert.Equal("server", page.MenuSection);
+        Assert.Equal("content_cut", page.MenuIcon);
+        Assert.Equal("Cleanyfin", page.Name);
+    }
+}

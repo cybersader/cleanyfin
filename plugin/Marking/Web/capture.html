@@ -5,11 +5,23 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#0b1220" />
   <title>Cleanyfin · mark while watching</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="assets/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Cleanyfin" />
   <link rel="stylesheet" href="assets/marking.css" />
 </head>
 <body class="phone">
   <main>
     <h1>Cleanyfin <small>· mark while watching</small></h1>
+
+    <aside id="install" class="install" hidden>
+      <p id="installTip">Tip: tap Share -&gt; Add to Home Screen (or browser menu -&gt; Install app) for 1-tap marking.</p>
+      <button id="installBtn" class="small" hidden>Install app</button>
+      <button id="installClose" class="secondary small" aria-label="Dismiss">Not now</button>
+    </aside>
 
     <form id="login" class="card" hidden>
       <h2>Sign in with your Jellyfin account</h2>
