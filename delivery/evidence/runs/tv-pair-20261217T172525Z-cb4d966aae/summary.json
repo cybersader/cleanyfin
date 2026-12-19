@@ -1,0 +1,7 @@
+{
+  "mode": "private-wireless-pair",
+  "captureHarnessSha256": "104f24a4776dceabdfb954c779848bda526a72f7f4c0bb23966985ae42df713b",
+  "label": "cleanyfin@lab",
+  "guestKeystoreMatched": true,
+  "localWitnessVerified": true
+}

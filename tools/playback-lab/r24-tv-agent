@@ -1,11 +1,24 @@
 #!/usr/bin/env bash
 # No positional media, adb target, code or device options. Only the qualified family run.
 set -euo pipefail
+# A standing record opts into connect-only reuse; the same private file is consumed once.
+mode=update
+profile=representative
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --existing-wholphin=keep) mode=keep; shift ;;
+        --profile=representative) profile=representative; shift ;;
+        --profile=full) profile=full; shift ;;
+        *) break ;;
+    esac
+done
 if [[ $# != 3 || $1 != --pair-file || ! -n $2 || $3 != --agent-consent ]]; then
-    printf '%s\n' 'Usage: r24-tv-agent --pair-file PATH --agent-consent' >&2
+    printf '%s\n' 'Usage: r24-tv-agent [--existing-wholphin=keep] [--profile=representative|full] --pair-file PATH --agent-consent' >&2
     exit 2
 fi
+max_runtime=3600
+if [[ $profile == full ]]; then max_runtime=14400; fi
 here=$(cd -- "$(dirname -- "$0")" && pwd)
-exec heavy-run --unit-slice heavy-builds.slice --max-runtime 14400 --term-grace 900 --label cleanyfin-tv-r24 -- \
-    python3 -BEP "$here/tv-harness.py" --device --r24 --no-capture --frame-rate-match leave \
-    --jellyfin 12.4 --existing-wholphin update --pair-file "$2" --agent-consent </dev/null
+exec heavy-run --unit-slice heavy-builds.slice --max-runtime "$max_runtime" --max-wait 28800 --term-grace 900 --label cleanyfin-tv-r24 -- \
+    python3 -BEP "$here/tv-harness.py" --device --r24 --profile "$profile" --no-capture --frame-rate-match leave \
+    --jellyfin 12.4 --existing-wholphin "$mode" --pair-file "$2" --agent-consent </dev/null
