@@ -133,7 +133,19 @@ acceptance and publish before emitting native segments. Reviewers can also
 explicitly share accepted household marks to the configured hub via
 `POST /Cleanyfin/marking/items/{itemId}/share-hub` (signed per-segment with the
 reviewer's Ed25519 key, stripping household custom labels, mapping `cut` to
-`skip`, and halting early on read-only mirrors or rate limits). For tighter word-level profanity
+`skip`, and halting early on read-only mirrors or rate limits).
+
+**On-TV quick-mark & TV-to-phone handoff.** `POST /Cleanyfin/marking/quick-capture`
+resolves the signed-in user's active TV playback session server-side (refusing
+ambiguous or stale sessions without guessing), stores a deterministic 2-second
+deduplicated `capture-v1` (`surface: "hotkey"`), and optionally sets a 3-minute
+per-user handoff intent (`GET` / `DELETE /Cleanyfin/marking/handoff`). Opening
+`/cleanyfin` or `/cleanyfin/review` on a phone within 3 minutes shows a
+nonblocking banner ("Edit \<Title\> at mm:ss?") that opens the editor directly
+at the captured moment with 4 seconds of pre-roll. See `docs/src/content/docs/design/tv-quick-mark.md`
+for the Home Assistant remote automation recipe and Phase B Android TV companion design.
+
+For tighter word-level profanity
 bounds, run `tools/word-tightener/tighten.py` (`faster-whisper` `large-v3-turbo` on `+/-2.5s`
 audio slices around flagged cues) and import its `.mcf` or `.edl` output into Review.
 

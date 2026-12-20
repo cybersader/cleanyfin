@@ -300,11 +300,59 @@ async function poll() {
 
 window.addEventListener('online', () => void flush());
 
+let activeHandoff = null;
+let handoffGen = 0;
+async function checkHandoff() {
+  if (!session()) return;
+  const gen = handoffGen;
+  try {
+    const res = await marking('handoff');
+    if (gen !== handoffGen) return;
+    if (res.status !== 200 || !res.body?.active) {
+      activeHandoff = null;
+      $('handoffBanner').hidden = true;
+      return;
+    }
+    activeHandoff = res.body;
+    const title = res.body.itemName ?? 'this title';
+    $('handoffText').textContent = `Edit "${title}" at ${fmt(res.body.atMs)}?`;
+    const who = session()?.name ? `marked as ${session().name}` : 'marked on TV';
+    const from = res.body.deviceName ? ` from ${res.body.deviceName}` : '';
+    $('handoffSub').textContent = `TV handoff (${who}${from}). Your mark is saved even if you dismiss.`;
+    $('handoffBanner').hidden = false;
+  } catch { /* offline or restarting: leave banner untouched */ }
+}
+
+$('handoffOpen').addEventListener('click', async () => {
+  const h = activeHandoff;
+  if (!h) return;
+  handoffGen++;
+  $('handoffBanner').hidden = true;
+  activeHandoff = null;
+  await marking('handoff', { method: 'DELETE' }).catch(() => null);
+  const qs = new URLSearchParams({ item: h.itemId, at: String(Math.max(0, Math.round(h.atMs ?? 0))) });
+  if (h.captureRef) qs.set('capture', h.captureRef);
+  location.href = `review?${qs.toString()}`;
+});
+
+$('handoffDismiss').addEventListener('click', async () => {
+  handoffGen++;
+  $('handoffBanner').hidden = true;
+  activeHandoff = null;
+  await marking('handoff', { method: 'DELETE' }).catch(() => null);
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') void checkHandoff();
+});
+
 loginForm('Phone', async (s) => {
   $('whoami').textContent = `(${s.name})`;
   const me = await marking('me').catch(() => null);
   state.admin = Boolean(me?.status === 200 && me.body?.roles?.includes('admin'));
   void renderQueue();
   void poll();
+  void checkHandoff();
   state.timer = window.setInterval(() => void poll(), 1000);
+  window.setInterval(() => void checkHandoff(), 15_000);
 });
