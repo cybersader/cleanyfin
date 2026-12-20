@@ -86,12 +86,13 @@ class JellyfinClientTest {
             assertEquals("user-tok-xyz", auth.accessToken)
             assertEquals("Alex", auth.userName)
 
-            val mark = client.quickCapture(baseUrl, auth.accessToken, "mark", "Living Room", "onn 4K Pro", "dev-1")
-            assertEquals(JellyfinClient.QuickCaptureOutcome.Marked, mark)
+            val mark = client.quickCapture(baseUrl, auth.accessToken, "mark", "Living Room", "onn 4K Pro", "dev-1", category = "language")
+            assertEquals(JellyfinClient.QuickCaptureOutcome.Marked(), mark)
             assertTrue(seenAuth.get()!!.contains("""Token="user-tok-xyz""""))
             val parsedMarkBody = JSONObject(seenBody.get()!!)
             assertEquals("mark", parsedMarkBody.getString("mode"))
             assertEquals("Living Room", parsedMarkBody.getString("deviceName"))
+            assertEquals("language", parsedMarkBody.getString("category"))
 
             val handoff = client.quickCapture(baseUrl, auth.accessToken, "both", null, "onn 4K Pro", "dev-1")
             assertEquals(JellyfinClient.QuickCaptureOutcome.HandoffArmed(alreadyStored = false), handoff)
@@ -103,12 +104,12 @@ class JellyfinClientTest {
     @Test
     fun parseQuickCaptureMapsAllStatusAndRefusalCodesCleanly() {
         assertEquals(
-            JellyfinClient.QuickCaptureOutcome.AlreadyMarked,
-            JellyfinClient.parseQuickCaptureResponse(200, """{"status":"already-stored","handoffActive":false}""", "mark"),
+            JellyfinClient.QuickCaptureOutcome.AlreadyMarked(atMs = 42_000L, itemName = "Arrival"),
+            JellyfinClient.parseQuickCaptureResponse(200, """{"status":"already-stored","handoffActive":false,"atMs":42000,"itemName":"Arrival"}""", "mark"),
         )
         // Server handoffActive=false must NOT claim "Open Cleanyfin on your phone" even for mode=both.
         assertEquals(
-            JellyfinClient.QuickCaptureOutcome.Marked,
+            JellyfinClient.QuickCaptureOutcome.Marked(),
             JellyfinClient.parseQuickCaptureResponse(201, """{"status":"stored","handoffActive":false}""", "both"),
         )
         assertEquals(
@@ -119,10 +120,11 @@ class JellyfinClientTest {
             JellyfinClient.QuickCaptureOutcome.AuthExpired,
             JellyfinClient.parseQuickCaptureResponse(403, """{"refusal":"NotAPerson"}""", "mark"),
         )
-        assertEquals(
-            JellyfinClient.QuickCaptureOutcome.AuthExpired,
-            JellyfinClient.parseQuickCaptureResponse(403, """{}""", "mark"),
-        )
+        // Empty or non-JSON HTTP 403 (e.g., Jellyfin parental schedule or proxy) must NOT wipe the saved token!
+        val blank403 = JellyfinClient.parseQuickCaptureResponse(403, "{}", "mark")
+        assertTrue("expected Refused for blank 403, got $blank403", blank403 is JellyfinClient.QuickCaptureOutcome.Refused && blank403.code == "Forbidden")
+        val html403 = JellyfinClient.parseQuickCaptureResponse(403, "<html>Forbidden</html>", "mark")
+        assertTrue("expected Refused for HTML 403, got $html403", html403 is JellyfinClient.QuickCaptureOutcome.Refused && html403.code == "Forbidden")
         // Household permission 403 refusals must NOT wipe the user's saved sign-in!
         for (perm in listOf("NotPermitted", "UnknownMember", "SecondReviewerRequired")) {
             val res = JellyfinClient.parseQuickCaptureResponse(403, """{"refusal":"$perm"}""", "mark")
@@ -139,5 +141,56 @@ class JellyfinClientTest {
 
         val transient = JellyfinClient.parseQuickCaptureResponse(503, """{"refusal":"SessionManagerUnavailable"}""", "mark")
         assertTrue(transient is JellyfinClient.QuickCaptureOutcome.TransientError)
+    }
+
+    @Test
+    fun activePlaybackSelectionAndSpanCaptureJsonAreStrictAndHonest() {
+        val nowMs = java.time.Instant.parse("2026-12-20T20:00:10Z").toEpochMilli()
+        val sessions = """
+            [
+              {
+                "UserId": "aaaa-bbbb",
+                "DeviceName": "Living Room TV",
+                "LastPlaybackCheckIn": "2026-12-20T20:00:05Z",
+                "NowPlayingItem": { "Id": "1111-2222", "Name": "Test Movie", "RunTimeTicks": 6000000000 },
+                "PlayState": { "PositionTicks": 1200000000, "IsPaused": false }
+              }
+            ]
+        """.trimIndent()
+        val found = JellyfinClient.selectActivePlayback(sessions, "aaaabbbb", null, nowMs)
+        assertTrue(found is JellyfinClient.ActivePlaybackOutcome.Found)
+        val snap = (found as JellyfinClient.ActivePlaybackOutcome.Found).snapshot
+        assertEquals("11112222", snap.itemId)
+        // 120_000 ms + 5_000 ms elapsed since check-in = 125_000 ms.
+        assertEquals(125_000L, snap.atMs)
+        assertEquals(5_000L, snap.reportAgeMs)
+
+        // Stale playing session (>60s) is refused.
+        val staleNow = java.time.Instant.parse("2026-12-20T20:02:00Z").toEpochMilli()
+        val stale = JellyfinClient.selectActivePlayback(sessions, "aaaabbbb", null, staleNow)
+        assertTrue(stale is JellyfinClient.ActivePlaybackOutcome.Refused && stale.code == "StaleSession")
+
+        // Build strict capture-v1 span JSON.
+        val spanJson = JellyfinClient.buildSpanCaptureJson(
+            ref = "cap:test123",
+            serverRef = "srv-1",
+            actor = "jf:user:aaaabbbb",
+            startItemId = "11112222",
+            startAtMs = 100_000L,
+            startReportAgeMs = 2_000L,
+            end = snap,
+            category = "violence",
+        )
+        val obj = JSONObject(spanJson)
+        assertEquals(1, obj.getInt("captureVersion"))
+        assertEquals("span", obj.getString("kind"))
+        assertEquals("hotkey", obj.getString("surface"))
+        assertEquals(100_000L, obj.getLong("atMs"))
+        assertEquals(125_000L, obj.getLong("endAtMs"))
+        assertEquals("violence", obj.getString("category"))
+        assertEquals("11112222", obj.getJSONObject("target").getString("mediaSourceId"))
+
+        assertEquals("02:05", JellyfinClient.formatTimestampMs(125_000L))
+        assertEquals("1:02:05", JellyfinClient.formatTimestampMs(3_725_000L))
     }
 }

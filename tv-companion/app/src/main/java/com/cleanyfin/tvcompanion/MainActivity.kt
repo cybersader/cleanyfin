@@ -55,6 +55,9 @@ class MainActivity : Activity() {
     private lateinit var keyStatusText: TextView
     private lateinit var bindKeyButton: Button
     private lateinit var clearKeyButton: Button
+    private lateinit var modeModalButton: Button
+    private lateinit var modeInstantButton: Button
+    private lateinit var modeHintText: TextView
 
     private lateinit var serviceStatusText: TextView
     private lateinit var openAccessibilityButton: Button
@@ -145,7 +148,7 @@ class MainActivity : Activity() {
             setTypeface(typeface, Typeface.BOLD)
         })
         root.addView(TextView(this).apply {
-            text = "Drop a rough bookmark while watching without pausing or showing labels on the TV. Later, pick exact start/stop, category, and skip/mute in Review on your phone or computer."
+            text = "Press one remote button while watching in Jellyfin TV or Wholphin to open a compact quick-mark menu (mark moment, start/stop scene, tag, or scan a QR code on your phone) without leaving the movie."
             setTextColor(Color.parseColor("#B7AEA4"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setPadding(0, dp(4), 0, dp(8))
@@ -253,7 +256,7 @@ class MainActivity : Activity() {
 
         // Step 3: Turn on Accessibility permission FIRST so system shortcut buttons like Star can be captured!
         val svcCard = makeCard("3. Allow Remote Button Access")
-        svcCard.addView(makeHint("Android TV needs permission so Cleanyfin can hear your remote button while you watch movies in Wholphin. It never reads your screen."))
+        svcCard.addView(makeHint("Android TV needs permission so Cleanyfin can hear your remote button while you watch movies in Jellyfin TV or Wholphin. It never reads your screen."))
         serviceStatusText = makeStatusText()
         svcCard.addView(serviceStatusText)
 
@@ -264,8 +267,8 @@ class MainActivity : Activity() {
         root.addView(svcCard)
 
         // Step 4: Choose remote button to mark scenes + test
-        val keyCard = makeCard("4. Pick Your \"Bookmark Scene\" Button")
-        keyCard.addView(makeHint("Good picks: the Star button, Free TV / Guide, or an unused app button (like Paramount+ or Netflix). Single tap saves a rough timestamp for later review (nothing skips until you review and publish). Hold (0.7s) also pops up an Edit on phone shortcut."))
+        val keyCard = makeCard("4. Pick Your \"Mark Scene\" Button")
+        keyCard.addView(makeHint("Good picks: the Star button, Free TV / Guide, or an unused app button (like Paramount+ or Netflix)."))
         keyStatusText = makeStatusText()
         keyCard.addView(keyStatusText)
 
@@ -283,6 +286,25 @@ class MainActivity : Activity() {
         keyRow.addView(spaceX(12))
         keyRow.addView(testMarkButton)
         keyCard.addView(keyRow)
+
+        keyCard.addView(makeHint("What happens when you press this button:").apply {
+            setPadding(0, dp(12), 0, dp(6))
+        })
+        val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        modeModalButton = makeButton("Open Quick Menu") {
+            store.triggerMode = SecureTokenStore.MODE_MODAL
+            refreshUi()
+        }
+        modeInstantButton = makeButton("Silent Instant Mark") {
+            store.triggerMode = SecureTokenStore.MODE_INSTANT
+            refreshUi()
+        }
+        modeRow.addView(modeModalButton)
+        modeRow.addView(spaceX(12))
+        modeRow.addView(modeInstantButton)
+        keyCard.addView(modeRow)
+        modeHintText = makeHint("")
+        keyCard.addView(modeHintText)
 
         testResultText = makeStatusText()
         keyCard.addView(testResultText)
@@ -396,6 +418,17 @@ class MainActivity : Activity() {
         }
         clearKeyButton.isEnabled = store.hasTriggerButton()
 
+        val isModalMode = store.triggerMode != SecureTokenStore.MODE_INSTANT
+        modeModalButton.setBackgroundResource(if (isModalMode) R.drawable.btn_active_bg else R.drawable.btn_bg)
+        modeModalButton.setTextColor(Color.parseColor(if (isModalMode) "#1A1408" else "#F3EFEA"))
+        modeInstantButton.setBackgroundResource(if (!isModalMode) R.drawable.btn_active_bg else R.drawable.btn_bg)
+        modeInstantButton.setTextColor(Color.parseColor(if (!isModalMode) "#1A1408" else "#F3EFEA"))
+        modeHintText.text = if (isModalMode) {
+            "Tap = open Quick Menu (Mark, Start/Stop scene, Quick tag, Phone QR). Hold (0.7s) = open Phone QR directly."
+        } else {
+            "Tap = save a silent timestamp mark without showing a menu. Hold (0.7s) = open Quick Menu."
+        }
+
         val svcActive = isAccessibilityServiceEnabled()
         if (svcActive) {
             serviceStatusText.text = "Status: On and ready. You can pick any button (including Star) below."
@@ -414,10 +447,15 @@ class MainActivity : Activity() {
             progressText.visibility = View.GONE
             readySummaryText.text = buildString {
                 append("Button ready: ${currentBoundKeyLabel()}.\n")
-                append("Tap while watching = saves a rough timestamp bookmark (no category chosen on TV; nothing skips until you review it).\n")
-                append("Hold (0.7s) = bookmarks it and shows an Edit on phone banner for 3 minutes.\n")
-                append("Set exact start/stop, category, and publish at $url/cleanyfin/review.\n")
-                append("In Wholphin: turn on Commercial segment auto-skip. You don't need to open Cleanyfin TV again.")
+                if (isModalMode) {
+                    append("Tap while watching = opens the Quick Menu over your movie (Mark moment, Start/Stop scene, Quick tag, or Phone QR).\n")
+                    append("Hold (0.7s) = marks and opens the Phone QR right away for 3-minute handoff.\n")
+                } else {
+                    append("Tap while watching = saves a silent rough timestamp bookmark (nothing skips until you review and publish).\n")
+                    append("Hold (0.7s) = opens the Quick Menu over your movie.\n")
+                }
+                append("Refine exact start/stop and publish at $url/cleanyfin/review.\n")
+                append("In Jellyfin TV or Wholphin: turn on Commercial segment auto-skip. You don't need to open Cleanyfin TV again.")
             }
             populateLaunchButtons()
             readyBanner.visibility = View.VISIBLE

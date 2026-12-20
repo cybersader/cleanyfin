@@ -39,6 +39,9 @@ class SecureTokenStore(context: Context) {
         private const val KEY_TARGET_DEVICE_NAME = "target_device_name"
         private const val KEY_TRIGGER_KEY_CODE = "trigger_key_code"
         private const val KEY_TRIGGER_SCAN_CODE = "trigger_scan_code"
+        private const val KEY_TRIGGER_MODE = "trigger_mode"
+        const val MODE_MODAL = "modal"
+        const val MODE_INSTANT = "instant"
     }
 
     private val securePrefs = context.applicationContext.getSharedPreferences(SECURE_PREFS, Context.MODE_PRIVATE)
@@ -134,6 +137,14 @@ class SecureTokenStore(context: Context) {
     var triggerScanCode: Int
         get() = configPrefs.getInt(KEY_TRIGGER_SCAN_CODE, KeyBindingPolicy.UNBOUND)
         set(value) = configPrefs.edit().putInt(KEY_TRIGGER_SCAN_CODE, value).apply()
+
+    /** "modal" = single press opens Quick Menu (default); "instant" = silent mark on tap, Quick Menu on hold. */
+    var triggerMode: String
+        get() = configPrefs.getString(KEY_TRIGGER_MODE, MODE_MODAL) ?: MODE_MODAL
+        set(value) {
+            val normalized = if (value == MODE_INSTANT) MODE_INSTANT else MODE_MODAL
+            configPrefs.edit().putString(KEY_TRIGGER_MODE, normalized).apply()
+        }
 
     fun hasTriggerButton(): Boolean =
         triggerKeyCode != KeyBindingPolicy.UNBOUND || triggerScanCode != KeyBindingPolicy.UNBOUND
