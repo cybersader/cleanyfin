@@ -186,7 +186,7 @@ class QuickMarkAccessibilityService : AccessibilityService() {
             when (outcome) {
                 is JellyfinClient.QuickCaptureOutcome.Marked,
                 is JellyfinClient.QuickCaptureOutcome.AlreadyMarked,
-                -> overlay.show("\u2713 Marked", isError = false, durationMs = CornerOverlay.DEFAULT_DURATION_MS)
+                -> overlay.show("\u2713 Marked for review", isError = false, durationMs = CornerOverlay.DEFAULT_DURATION_MS)
 
                 is JellyfinClient.QuickCaptureOutcome.HandoffArmed ->
                     overlay.show("\u2713 Open Cleanyfin on your phone", isError = false, durationMs = CornerOverlay.HANDOFF_DURATION_MS)

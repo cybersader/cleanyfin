@@ -35,6 +35,11 @@ class MainActivity : Activity() {
     private val client = JellyfinClient()
     private val ioExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
 
+    private lateinit var progressText: TextView
+    private lateinit var readyBanner: LinearLayout
+    private lateinit var readySummaryText: TextView
+    private lateinit var launchPlayerRow: LinearLayout
+
     private lateinit var httpButton: Button
     private lateinit var httpsButton: Button
     private lateinit var serverUrlInput: EditText
@@ -140,11 +145,48 @@ class MainActivity : Activity() {
             setTypeface(typeface, Typeface.BOLD)
         })
         root.addView(TextView(this).apply {
-            text = "Use one unused button on your TV remote to mark scenes while watching. Tap it to mark quietly. Hold it to edit the scene on your phone."
+            text = "Drop a rough bookmark while watching without pausing or showing labels on the TV. Later, pick exact start/stop, category, and skip/mute in Review on your phone or computer."
             setTextColor(Color.parseColor("#B7AEA4"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setPadding(0, dp(4), 0, dp(18))
+            setPadding(0, dp(4), 0, dp(8))
         })
+
+        progressText = TextView(this).apply {
+            setTextColor(Color.parseColor("#E3B76B"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(14))
+        }
+        root.addView(progressText)
+
+        readyBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.ready_card_bg)
+            setPadding(dp(20), dp(16), dp(20), dp(16))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(16)
+            }
+            visibility = View.GONE
+        }
+        readyBanner.addView(TextView(this).apply {
+            text = "\u2713 All Set — You're Ready to Watch"
+            setTextColor(Color.parseColor("#A7D19B"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(8))
+        })
+        readySummaryText = TextView(this).apply {
+            setTextColor(Color.parseColor("#F3EFEA"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setPadding(0, 0, 0, dp(12))
+        }
+        readyBanner.addView(readySummaryText)
+        launchPlayerRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        readyBanner.addView(launchPlayerRow)
+        root.addView(readyBanner)
 
         // Step 1: Server & optional TV device filter
         val serverCard = makeCard("1. Connect to Jellyfin")
@@ -222,8 +264,8 @@ class MainActivity : Activity() {
         root.addView(svcCard)
 
         // Step 4: Choose remote button to mark scenes + test
-        val keyCard = makeCard("4. Pick Your \"Mark Scene\" Button")
-        keyCard.addView(makeHint("Choose an unused button on your remote (like the Star button, Guide, Info, or a color button). Tap it while watching to mark quietly; hold it to edit on your phone."))
+        val keyCard = makeCard("4. Pick Your \"Bookmark Scene\" Button")
+        keyCard.addView(makeHint("Good picks: the Star button, Free TV / Guide, or an unused app button (like Paramount+ or Netflix). Single tap saves a rough timestamp for later review (nothing skips until you review and publish). Hold (0.7s) also pops up an Edit on phone shortcut."))
         keyStatusText = makeStatusText()
         keyCard.addView(keyStatusText)
 
@@ -364,6 +406,84 @@ class MainActivity : Activity() {
         }
 
         testMarkButton.isEnabled = signedIn && url.isNotBlank()
+
+        val hasServer = url.isNotBlank()
+        val hasButton = store.hasTriggerButton()
+        val doneCount = listOf(hasServer, signedIn, svcActive, hasButton).count { it }
+        if (doneCount == 4) {
+            progressText.visibility = View.GONE
+            readySummaryText.text = buildString {
+                append("Button ready: ${currentBoundKeyLabel()}.\n")
+                append("Tap while watching = saves a rough timestamp bookmark (no category chosen on TV; nothing skips until you review it).\n")
+                append("Hold (0.7s) = bookmarks it and shows an Edit on phone banner for 3 minutes.\n")
+                append("Set exact start/stop, category, and publish at $url/cleanyfin/review.\n")
+                append("In Wholphin: turn on Commercial segment auto-skip. You don't need to open Cleanyfin TV again.")
+            }
+            populateLaunchButtons()
+            readyBanner.visibility = View.VISIBLE
+        } else {
+            readyBanner.visibility = View.GONE
+            val nextStep = when {
+                !hasServer -> "1. Connect to Jellyfin"
+                !signedIn -> "2. Sign In"
+                !svcActive -> "3. Allow Remote Button Access"
+                else -> "4. Pick Your \"Mark Scene\" Button"
+            }
+            progressText.text = "Setup progress: $doneCount of 4 done — next: $nextStep"
+            progressText.visibility = View.VISIBLE
+        }
+    }
+
+    private fun populateLaunchButtons() {
+        launchPlayerRow.removeAllViews()
+        val candidates = listOf(
+            "com.github.damontecres.wholphin" to "Open Wholphin",
+            "com.github.damontecres.wholphin.debug" to "Open Wholphin",
+            "org.jellyfin.androidtv" to "Open Jellyfin",
+            "org.jellyfin.androidtv.debug" to "Open Jellyfin",
+        )
+        val addedLabels = mutableSetOf<String>()
+        var addedAny = false
+        for ((pkg, label) in candidates) {
+            if (label in addedLabels) continue
+            val intent = packageManager.getLeanbackLaunchIntentForPackage(pkg)
+                ?: packageManager.getLaunchIntentForPackage(pkg)
+                ?: continue
+            addedLabels.add(label)
+            if (addedAny) launchPlayerRow.addView(spaceX(12))
+            val btn = makeButton(label) {
+                try {
+                    startActivity(intent)
+                } catch (_: Exception) {
+                    goHome()
+                }
+            }
+            if (!addedAny) {
+                btn.setBackgroundResource(R.drawable.btn_active_bg)
+                btn.setTextColor(Color.parseColor("#1A1408"))
+            }
+            launchPlayerRow.addView(btn)
+            addedAny = true
+        }
+        if (addedAny) launchPlayerRow.addView(spaceX(12))
+        val homeBtn = makeButton("Back to TV Home") { goHome() }
+        if (!addedAny) {
+            homeBtn.setBackgroundResource(R.drawable.btn_active_bg)
+            homeBtn.setTextColor(Color.parseColor("#1A1408"))
+        }
+        launchPlayerRow.addView(homeBtn)
+    }
+
+    private fun goHome() {
+        val home = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_HOME)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        try {
+            startActivity(home)
+        } catch (_: Exception) {
+            finish()
+        }
     }
 
     private fun isAccessibilityServiceEnabled(): Boolean {
