@@ -106,6 +106,13 @@
                         <input id="SegmentCategories" name="SegmentCategories" type="text" is="emby-input" />
                         <div class="fieldDescription">Comma-separated, e.g. nudity,sex_scene,gore. Applies to household and hub marks. Leave empty to use every category.</div>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label>
+                            <input id="UseCalibratedHubSegments" name="UseCalibratedHubSegments" type="checkbox" is="emby-checkbox" />
+                            <span>Use hub release calibration offsets (R04 fallback)</span>
+                        </label>
+                        <div class="fieldDescription">When the hub has no exact match for your copy, check for a moderator-approved offset from another rip using k-anonymity hash prefixes and verify runtime locally. Fails safe on conflicts.</div>
+                    </div>
                 </details>
                 <button is="emby-button" type="submit" id="CleanyfinSave" class="raised button-submit block">
                     <span>Save</span>
@@ -377,6 +384,7 @@
                 document.querySelector('#ApiBaseUrl').value = config.ApiBaseUrl || '';
                 document.querySelector('#SegmentCategories').value = config.SegmentCategories || '';
                 document.querySelector('#SegmentType').value = config.SegmentType || 'Commercial';
+                document.querySelector('#UseCalibratedHubSegments').checked = Boolean(config.UseCalibratedHubSegments);
             }).catch(function (err) {
                 cleanyfinError('Could not load the Cleanyfin settings' + cleanyfinReason(err) + '. Check that the server is reachable, then reopen this page.');
             }).finally(function () {
@@ -397,6 +405,7 @@
                 config.ApiBaseUrl = document.querySelector('#ApiBaseUrl').value.trim();
                 config.SegmentCategories = document.querySelector('#SegmentCategories').value;
                 config.SegmentType = document.querySelector('#SegmentType').value;
+                config.UseCalibratedHubSegments = Boolean(document.querySelector('#UseCalibratedHubSegments').checked);
                 return ApiClient.updatePluginConfiguration(CleanyfinPluginId, config);
             }).then(function (result) {
                 Dashboard.processPluginConfigurationUpdateResult(result);
