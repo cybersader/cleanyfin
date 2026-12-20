@@ -3,6 +3,13 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <queries>
+        <package android:name="com.github.damontecres.wholphin" />
+        <package android:name="com.github.damontecres.wholphin.debug" />
+        <package android:name="org.jellyfin.androidtv" />
+        <package android:name="org.jellyfin.androidtv.debug" />
+    </queries>
+
     <uses-feature
         android:name="android.hardware.touchscreen"
         android:required="false" />
