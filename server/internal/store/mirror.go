@@ -108,10 +108,26 @@ func (s *Store) ReplaceMirrorSegments(ctx context.Context, sourceURL string, seg
 }
 
 // ReplaceMirrorSnapshot validates every segment and release calibration from
-// an upstream dump and atomically swaps both tables inside a single SQLite
-// transaction. Refuses to overwrite a non-mirror hub DB (unless Force) or wipe
-// a non-empty mirror to 0 rows (unless AllowEmpty).
+// an upstream dump and atomically swaps them (clearing curators) inside a
+// single SQLite transaction.
 func (s *Store) ReplaceMirrorSnapshot(ctx context.Context, sourceURL string, segs []Segment, cals []Calibration, opts MirrorReplaceOptions) error {
+	return s.ReplaceMirrorFull(ctx, sourceURL, segs, cals, nil, nil, opts)
+}
+
+// ReplaceMirrorFull validates every segment, release calibration, curator
+// profile, and curator endorsement from an upstream dump and atomically swaps
+// all four tables inside a single SQLite transaction. Refuses to overwrite a
+// non-mirror hub DB (unless Force) or wipe a non-empty mirror to 0 rows
+// (unless AllowEmpty).
+func (s *Store) ReplaceMirrorFull(
+	ctx context.Context,
+	sourceURL string,
+	segs []Segment,
+	cals []Calibration,
+	curators []CuratorProfile,
+	endorsements []CuratorEndorsement,
+	opts MirrorReplaceOptions,
+) error {
 	seen := make(map[string]struct{}, len(segs))
 	for _, seg := range segs {
 		if err := ValidateMirrorSegment(seg); err != nil {
@@ -138,6 +154,35 @@ func (s *Store) ReplaceMirrorSnapshot(ctx context.Context, sourceURL string, seg
 		}
 		seenCal[cal.ID] = struct{}{}
 	}
+	seenCur := make(map[string]struct{}, len(curators))
+	seenHandles := make(map[string]struct{}, len(curators))
+	for _, cur := range curators {
+		if err := ValidateCuratorProfile(cur); err != nil {
+			return err
+		}
+		if cur.Trust != TrustVerified && cur.Trust != TrustModerator {
+			return fmt.Errorf("%w: mirrored curator %q must have trust verified or moderator", ErrInvalidCurator, cur.CuratorID)
+		}
+		if _, dup := seenCur[cur.CuratorID]; dup {
+			return fmt.Errorf("%w: duplicate curator id %q", ErrInvalidCurator, cur.CuratorID)
+		}
+		if _, dup := seenHandles[cur.Handle]; dup {
+			return fmt.Errorf("%w: duplicate curator handle %q", ErrInvalidCurator, cur.Handle)
+		}
+		seenCur[cur.CuratorID] = struct{}{}
+		seenHandles[cur.Handle] = struct{}{}
+	}
+	seenEndorse := make(map[string]struct{}, len(endorsements))
+	for _, e := range endorsements {
+		if !signing.ValidKeyID(e.CuratorID) || !ValidSegmentID(e.SegmentID) {
+			return fmt.Errorf("%w: invalid endorsement (%q, %q)", ErrInvalidCurator, e.CuratorID, e.SegmentID)
+		}
+		k := e.CuratorID + "|" + e.SegmentID
+		if _, dup := seenEndorse[k]; dup {
+			return fmt.Errorf("%w: duplicate endorsement (%q, %q)", ErrInvalidCurator, e.CuratorID, e.SegmentID)
+		}
+		seenEndorse[k] = struct{}{}
+	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -151,11 +196,14 @@ func (s *Store) ReplaceMirrorSnapshot(ctx context.Context, sourceURL string, seg
 		`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='mirror_meta'`).Scan(&hasMirrorMeta); err != nil {
 		return err
 	}
-	var existingSegs, existingVotes, existingSubmitters, existingCals int
+	var existingSegs, existingVotes, existingSubmitters, existingCals, existingCurs int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM segment`).Scan(&existingSegs); err != nil {
 		return err
 	}
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM calibration`).Scan(&existingCals); err != nil {
+		return err
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM curator_profile`).Scan(&existingCurs); err != nil {
 		return err
 	}
 	if hasMirrorMeta == 0 && !opts.Force {
@@ -165,13 +213,13 @@ func (s *Store) ReplaceMirrorSnapshot(ctx context.Context, sourceURL string, seg
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM submitter`).Scan(&existingSubmitters); err != nil {
 			return err
 		}
-		if existingSegs > 0 || existingVotes > 0 || existingSubmitters > 0 || existingCals > 0 {
+		if existingSegs > 0 || existingVotes > 0 || existingSubmitters > 0 || existingCals > 0 || existingCurs > 0 {
 			return ErrNotAMirrorDB
 		}
 	}
 
-	// Guard 2: never silently wipe a populated mirror to 0 segments on a suspicious empty response.
-	if len(segs) == 0 && existingSegs > 0 && !opts.AllowEmpty {
+	// Guard 2: never silently wipe a populated mirror (segments, calibrations, or curators) on a suspicious empty response.
+	if !opts.AllowEmpty && ((len(segs) == 0 && existingSegs > 0) || (len(cals) == 0 && existingCals > 0) || (len(curators) == 0 && existingCurs > 0)) {
 		return ErrEmptyMirrorSync
 	}
 
@@ -186,6 +234,12 @@ func (s *Store) ReplaceMirrorSnapshot(ctx context.Context, sourceURL string, seg
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM calibration`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM curator_endorsement`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM curator_profile`); err != nil {
 		return err
 	}
 
@@ -227,6 +281,39 @@ func (s *Store) ReplaceMirrorSnapshot(ctx context.Context, sourceURL string, seg
 				cal.OffsetMs, cal.SourceDurationMs, cal.TargetDurationMs, cal.AnchorCount,
 				cal.SubmitterID, cal.Status, cal.CreatedAt,
 			); err != nil {
+				return err
+			}
+		}
+	}
+
+	if len(curators) > 0 {
+		pstmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO curator_profile (curator_id, handle, display_name, description, trust, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		defer pstmt.Close()
+		for _, cur := range curators {
+			if _, err := pstmt.ExecContext(ctx, cur.CuratorID, cur.Handle, cur.DisplayName, cur.Description, cur.Trust, cur.UpdatedAt); err != nil {
+				return err
+			}
+		}
+	}
+	if len(endorsements) > 0 {
+		estmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO curator_endorsement (curator_id, segment_id, locked, created_at)
+			VALUES (?, ?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		defer estmt.Close()
+		for _, e := range endorsements {
+			lockInt := 0
+			if e.Locked {
+				lockInt = 1
+			}
+			if _, err := estmt.ExecContext(ctx, e.CuratorID, e.SegmentID, lockInt, e.CreatedAt); err != nil {
 				return err
 			}
 		}
