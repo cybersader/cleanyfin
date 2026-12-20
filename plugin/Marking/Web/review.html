@@ -136,6 +136,30 @@
           </div>
         </details>
       </section>
+
+      <section id="interopPanel" class="sub-panel panel" hidden aria-label="Import or export filter files">
+        <details id="interopDetails">
+          <summary>Import or export .mcf / .edl</summary>
+          <div class="sub-body">
+            <div class="sub-bar">
+              <label class="file-btn">Import .mcf / .edl<input id="importFile" type="file" accept=".mcf,.edl,.vtt,text/plain,text/vtt" class="sr-only" /></label>
+              <button id="exportMcfBtn" type="button">Export .mcf</button>
+              <button id="exportEdlBtn" type="button">Export .edl</button>
+            </div>
+            <p id="interopStatus" class="status" aria-live="polite"></p>
+            <div id="importResults" class="sub-results" hidden>
+              <div class="sub-toolbar">
+                <div class="sub-pick-actions">
+                  <button id="importSelectNew" type="button" class="small ghost">Select new</button>
+                  <button id="importSelectNone" type="button" class="small ghost">Clear</button>
+                </div>
+                <button id="importAddBtn" type="button" class="primary small">Add imported marks</button>
+              </div>
+              <ol id="importList" class="sub-list"></ol>
+            </div>
+          </div>
+        </details>
+      </section>
     </section>
 
     <section class="editor panel" aria-labelledby="editorTitle">

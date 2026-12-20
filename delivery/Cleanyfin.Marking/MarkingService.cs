@@ -88,13 +88,29 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
     /// zero-leak <c>cut</c> is refused here (use <c>skip</c>, <c>mute</c>, or <c>mark</c>). The mark starts in
     /// <c>proposed</c> and never enters a snapshot until a reviewer explicitly accepts and publishes it.
     /// </summary>
-    public MarkingResult<Mark> ProposeFromSubtitle(string markRef, string bindingRev, MarkEdit exact, string actor) => Run(() =>
+    public MarkingResult<Mark> ProposeFromSubtitle(string markRef, string bindingRev, MarkEdit exact, string actor) =>
+        ProposeDerived(markRef, bindingRev, exact, "auto:subtitle", actor);
+
+    /// <summary>
+    /// Creates a proposed mark from an imported MCF (<c>import:mcf</c>) or EDL (<c>import:edl</c>) entry after human
+    /// vetting. Imported timings are not frame-qualified zero-leak cuts, so <c>cut</c> is refused.
+    /// </summary>
+    public MarkingResult<Mark> ProposeFromImport(string markRef, string bindingRev, MarkEdit exact, string method, string actor) => Run(() =>
+    {
+        Require(method is "import:mcf" or "import:edl", MarkingRefusal.InvalidValue);
+        var inner = ProposeDerived(markRef, bindingRev, exact, method, actor);
+        if (!inner.Accepted)
+            throw new MarkingRejected(inner.Reason!.Value, inner.DeliveryReason, inner.Line);
+        return inner.Value!;
+    });
+
+    private MarkingResult<Mark> ProposeDerived(string markRef, string bindingRev, MarkEdit exact, string method, string actor) => Run(() =>
     {
         Require(governance.MayMark(actor), MarkingRefusal.NotPermitted);
         Require(exact.Action != "cut", MarkingRefusal.InvalidValue);
         var (category, subcategory) = Classify(exact, previousSubcategory: null);
         return Create(WithDigest(new Mark(markRef, 1, bindingRev, exact.StartMs, exact.EndMs, Mark.ReviewerBounds, category,
-            subcategory, exact.Severity, exact.Action, Proposed, new([], "auto:subtitle", actor, HouseholdLicense), actor, null)));
+            subcategory, exact.Severity, exact.Action, Proposed, new([], method, actor, HouseholdLicense), actor, null)));
     });
 
     /// <summary>

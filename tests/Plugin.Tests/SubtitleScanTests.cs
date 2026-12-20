@@ -123,6 +123,9 @@ public sealed class SubtitleScanTests : IDisposable
     [InlineData(nameof(MarkingController.SubtitleScan), typeof(HttpPostAttribute), "items/{itemId}/subtitle-scan")]
     [InlineData(nameof(MarkingController.CreateSubtitleMarks), typeof(HttpPostAttribute), "items/{itemId}/subtitle-marks")]
     [InlineData(nameof(MarkingController.AcceptProposed), typeof(HttpPostAttribute), "items/{itemId}/accept-proposed")]
+    [InlineData(nameof(MarkingController.ImportPreview), typeof(HttpPostAttribute), "items/{itemId}/import-preview")]
+    [InlineData(nameof(MarkingController.ImportMarks), typeof(HttpPostAttribute), "items/{itemId}/import-marks")]
+    [InlineData(nameof(MarkingController.Export), typeof(HttpGetAttribute), "items/{itemId}/export")]
     public void SubtitleAndLibraryRoutesRequireAuthAndMatchContract(string action, Type httpAttr, string template)
     {
         var method = typeof(MarkingController).GetMethod(action)!;

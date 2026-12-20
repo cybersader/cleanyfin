@@ -13,6 +13,8 @@ const state = {
   captureRef: null, videoError: null,
   // Subtitle profanity scan state (ephemeral preview text never leaves the browser).
   subTracks: [], subSuggestions: [], subChecked: new Set(), subUploadText: null, libTimer: null,
+  // MCF/EDL import preview state.
+  importFormat: null, importEntries: [], importChecked: new Set(),
 };
 // ?measure=1 keeps frame stepping on an unmeasured browser, so the timing harness can measure it.
 const MEASURING = new URLSearchParams(location.search).get('measure') === '1';
@@ -271,6 +273,7 @@ function render() {
   document.body.dataset.refine = refine ? '1' : '0';
   updateSubtitleActions();
   updateAcceptAllButton();
+  updateInteropActions();
 }
 
 const piece = (tag, cls, text, dataState) => {
@@ -518,7 +521,14 @@ async function loadSubtitles(itemId) {
   state.subSuggestions = [];
   state.subChecked.clear();
   state.subUploadText = null;
+  state.importFormat = null;
+  state.importEntries = [];
+  state.importChecked.clear();
   $('subPanel').hidden = !state.me?.mayMark;
+  $('interopPanel').hidden = !state.me?.mayMark;
+  $('importResults').hidden = true;
+  $('interopStatus').textContent = '';
+  $('importList').replaceChildren();
   $('subResults').hidden = true;
   $('subStatus').textContent = '';
   $('subList').replaceChildren();
@@ -696,6 +706,124 @@ async function acceptAllProposed() {
   await loadItem(state.itemId, state.mark?.ref);
 }
 
+// ---------------- MCF / EDL import and export ----------------
+
+function updateInteropActions() {
+  const ready = Boolean(state.itemId && state.me?.mayMark);
+  const marks = state.detail?.marks ?? [];
+  const exportable = marks.some((m) => (m.state === 'accepted' || m.state === 'proposed') && m.category && m.action);
+  if ($('exportMcfBtn')) $('exportMcfBtn').disabled = !ready || !exportable;
+  if ($('exportEdlBtn')) $('exportEdlBtn').disabled = !ready || !exportable;
+  const btn = $('importAddBtn');
+  if (!btn) return;
+  const count = state.importChecked.size;
+  btn.textContent = count > 0 ? `Add ${count} imported mark${count === 1 ? '' : 's'}` : 'Add imported marks';
+  btn.disabled = !state.detail?.binding || count === 0 || !state.me?.mayMark;
+}
+
+function renderImportEntries() {
+  const entries = state.importEntries;
+  $('importResults').hidden = entries.length === 0;
+  $('importList').replaceChildren(...entries.map((e, idx) => {
+    const row = document.createElement('li');
+    if (e.alreadyCovered) row.classList.add('covered');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = state.importChecked.has(idx);
+    cb.setAttribute('aria-label', `Import ${fmt(e.startMs, true)} to ${fmt(e.endMs, true)}`);
+    cb.addEventListener('change', () => {
+      if (cb.checked) state.importChecked.add(idx); else state.importChecked.delete(idx);
+      updateInteropActions();
+    });
+    const meta = document.createElement('div');
+    meta.className = 'sub-meta';
+    meta.append(piece('time', '', `${fmt(e.startMs, true)}–${fmt(e.endMs, true)}`));
+    const sev = piece('span', 'pill', SEV_LABEL[e.severity] ?? `sev ${e.severity}`);
+    sev.dataset.sev = String(e.severity);
+    meta.append(sev, piece('span', 'sub-term', `${e.category}, ${e.action}`));
+    if (e.alreadyCovered) meta.append(piece('span', 'pill', 'already marked', 'accepted'));
+    row.append(cb, meta, piece('p', 'sub-quote', e.rawLabel));
+    return row;
+  }));
+  updateInteropActions();
+}
+
+async function previewImportFile(file) {
+  if (!state.itemId) return;
+  if (file.size > 1024 * 1024) { $('interopStatus').textContent = 'Filter file is larger than 1 MB.'; return; }
+  const lower = (file.name || '').toLowerCase();
+  const format = lower.endsWith('.mcf') || lower.endsWith('.vtt') ? 'mcf' : lower.endsWith('.edl') ? 'edl' : 'auto';
+  const content = await file.text();
+  $('interopStatus').textContent = 'Reading filter file…';
+  const res = await marking(`items/${state.itemId}/import-preview`, { method: 'POST', body: { content, format } });
+  if (res.status !== 200) {
+    $('interopStatus').textContent = `Could not read filter file: ${res.refusal ?? res.status}.`;
+    state.importEntries = [];
+    state.importChecked.clear();
+    renderImportEntries();
+    return;
+  }
+  state.importFormat = res.body.format;
+  state.importEntries = res.body.entries ?? [];
+  state.importChecked = new Set();
+  state.importEntries.forEach((e, i) => { if (!e.alreadyCovered) state.importChecked.add(i); });
+  const fresh = state.importChecked.size;
+  const skipped = res.body.skippedLines > 0 ? ` (${res.body.skippedLines} skipped)` : '';
+  $('interopStatus').textContent = state.importEntries.length === 0
+    ? `No valid ${res.body.format.toUpperCase()} entries found${skipped}.`
+    : `Parsed ${state.importEntries.length} ${res.body.format.toUpperCase()} entr${state.importEntries.length === 1 ? 'y' : 'ies'} (${fresh} new)${skipped}.`;
+  renderImportEntries();
+}
+
+async function addImportedMarks() {
+  if (!state.itemId || !state.detail?.binding || state.importChecked.size === 0 || !state.importFormat) return;
+  const marks = [...state.importChecked].sort((a, b) => a - b).map((idx) => {
+    const e = state.importEntries[idx];
+    const m = { startMs: e.startMs, endMs: e.endMs, category: e.category, severity: e.severity, action: e.action };
+    if (e.subcategory) m.subcategory = e.subcategory;
+    return m;
+  });
+  $('importAddBtn').disabled = true;
+  $('interopStatus').textContent = `Adding ${marks.length} imported mark${marks.length === 1 ? '' : 's'}…`;
+  const res = await marking(`items/${state.itemId}/import-marks`, { method: 'POST', body: { format: state.importFormat, marks } });
+  if (res.status !== 201) {
+    $('interopStatus').textContent = `Import refused: ${res.refusal ?? res.status}.`;
+    updateInteropActions();
+    return;
+  }
+  for (const idx of state.importChecked) state.importEntries[idx].alreadyCovered = true;
+  state.importChecked.clear();
+  renderImportEntries();
+  $('interopStatus').textContent = `Added ${res.body.count} proposed mark${res.body.count === 1 ? '' : 's'} from ${state.importFormat.toUpperCase()}.`;
+  status(`Imported ${res.body.count} proposed mark${res.body.count === 1 ? '' : 's'}.`, 'proposed');
+  await loadItem(state.itemId, res.body.marks?.[0]?.ref);
+}
+
+async function exportFilter(format) {
+  if (!state.itemId) return;
+  const s = session();
+  if (!s?.token) return;
+  const hasAccepted = (state.detail?.marks ?? []).some((m) => m.state === 'accepted' && m.category && m.action);
+  const scope = hasAccepted ? 'accepted' : 'all';
+  $('interopStatus').textContent = `Exporting ${scope} marks as .${format}…`;
+  const res = await fetch(`items/${state.itemId}/export?format=${encodeURIComponent(format)}&scope=${scope}`, {
+    headers: { Authorization: `MediaBrowser Token="${s.token}"` },
+  });
+  if (!res.ok) {
+    $('interopStatus').textContent = `Export failed (HTTP ${res.status}).`;
+    return;
+  }
+  const text = await res.text();
+  const base = (state.detail?.item?.name ?? state.itemId).replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || state.itemId;
+  const blob = new Blob([text], { type: format === 'mcf' ? 'text/vtt;charset=utf-8' : 'text/plain;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${base}.${format}`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  $('interopStatus').textContent = `Downloaded ${base}.${format} (${scope} marks).`;
+}
+
 // ---------------- wiring ----------------
 
 $('category').replaceChildren(new Option('(choose)', ''), ...CORE.map((c, i) => new Option(`${i + 1}. ${c.replace('_', ' ')}`, c)));
@@ -738,6 +866,20 @@ $('subSelectNew').addEventListener('click', () => {
 });
 $('subSelectNone').addEventListener('click', () => { state.subChecked.clear(); renderSubtitleSuggestions(); });
 $('subAddBtn').addEventListener('click', () => void addSubtitleMarks());
+$('importFile').addEventListener('change', (e) => {
+  const file = e.currentTarget.files?.[0];
+  e.currentTarget.value = '';
+  if (file) void previewImportFile(file);
+});
+$('importSelectNew').addEventListener('click', () => {
+  state.importChecked = new Set();
+  state.importEntries.forEach((e, i) => { if (!e.alreadyCovered) state.importChecked.add(i); });
+  renderImportEntries();
+});
+$('importSelectNone').addEventListener('click', () => { state.importChecked.clear(); renderImportEntries(); });
+$('importAddBtn').addEventListener('click', () => void addImportedMarks());
+$('exportMcfBtn').addEventListener('click', () => void exportFilter('mcf'));
+$('exportEdlBtn').addEventListener('click', () => void exportFilter('edl'));
 $('libraryPanel').addEventListener('toggle', () => {
   if ($('libraryPanel').open && !$('libraryResults').children.length) void searchLibrary($('librarySearch').value);
 });

@@ -26,6 +26,12 @@ public sealed record AcceptBatchItem(string Ref, int Rev);
 
 public sealed record AcceptBatchRequest(ImmutableArray<AcceptBatchItem> Marks);
 
+/// <summary>Read-only preview of an uploaded .mcf or .edl filter file.</summary>
+public sealed record FilterImportPreviewRequest(string Content, string? Format);
+
+/// <summary>Batch creation of proposed marks from human-vetted imported .mcf or .edl entries.</summary>
+public sealed record FilterImportMarksRequest(string Format, ImmutableArray<MarkEdit> Marks);
+
 /// <summary>
 /// Strict, closed request bodies for a household store's HTTP surface (slice 2). They carry values only: never an
 /// actor, author, role or state. Who is acting always comes from the authenticated caller, so a body cannot claim
@@ -99,6 +105,30 @@ public static class MarkingRequests
             }).ToImmutableArray();
             Check(items.Select(i => i.Ref).Distinct(StringComparer.Ordinal).Count() == items.Length, MarkingRefusal.DuplicateReference);
             return new AcceptBatchRequest(items);
+        });
+
+    public static MarkingResult<FilterImportPreviewRequest> ParseFilterImportPreview(ReadOnlyMemory<byte> utf8) =>
+        Bounded(utf8, FilterInterop.MaxBytes + 4096, root =>
+        {
+            var f = Object(root, "content", "?format");
+            var content = Text(f["content"], FilterInterop.MaxBytes);
+            var fmt = Optional(f, "format") is { } fm ? OneOf(fm, ["auto", "mcf", "edl"]) : "auto";
+            return new FilterImportPreviewRequest(content, fmt);
+        });
+
+    public static MarkingResult<FilterImportMarksRequest> ParseFilterImportMarks(ReadOnlyMemory<byte> utf8) =>
+        Bounded(utf8, MaxBatchRequestBytes, root =>
+        {
+            var f = Object(root, "format", "marks");
+            var fmt = OneOf(f["format"], ["mcf", "edl"]);
+            var items = Array(f["marks"], MaxBatchMarks, 1).Select(item =>
+            {
+                var mf = Object(item, "startMs", "endMs", "category", "?subcategory", "severity", "action");
+                var edit = ReadEdit(mf);
+                Check(edit.Action != "cut", MarkingRefusal.InvalidValue);
+                return edit;
+            }).ToImmutableArray();
+            return new FilterImportMarksRequest(fmt, items);
         });
 
     private static MarkEdit ReadEdit(Dictionary<string, System.Text.Json.JsonElement> f) => new(

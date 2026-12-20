@@ -379,6 +379,114 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             });
         });
 
+    /// <summary>Read-only preview of an uploaded .mcf or .edl filter file against one visible item.</summary>
+    [HttpPost("items/{itemId}/import-preview")]
+    public async Task<IActionResult> ImportPreview(string itemId) =>
+        await Act(await Body(FilterInterop.MaxBytes + 4096), (h, user, body) =>
+        {
+            var parsed = MarkingRequests.ParseFilterImportPreview(body);
+            if (!parsed.Accepted)
+                return Refuse(parsed.Reason!.Value);
+            if (h.Visible(itemId, user) is not { } video)
+                return Refuse("UnknownItem", 404);
+            return h.Use(user, s =>
+            {
+                if (!s.Governance.MayMark(s.Actor))
+                    return Refuse(MarkingRefusal.NotPermitted);
+                var existing = s.Store.LatestMarks()
+                    .Where(m => ItemOf(m.BindingRev) == itemId && m.State is MarkingService.Proposed or MarkingService.Accepted)
+                    .Select(m => (m.StartMs, m.EndMs))
+                    .ToArray();
+                long? durationMs = video.RunTimeTicks is { } ticks && ticks > 0 ? ticks / 10_000 : null;
+                var report = FilterInterop.Parse(parsed.Value!.Content, parsed.Value.Format, durationMs, existing);
+                var entries = new JsonArray();
+                foreach (var e in report.Entries)
+                {
+                    entries.Add(new JsonObject
+                    {
+                        ["index"] = e.Index,
+                        ["startMs"] = e.StartMs,
+                        ["endMs"] = e.EndMs,
+                        ["category"] = e.Category,
+                        ["severity"] = e.Severity,
+                        ["action"] = e.Action,
+                        ["subcategory"] = e.Subcategory,
+                        ["rawLabel"] = e.RawLabel,
+                        ["alreadyCovered"] = e.AlreadyCovered,
+                    });
+                }
+                return Json(new JsonObject
+                {
+                    ["format"] = report.Format,
+                    ["totalEntries"] = report.TotalEntries,
+                    ["skippedLines"] = report.SkippedLines,
+                    ["entries"] = entries,
+                });
+            });
+        });
+
+    /// <summary>Creates proposed marks from human-vetted .mcf or .edl entries on the verified edition.</summary>
+    [HttpPost("items/{itemId}/import-marks")]
+    public async Task<IActionResult> ImportMarks(string itemId) =>
+        await Act(await Body(256 * 1024), (h, user, body) =>
+        {
+            var parsed = MarkingRequests.ParseFilterImportMarks(body);
+            if (!parsed.Accepted)
+                return Refuse(parsed.Reason!.Value);
+            if (h.Visible(itemId, user) is not { } video)
+                return Refuse("UnknownItem", 404);
+            var binding = h.Bind(video);
+            var method = parsed.Value!.Format == "mcf" ? "import:mcf" : "import:edl";
+            return h.Use(user, s =>
+            {
+                if (!s.Governance.MayMark(s.Actor))
+                    return Refuse(MarkingRefusal.NotPermitted);
+                var created = new JsonArray();
+                foreach (var edit in parsed.Value.Marks)
+                {
+                    var markRef = "mark:" + Guid.NewGuid().ToString("N");
+                    var made = s.Service.ProposeFromImport(markRef, binding.BindingRev, edit, method, s.Actor);
+                    if (!made.Accepted)
+                        return Refuse(made.Reason!.Value);
+                    var node = JsonNode.Parse(MarkingDocuments.WriteMark(made.Value!))!.AsObject();
+                    node["fileChanged"] = false;
+                    created.Add(node);
+                }
+                return Json(new JsonObject { ["count"] = created.Count, ["marks"] = created }, 201);
+            });
+        });
+
+    /// <summary>Exports reviewed marks for one item as standard .mcf (WebVTT) or Kodi/mpv .edl.</summary>
+    [HttpGet("items/{itemId}/export")]
+    public async Task<IActionResult> Export(string itemId, [FromQuery] string format = "mcf", [FromQuery] string scope = "accepted") =>
+        await Act(null, (h, user) =>
+        {
+            var fmt = (format ?? "mcf").Trim().ToLowerInvariant();
+            if (fmt is not ("mcf" or "edl"))
+                return Refuse(MarkingRefusal.InvalidValue);
+            var sc = (scope ?? "accepted").Trim().ToLowerInvariant();
+            if (sc is not ("accepted" or "all"))
+                return Refuse(MarkingRefusal.InvalidValue);
+            if (h.Visible(itemId, user) is not { } video)
+                return Refuse("UnknownItem", 404);
+            return h.Use(user, s =>
+            {
+                if (!s.Governance.MayMark(s.Actor))
+                    return Refuse(MarkingRefusal.NotPermitted);
+                var marks = s.Store.LatestMarks()
+                    .Where(m => ItemOf(m.BindingRev) == itemId && m.IsComplete &&
+                        (sc == "all" ? m.State is MarkingService.Accepted or MarkingService.Proposed : m.State == MarkingService.Accepted))
+                    .ToArray();
+                var payload = fmt == "mcf" ? FilterInterop.ExportMcf(marks, video.Name) : FilterInterop.ExportEdl(marks);
+                var safeName = new string((video.Name ?? itemId).Where(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_' or ' ').ToArray()).Trim();
+                if (string.IsNullOrWhiteSpace(safeName))
+                    safeName = itemId;
+                safeName = safeName.Replace(' ', '_');
+                Response.Headers["Content-Disposition"] = $"attachment; filename=\"{safeName}.{fmt}\"";
+                return Content(payload, fmt == "mcf" ? "text/vtt; charset=utf-8" : "text/plain; charset=utf-8");
+            });
+        });
+
     /// <summary>
     /// Captures and current marks for one item, its verified binding and frame rate. Markers and reviewers see the whole
     /// household's work on the item; anyone else sees only their own captures.
