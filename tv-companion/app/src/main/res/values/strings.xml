@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Cleanyfin TV</string>
+    <string name="service_label">Cleanyfin Quick-Mark Button</string>
+    <string name="service_description">Listens only for your chosen spare TV remote button so you can mark a moment while watching without pausing playback. Single press marks quietly; long press marks and arms Edit on phone. Never reads screen contents.</string>
+</resources>

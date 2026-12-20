@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Household Jellyfin servers commonly run over plain HTTP on a local LAN or private DNS
+  name (e.g. http://jellyfin.local:8096). HTTPS is recommended whenever TLS is available.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
