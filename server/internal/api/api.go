@@ -19,7 +19,6 @@ import (
 	"math"
 	"net/http"
 	"net/netip"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -30,28 +29,11 @@ import (
 	"github.com/cybersader/cleanyfin/server/internal/store"
 )
 
-// Fixed v1 taxonomy (decision R05). Categories are a closed set so federated
-// data stays consistent; free-form extension is a future `tags` field.
-var validCategories = map[string]bool{
-	"profanity": true, "sexual_dialogue": true, "sex_scene": true, "nudity": true,
-	"violence": true, "gore": true, "disturbing": true, "substance_use": true, "crude": true,
-}
-
-// Actions: blur/crop are schema-reserved but rendered as skip in v1 (R05).
-var validActions = map[string]bool{"mute": true, "skip": true, "mark": true}
-
-var (
-	// fingerprintRE is the exact release-fingerprint grammar the plugin emits
-	// (Moviehash.Fingerprint): an OpenSubtitles moviehash or a Jellyfin item id.
-	fingerprintRE = regexp.MustCompile(`^(osh:[0-9a-f]{16}|jf:[0-9a-f]{32})$`)
-	segmentIDRE   = regexp.MustCompile(`^[0-9a-f]{32}$`)
-)
-
-// Submission and request bounds (C-2, C-5).
+// Submission and request bounds (C-2, C-5). Shared segment bounds live in store.
 const (
-	MaxSpanMs         = 10 * 60 * 1000      // a segment covers at most 10 minutes...
-	MaxSpanPercent    = 20                  // ...and at most 20% of the runtime
-	MaxDurationMs     = 48 * 60 * 60 * 1000 // runtimes above 48 h are rejected
+	MaxSpanMs         = store.MaxSpanMs
+	MaxSpanPercent    = store.MaxSpanPercent
+	MaxDurationMs     = store.MaxDurationMs
 	MaxSubmitterIDLen = 64
 	MaxReasonLen      = 280 // moderator note, in characters
 
@@ -81,6 +63,9 @@ type Options struct {
 	SignatureMaxSkew time.Duration
 	// MaxTrackedClients bounds each limiter and the replay cache. 0 means 100000.
 	MaxTrackedClients int
+	// ReadOnly refuses every write endpoint (POST) with 405 so the binary can
+	// serve a public read-only mirror populated by `hubctl sync-mirror`.
+	ReadOnly bool
 	// Now overrides the clock (tests). nil means time.Now.
 	Now func() time.Time
 }
@@ -130,28 +115,43 @@ func New(st *store.Store, log *slog.Logger, opts Options) http.Handler {
 		replay:   signing.NewReplayCache(opts.MaxTrackedClients),
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", a.health)                                  // liveness
-	mux.HandleFunc("GET /readyz", a.ready)                                    // readiness (DB reachable)
-	mux.HandleFunc("GET /api/v1/stats", a.stats)                              //
-	mux.HandleFunc("GET /api/v1/segments", a.getSegments)                     // ?fp=<fingerprint>[&includePending=true]
-	mux.HandleFunc("GET /api/v1/segments/hash/{prefix}", a.getSegmentsByHash) // k-anonymity (R08)
-	mux.HandleFunc("POST /api/v1/segments", a.postSegment)                    // signed: submit (lands pending)
-	mux.HandleFunc("POST /api/v1/segments/{id}/vote", a.postVote)             // signed: up/down vote
-	mux.HandleFunc("POST /api/v1/segments/{id}/status", a.postStatus)         // signed, moderator: pending|approved|hidden
-	mux.HandleFunc("POST /api/v1/submitters/{id}/trust", a.postTrust)         // signed, moderator: new|verified|banned
-	mux.HandleFunc("GET /api/v1/dump", a.dump)                                // paged public dump for mirrors (R03)
+	mux.HandleFunc("GET /healthz", a.health)                                        // liveness
+	mux.HandleFunc("GET /readyz", a.ready)                                          // readiness (DB reachable)
+	mux.HandleFunc("GET /api/v1/stats", a.stats)                                    //
+	mux.HandleFunc("GET /api/v1/segments", a.getSegments)                           // ?fp=<fingerprint>[&includePending=true]
+	mux.HandleFunc("GET /api/v1/segments/export", a.exportSegments)                 // ?fp=<fingerprint>&format=mcf|edl
+	mux.HandleFunc("GET /api/v1/segments/hash/{prefix}", a.getSegmentsByHash)       // k-anonymity (R08)
+	mux.HandleFunc("POST /api/v1/segments", a.writeGuard(a.postSegment))            // signed: submit (lands pending)
+	mux.HandleFunc("POST /api/v1/segments/{id}/vote", a.writeGuard(a.postVote))     // signed: up/down vote
+	mux.HandleFunc("POST /api/v1/segments/{id}/status", a.writeGuard(a.postStatus)) // signed, moderator: pending|approved|hidden
+	mux.HandleFunc("POST /api/v1/submitters/{id}/trust", a.writeGuard(a.postTrust)) // signed, moderator: new|verified|banned
+	mux.HandleFunc("GET /api/v1/dump", a.dump)                                      // paged public dump for mirrors (R03)
 	return a.corsMiddleware(a.logMiddleware(mux))
+}
+
+func (a *API) writeGuard(next http.HandlerFunc) http.HandlerFunc {
+	if !a.opts.ReadOnly {
+		return next
+	}
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Allow", "GET, OPTIONS")
+		writeErr(w, http.StatusMethodNotAllowed, "read-only mirror: submit writes to the upstream hub")
+	}
 }
 
 // corsMiddleware allows the marking PWA (a separate origin) to call the API.
 // Preflight OPTIONS requests are answered here before routing.
 func (a *API) corsMiddleware(next http.Handler) http.Handler {
+	allowMethods := "GET, POST, OPTIONS"
+	if a.opts.ReadOnly {
+		allowMethods = "GET, OPTIONS"
+	}
 	allowHeaders := strings.Join([]string{"Content-Type",
 		signing.HeaderKey, signing.HeaderTimestamp, signing.HeaderNonce, signing.HeaderSignature}, ", ")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", a.opts.CORSOrigin)
 		w.Header().Set("Vary", "Origin")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", allowMethods)
 		w.Header().Set("Access-Control-Allow-Headers", allowHeaders)
 		w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
 		if r.Method == http.MethodOptions {
@@ -201,6 +201,15 @@ func (a *API) stats(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "stats failed")
 		return
 	}
+	if meta, err := a.st.MirrorInfo(r.Context()); err == nil {
+		out := make(map[string]any, len(s)+1)
+		for k, v := range s {
+			out[k] = v
+		}
+		out["mirror"] = meta
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
 	writeJSON(w, http.StatusOK, s)
 }
 
@@ -220,7 +229,7 @@ func (a *API) getSegments(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "missing required query param 'fp' (release fingerprint)")
 		return
 	}
-	if !fingerprintRE.MatchString(fp) {
+	if !store.ValidFingerprint(fp) {
 		writeErr(w, http.StatusBadRequest, "fp must be osh:<16 hex> or jf:<32 hex>")
 		return
 	}
@@ -443,7 +452,7 @@ type submitRequest struct {
 func validateSubmission(req submitRequest, keyID string) string {
 	span := req.EndMs - req.StartMs
 	switch {
-	case !fingerprintRE.MatchString(req.Fingerprint):
+	case !store.ValidFingerprint(req.Fingerprint):
 		return "fingerprint must be osh:<16 lowercase hex> or jf:<32 lowercase hex>"
 	case req.DurationMs <= 0:
 		return "durationMs must be greater than 0"
@@ -459,9 +468,9 @@ func validateSubmission(req submitRequest, keyID string) string {
 		return "segment span must be at most 600000 ms (10 minutes)"
 	case span*100 > req.DurationMs*MaxSpanPercent:
 		return "segment span must be at most 20% of durationMs"
-	case !validCategories[req.Category]:
+	case !store.ValidCategory(req.Category):
 		return "invalid category"
-	case !validActions[req.Action]:
+	case !store.ValidAction(req.Action):
 		return "invalid action (mute|skip|mark)"
 	case req.Severity < 0 || req.Severity > 3:
 		return "severity must be 0-3"
@@ -520,7 +529,7 @@ func (a *API) postVote(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "value must be 1 or -1")
 		return
 	}
-	if !segmentIDRE.MatchString(id) {
+	if !store.ValidSegmentID(id) {
 		writeErr(w, http.StatusNotFound, "segment not found")
 		return
 	}
@@ -561,7 +570,7 @@ func (a *API) postStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
-	if !segmentIDRE.MatchString(id) {
+	if !store.ValidSegmentID(id) {
 		writeErr(w, http.StatusNotFound, "segment not found")
 		return
 	}

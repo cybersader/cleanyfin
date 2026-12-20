@@ -19,6 +19,43 @@ docker compose down                   # data persists in the cleanyfin-data volu
 No local Go toolchain needed — the image builds the binaries. Backup = copy the
 SQLite file from the `cleanyfin-data` volume.
 
+## Export `.mcf` or Kodi/MPlayer `.edl`
+
+Any client or player can download approved segments for a release fingerprint as
+upstream MovieContentFilter 1.1.0 (`.mcf` / WebVTT) or 3-column Kodi/MPlayer `.edl`:
+
+```bash
+curl "http://localhost:8080/api/v1/segments/export?fp=osh:0123456789abcdef&format=mcf" -o movie.mcf
+curl "http://localhost:8080/api/v1/segments/export?fp=osh:0123456789abcdef&format=edl" -o movie.edl
+```
+
+Add `&includePending=true` to include unvetted `pending` rows for review. Note
+that mpv uses its own `# mpv EDL v0` format (rendered by `Cleanyfin.Delivery`),
+not 3-column Kodi/MPlayer EDL.
+
+## Stand up a read-only mirror in 5 minutes (R03)
+
+A mirror pulls the paged public dump (`/api/v1/dump`) into a local SQLite WAL
+database atomically via `hubctl sync-mirror` and serves reads with
+`CLEANYFIN_READ_ONLY=true` (all `POST` write endpoints answer `405` pointing
+contributors to the upstream hub, and `/api/v1/stats` reports `mirror` sync
+freshness):
+
+```bash
+# 1. Sync the full dump atomically into ./mirror.db (safe to re-run on a cron/timer):
+hubctl sync-mirror -source https://hub.example.com -db ./mirror.db
+
+# 2. Serve the mirror read-only (exact lookups, k-anonymity hash-prefix, MCF/EDL export, and dump all work):
+CLEANYFIN_READ_ONLY=true CLEANYFIN_DB=./mirror.db cleanyfin-api
+```
+
+Safety guards built into `sync-mirror`:
+- If an upstream page fails validation, returns unexpected JSON, or disconnects
+  mid-sync, `ReplaceMirrorSegments` rolls back and leaves the previous snapshot untouched.
+- Refuses to overwrite a non-mirror hub database unless `-force` is passed.
+- Refuses to wipe a populated mirror to 0 rows unless `-allow-empty` is passed.
+- Keep the directory containing `CLEANYFIN_DB` writable for SQLite WAL startup/recovery even when `CLEANYFIN_READ_ONLY=true`.
+
 ## How a segment gets served
 
 1. A contributor submits a **signed** segment. It is stored as `pending`.
@@ -115,6 +152,7 @@ Malformed values stop startup instead of falling back to a default.
 | `CLEANYFIN_WRITE_RATE_PER_KEY` | `30` | signed writes per minute per key; `0` disables |
 | `CLEANYFIN_MAX_DB_BYTES` | `1073741824` | refuse new segments and votes (507) at this database size; `0` disables |
 | `CLEANYFIN_TRUSTED_PROXIES` | empty | CIDRs/IPs of reverse proxies whose `X-Forwarded-For` is believed |
+| `CLEANYFIN_READ_ONLY` | `false` | refuse all `POST` write endpoints with `405` (read-only mirror mode) |
 
 The server sets read-header (10 s), read (30 s), write (60 s) and idle (120 s)
 timeouts and a 64 KiB header limit.
@@ -127,6 +165,7 @@ timeouts and a 64 KiB header limit.
 | `GET /readyz` | readiness (DB reachable) |
 | `GET /api/v1/stats` | counts: `segments`, `pending`, `approved`, `hidden`, `visible` (= approved) |
 | `GET /api/v1/segments?fp=<fingerprint>` | approved segments for a release fingerprint; add `&includePending=true` to include pending ones for review or testing |
+| `GET /api/v1/segments/export?fp=<fingerprint>&format=mcf\|edl` | download approved segments as MovieContentFilter 1.1.0 (`.mcf`) or Kodi/MPlayer `.edl`; supports `&includePending=true` |
 | `GET /api/v1/segments/hash/{prefix}` | **k-anonymity** lookup (R08): approved segments for all fingerprints whose SHA-256 hex starts with a 4–16 char `{prefix}`, grouped by fingerprint, so the client filters locally and the server never learns the exact title; `?includePending=true` as above. An indexed range query. |
 | `POST /api/v1/segments` | signed: submit a segment (stored `pending`), 201 |
 | `POST /api/v1/segments/{id}/vote` | signed: `{"value": 1}` or `-1`; one vote per key, replaced on revote; returns `votes`, `verifiedUpvotes`, `verifiedDownvotes`, `status` |

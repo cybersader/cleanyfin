@@ -86,6 +86,13 @@ func loadConfig(getenv func(string) string) (config, error) {
 	if v := strings.TrimSpace(getenv("CLEANYFIN_CORS_ORIGIN")); v != "" {
 		c.API.CORSOrigin = v
 	}
+	if v := strings.TrimSpace(getenv("CLEANYFIN_READ_ONLY")); v != "" {
+		ro, err := strconv.ParseBool(v)
+		if err != nil {
+			return config{}, fmt.Errorf("CLEANYFIN_READ_ONLY: %q must be true or false", v)
+		}
+		c.API.ReadOnly = ro
+	}
 	var err error
 	if c.MaxDBBytes, err = nonNegative(getenv, "CLEANYFIN_MAX_DB_BYTES", c.MaxDBBytes); err != nil {
 		return config{}, err
@@ -155,9 +162,11 @@ func main() {
 		os.Exit(1)
 	}
 	defer st.Close()
-	if err := st.SyncModerators(context.Background(), cfg.ModeratorIDs); err != nil {
-		logger.Error("failed to apply CLEANYFIN_MODERATOR_KEYS", "err", err)
-		os.Exit(1)
+	if !cfg.API.ReadOnly {
+		if err := st.SyncModerators(context.Background(), cfg.ModeratorIDs); err != nil {
+			logger.Error("failed to apply CLEANYFIN_MODERATOR_KEYS", "err", err)
+			os.Exit(1)
+		}
 	}
 
 	srv := newHTTPServer(cfg.Addr, api.New(st, logger, cfg.API), defaultTimeouts)
@@ -170,6 +179,7 @@ func main() {
 	// actually received (C-7: a CORS origin set only in .env never arrived).
 	logger.Info("cleanyfin-api config",
 		"addr", cfg.Addr, "db", cfg.DBPath,
+		"readOnly", cfg.API.ReadOnly,
 		"corsOrigin", cfg.API.CORSOrigin,
 		"moderators", cfg.ModeratorIDs,
 		"hideQuorum", cfg.API.HideQuorum,
@@ -184,10 +194,13 @@ func main() {
 	if cfg.API.CORSOrigin == "*" {
 		logger.Warn("CORS allows any origin; set CLEANYFIN_CORS_ORIGIN to the marking PWA origin in production")
 	}
-	if len(cfg.ModeratorIDs) == 0 {
+	if cfg.API.ReadOnly && len(cfg.ModeratorIDs) > 0 {
+		logger.Warn("CLEANYFIN_MODERATOR_KEYS is ignored when CLEANYFIN_READ_ONLY=true")
+	}
+	if !cfg.API.ReadOnly && len(cfg.ModeratorIDs) == 0 {
 		logger.Warn("no moderators configured (CLEANYFIN_MODERATOR_KEYS): submissions stay pending and default lookups serve nothing until a moderator approves them")
 	}
-	if cfg.API.IPWritesPerMinute == 0 || cfg.API.KeyWritesPerMinute == 0 {
+	if !cfg.API.ReadOnly && (cfg.API.IPWritesPerMinute == 0 || cfg.API.KeyWritesPerMinute == 0) {
 		logger.Warn("a write rate limit is disabled (0); do not expose this hub publicly like this")
 	}
 
