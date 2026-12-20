@@ -205,7 +205,7 @@ public class SegmentsController : ControllerBase
             // The hub routes /api/v1/segments whatever prefix a reverse proxy adds in front of it.
             HubRequestSigning.Sign(message, key, HubRequestSigning.SegmentsPath, body, _clock(), _nonce());
 
-            using var resp = await client.SendAsync(message, cts.Token).ConfigureAwait(false);
+            using var resp = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
             status = (int)resp.StatusCode;
             var bytes = await CleanyfinSegmentProvider.ReadBoundedAsync(resp.Content, MaxUpstreamBytes, cts.Token).ConfigureAwait(false);
             reply = Encoding.UTF8.GetString(bytes);

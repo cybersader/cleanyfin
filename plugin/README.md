@@ -129,7 +129,11 @@ and import or export upstream MovieContentFilter 1.1.0 `.mcf` (WebVTT) and Kodi/
 (`import-preview`, `import-marks`, `export`). Subtitle dialogue text stays strictly ephemeral
 in the browser preview and is never written to marks or snapshots (R01); every imported or
 subtitle-derived mark starts in `proposed`, refuses `cut`, and requires explicit human
-acceptance and publish before emitting native segments. For tighter word-level profanity
+acceptance and publish before emitting native segments. Reviewers can also
+explicitly share accepted household marks to the configured hub via
+`POST /Cleanyfin/marking/items/{itemId}/share-hub` (signed per-segment with the
+reviewer's Ed25519 key, stripping household custom labels, mapping `cut` to
+`skip`, and halting early on read-only mirrors or rate limits). For tighter word-level profanity
 bounds, run `tools/word-tightener/tighten.py` (`faster-whisper` `large-v3-turbo` on `+/-2.5s`
 audio slices around flagged cues) and import its `.mcf` or `.edl` output into Review.
 

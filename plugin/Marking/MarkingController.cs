@@ -4,6 +4,7 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -12,6 +13,9 @@ using System.Threading.Tasks;
 using Cleanyfin.Delivery;
 using Cleanyfin.Marking;
 using Jellyfin.Plugin.Cleanyfin.AuthRange;
+using Jellyfin.Plugin.Cleanyfin.Configuration;
+using Jellyfin.Plugin.Cleanyfin.Signing;
+using MediaBrowser.Common.Net;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
@@ -36,8 +40,12 @@ namespace Jellyfin.Plugin.Cleanyfin.Marking;
 [Route("Cleanyfin/marking")]
 public sealed class MarkingController(IAuthorizationContext auth, ILibraryManager? library = null,
     IMediaSegmentManager? segments = null, ILogger<MarkingController>? logger = null,
-    ISubtitleEncoder? subtitleEncoder = null) : ControllerBase
+    ISubtitleEncoder? subtitleEncoder = null, IHttpClientFactory? httpClientFactory = null,
+    HubSigningKeys? signingKeys = null) : ControllerBase
 {
+    internal Func<PluginConfiguration?>? ConfigurationOverride { get; init; }
+    internal Func<DateTimeOffset>? ClockOverride { get; init; }
+    internal Func<string>? NonceOverride { get; init; }
     private const int MaxBody = 64 * 1024;
     private static readonly Dictionary<string, string> Assets = new(StringComparer.Ordinal)
     {
@@ -52,7 +60,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         ["icon-512.png"] = "image/png",
     };
 
-    private HouseholdMarking Household => (HouseholdMarking)HttpContext.RequestServices.GetService(typeof(HouseholdMarking))!;
+    private HouseholdMarking Household => (HouseholdMarking)HttpContext.RequestServices?.GetService(typeof(HouseholdMarking))!;
 
     // ---------------- pages (static, no data; everything else needs a login) ----------------
 
@@ -96,18 +104,31 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     // ---------------- identity ----------------
 
     [HttpGet("me")]
-    public async Task<IActionResult> Me() => await Act(null, (h, user) => h.Use(user, s => Json(new JsonObject
+    public async Task<IActionResult> Me() => await Act(null, (h, user) =>
     {
-        ["user"] = s.Actor,
-        ["roles"] = new JsonArray(s.Roles.Select(r => (JsonNode)r!).ToArray()),
-        ["mayMark"] = s.Governance.MayMark(s.Actor),
-        ["mayReview"] = s.Governance.MayReview(s.Actor),
-        ["suggester"] = s.Governance.IsSuggester(s.Actor),
-        ["selfApproval"] = s.Governance.Approval.SelfApproval,
-        ["governanceRev"] = s.Governance.Rev,
-        ["governanceSource"] = s.GovernanceSource,
-        ["serverRef"] = h.ServerRef,
-    })));
+        // Derive hub signing identity outside the household lock and only when a hub URL is configured.
+        var (hubConfigured, hubKeyId) = HubShare.ResolveHubMeta(ConfiguredHubUrl(), signingKeys, user);
+        return h.Use(user, s => Json(new JsonObject
+        {
+            ["user"] = s.Actor,
+            ["roles"] = new JsonArray(s.Roles.Select(r => (JsonNode)r!).ToArray()),
+            ["mayMark"] = s.Governance.MayMark(s.Actor),
+            ["mayReview"] = s.Governance.MayReview(s.Actor),
+            ["suggester"] = s.Governance.IsSuggester(s.Actor),
+            ["selfApproval"] = s.Governance.Approval.SelfApproval,
+            ["governanceRev"] = s.Governance.Rev,
+            ["governanceSource"] = s.GovernanceSource,
+            ["serverRef"] = h.ServerRef,
+            ["hubConfigured"] = hubConfigured,
+            ["hubKeyId"] = hubKeyId,
+        }));
+    });
+
+    private string ConfiguredHubUrl()
+    {
+        var cfg = ConfigurationOverride is not null ? ConfigurationOverride() : Plugin.Instance?.Configuration;
+        return (cfg is null ? string.Empty : cfg.ApiBaseUrl?.Trim() ?? string.Empty).TrimEnd('/');
+    }
 
     [HttpGet("test-playback")]
     public async Task<IActionResult> TestPlayback() => await Act(null, (h, user) => h.Use(user, s =>
@@ -700,6 +721,70 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         SegmentRefresh.Describe(result, snapshot, published.RunTimeTicks, Plugin.Instance?.Configuration, refreshed);
         return Json(result);
     }
+
+    /// <summary>
+    /// Explicitly shares accepted household marks for the item's current binding to the configured cleanyfin hub,
+    /// signed per-segment with the signed-in reviewer's Ed25519 key (<c>cleanyfin-request-v1</c>). Never automatic,
+    /// never sends household subcategories or free text (R01), and stops early on read-only mirrors or rate limits.
+    /// </summary>
+    [HttpPost("items/{itemId}/share-hub")]
+    public async Task<IActionResult> ShareHub(string itemId) =>
+        await ActAsync(await Body(), async (h, user, _) =>
+        {
+            var apiBase = ConfiguredHubUrl();
+            if (apiBase.Length == 0)
+                return Refuse("HubNotConfigured", 409);
+            if (h.Visible(itemId, user) is not { } video)
+                return Refuse("UnknownItem", 404);
+            var binding = h.Bind(video);
+            Mark[] accepted = [];
+            var permitted = h.Use(user, s =>
+            {
+                var selected = HubShare.SelectShareableMarks(s.Governance, s.Actor, binding.BindingRev, s.Store.LatestMarks());
+                accepted = selected.Marks;
+                return selected.Permitted;
+            });
+            if (!permitted)
+                return Refuse(MarkingRefusal.NotPermitted);
+            if (accepted.Length == 0)
+                return Refuse("NothingToShare", 409);
+
+            HubSigningKey? key = null;
+            if (signingKeys is not null)
+            {
+                try { key = signingKeys.For(user); }
+                catch (Exception) { key = null; }
+            }
+            if (key is null || httpClientFactory is null)
+                return Refuse("SigningKeyUnavailable", 500);
+
+            var durationMs = video.RunTimeTicks is > 0 ? video.RunTimeTicks.Value / TimeSpan.TicksPerMillisecond : 0L;
+            if (durationMs <= 0)
+                return Refuse("UnknownDuration", 409);
+            var fingerprint = Moviehash.Fingerprint(video.Path, video.Id);
+            var client = httpClientFactory.CreateClient(NamedClient.Default);
+            var shared = await HubShare.ShareAsync(
+                client,
+                apiBase,
+                key,
+                fingerprint,
+                durationMs,
+                accepted,
+                ClockOverride ?? (() => DateTimeOffset.UtcNow),
+                NonceOverride ?? HubRequestSigning.NewNonce,
+                HttpContext.RequestAborted).ConfigureAwait(false);
+
+            return Json(new JsonObject
+            {
+                ["keyId"] = shared.KeyId,
+                ["fingerprint"] = shared.Fingerprint,
+                ["submitted"] = shared.Submitted,
+                ["alreadyShared"] = shared.AlreadyShared,
+                ["skipped"] = shared.Skipped,
+                ["failed"] = shared.Failed,
+                ["stoppedReason"] = shared.StoppedReason,
+            });
+        });
 
     /// <summary>The audit log's length and head digest, after verifying the whole chain and its recorded head.</summary>
     [HttpGet("audit")]

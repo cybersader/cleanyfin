@@ -15,6 +15,8 @@ const state = {
   subTracks: [], subSuggestions: [], subChecked: new Set(), subUploadText: null, subItemId: null, libTimer: null,
   // MCF/EDL import preview state.
   importFormat: null, importEntries: [], importChecked: new Set(), importItemId: null,
+  // Hub share in-flight lock so edition polls or selection changes cannot re-enable double submits.
+  hubSharing: false,
 };
 // ?measure=1 keeps frame stepping on an unmeasured browser, so the timing harness can measure it.
 const MEASURING = new URLSearchParams(location.search).get('measure') === '1';
@@ -265,6 +267,7 @@ function render() {
   $('publishBtn').hidden = !state.me?.mayReview;
   $('publishSection').hidden = !state.me?.mayReview;
   $('publishBtn').disabled = !state.detail?.binding;
+  updateHubShareActions();
   $('inMs').textContent = state.inMs == null ? '–' : `${fmt(state.inMs, true)} (${state.inMs} ms)`;
   $('outMs').textContent = state.outMs == null ? '–' : `${fmt(state.outMs, true)} (${state.outMs} ms)`;
   const m = state.mark;
@@ -478,6 +481,73 @@ async function publish() {
   const res = await marking(`items/${state.itemId}/publish`, { method: 'POST', body: {} });
   if (res.status !== 200) { status(`Not published: ${res.refusal ?? res.status}.`, 'refused'); return; }
   status(publishMessage(res.body), 'published');
+}
+
+function shareableAcceptedMarks() {
+  if (!state.me?.mayReview || !state.detail?.binding || !state.detail?.marks) return [];
+  return state.detail.marks.filter((m) => m.state === 'accepted' && !m.fileChanged && m.category && m.action && m.severity != null);
+}
+
+function updateHubShareActions() {
+  const btn = $('shareHubBtn');
+  const info = $('hubShareInfo');
+  if (!btn || !info) return;
+  const isReviewer = Boolean(state.me?.mayReview);
+  btn.hidden = !isReviewer;
+  info.hidden = !isReviewer;
+  if (!isReviewer) return;
+  if (!state.me?.hubConfigured) {
+    btn.disabled = true;
+    info.textContent = 'Household-only mode (set a Hub API URL in Cleanyfin settings to share).';
+    return;
+  }
+  const count = shareableAcceptedMarks().length;
+  btn.disabled = state.hubSharing || !state.itemId || !state.detail?.binding || count === 0;
+  btn.textContent = state.hubSharing
+    ? 'Sharing to hub…'
+    : count > 0 ? `Share ${count} accepted mark${count === 1 ? '' : 's'} to hub` : 'Share accepted marks to hub';
+  info.textContent = state.me?.hubKeyId ? `Signed as ${state.me.hubKeyId}` : 'Signed with your per-user Ed25519 hub key';
+}
+
+async function shareToHub() {
+  const itemId = state.itemId;
+  const shareable = shareableAcceptedMarks();
+  if (state.hubSharing || !itemId || !state.me?.hubConfigured || shareable.length === 0) return;
+  const keyNote = state.me.hubKeyId ? ` under ${state.me.hubKeyId}` : '';
+  const title = state.detail?.item?.name ?? 'this title';
+  if (!window.confirm(
+    `Share ${shareable.length} accepted metadata-only mark(s) for "${title}" to the configured Cleanyfin hub${keyNote}? ` +
+    'Marks already on the hub are skipped automatically; new marks land pending until a hub moderator approves them. Household custom labels are never sent.')) return;
+  state.hubSharing = true;
+  updateHubShareActions();
+  status(`Signing and sharing ${shareable.length} mark(s) to hub…`, 'proposed');
+  try {
+    const res = await marking(`items/${itemId}/share-hub`, { method: 'POST', body: {} });
+    if (state.itemId !== itemId) return;
+    if (res.status !== 200) {
+      status(`Could not share to hub: ${res.refusal ?? res.status}.`, 'refused');
+      return;
+    }
+    const { submitted, alreadyShared, skipped, failed, stoppedReason, keyId } = res.body;
+    const reasonText = {
+      HubReadOnly: 'the configured hub is a read-only mirror (submit writes to the upstream hub)',
+      HubRateLimited: 'hub rate limit reached; wait a minute and click Share again to resume remaining marks',
+      HubForbidden: 'this contributor key is banned on the hub',
+      HubUnauthorized: 'hub rejected the request signature or clock skew',
+      HubStorageFull: 'hub storage limit reached',
+      UpstreamUnavailable: 'hub could not be reached',
+      BatchLimitReached: 'batch cap of 250 new marks reached; click Share again to send the rest',
+    }[stoppedReason] ?? stoppedReason;
+    const parts = [`Shared ${submitted} mark(s) to hub as ${keyId} (pending moderator approval)`];
+    if (alreadyShared > 0) parts.push(`${alreadyShared} already on hub`);
+    if (skipped > 0) parts.push(`${skipped} skipped (outside hub bounds)`);
+    if (failed > 0) parts.push(`${failed} failed`);
+    if (reasonText) parts.push(`stopped: ${reasonText}`);
+    status(`${parts.join('; ')}.`, failed > 0 || stoppedReason ? 'refused' : 'published');
+  } finally {
+    state.hubSharing = false;
+    updateHubShareActions();
+  }
 }
 
 // ---------------- library search, subtitle profanity scan & batch accept ----------------
@@ -882,6 +952,7 @@ $('proposeBtn').addEventListener('click', () => void propose());
 $('acceptBtn').addEventListener('click', () => void decide('accept'));
 $('rejectBtn').addEventListener('click', () => void decide('reject'));
 $('publishBtn').addEventListener('click', () => void publish());
+$('shareHubBtn').addEventListener('click', () => void shareToHub());
 $('acceptAllBtn').addEventListener('click', () => void acceptAllProposed());
 $('subScanBtn').addEventListener('click', () => { state.subUploadText = null; void runSubtitleScan(); });
 $('subFile').addEventListener('change', async (e) => {
