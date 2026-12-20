@@ -95,6 +95,44 @@ Jellyfin calls `GetMediaSegments`, and the provider:
    `0 <= startMs < endMs <= runtime` and a span of at most 10 minutes and 20% of the
    runtime, and maps each to a `MediaSegmentDto` (start/end ticks = ms × 10000).
 
+**Household marks first.** Before the hub, the provider reads the household's own
+published snapshot (`snapshots/<itemId>.json` in the plugin's shelf folder, written by
+`POST /Cleanyfin/marking/items/{itemId}/publish`). It is used only when its exact bytes
+hash to the digest of a `snapshot.publish` event on the verified household audit chain
+(not followed by `snapshot.publish-failed`), it names that event's revision and this
+item, it has not expired, and the file's size still matches; otherwise no household
+segments are emitted (a digest mismatch is logged as a warning). Its `skip` and `cut`
+marks pass the same bounds and category filter and become segments; `mute` and `mark`
+never do. Hub segments with an identical span are not emitted twice.
+
+**Segment type.** Jellyfin has no content-filter segment type, so skips borrow the one
+chosen in **Segment type for skips**: `Commercial` (default), `Intro`, `Outro`, `Preview`,
+`Recap` or `Unknown`; anything else falls back to `Commercial`. Wholphin ignores
+`Unknown`, so it is opt-in only. Turn on the matching skip setting in the player (for
+the default, Wholphin's "Skip Commercials"). Native segments are best-effort cooperative
+skips: the player decides, and Wholphin polls about every 500 ms, so a moment can show
+before the jump. They are not the exact-cut path.
+
+**Household only.** A blank hub URL means no hub lookup and no hub submission
+(`POST /Cleanyfin/Segments` answers `409 HubNotConfigured`).
+
+**Publish refresh.** After a publish, the marking API asks Jellyfin to re-run the segment
+providers for that one video with `forceOverwrite: false`, so other providers' segments
+(Intro Skipper) are never wiped. The reply adds `emittedSkipSegments`, `segmentType` and
+`segmentsRefreshed`; a failed refresh leaves the publish in place.
+
+**Subtitle profanity scan & MCF/EDL interop.** Inside `/cleanyfin/review`, markers can search
+any visible movie or episode in the Jellyfin library (`GET /Cleanyfin/marking/library`), scan
+external or embedded text subtitle tracks via Jellyfin's `ISubtitleEncoder` (or load a local
+`.srt`/`.vtt` for bitmap PGS rips) with `POST /Cleanyfin/marking/items/{itemId}/subtitle-scan`,
+and import or export upstream MovieContentFilter 1.1.0 `.mcf` (WebVTT) and Kodi/MPlayer `.edl` filter lists
+(`import-preview`, `import-marks`, `export`). Subtitle dialogue text stays strictly ephemeral
+in the browser preview and is never written to marks or snapshots (R01); every imported or
+subtitle-derived mark starts in `proposed`, refuses `cut`, and requires explicit human
+acceptance and publish before emitting native segments. For tighter word-level profanity
+bounds, run `tools/word-tightener/tighten.py` (`faster-whisper` `large-v3-turbo` on `+/-2.5s`
+audio slices around flagged cues) and import its `.mcf` or `.edl` output into Review.
+
 The plugin also exposes `GET /Cleanyfin/Fingerprint?itemId=...` so the marking
 PWA can resolve the same fingerprint (the browser can't read file bytes).
 

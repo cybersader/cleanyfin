@@ -3,80 +3,210 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Cleanyfin · review marks</title>
+  <meta name="theme-color" content="#100f0d" />
+  <title>Cleanyfin: review marks</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="assets/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Cleanyfin" />
   <link rel="stylesheet" href="assets/marking.css" />
 </head>
 <body class="desk">
   <header class="bar">
-    <h1>Cleanyfin <small>· review marks</small></h1>
+    <div class="brand"><img src="assets/icon.svg" alt="Cleanyfin" width="28" height="28" /><h1>Review marks</h1></div>
+    <nav aria-label="Cleanyfin pages"><a href="capture">Mark while watching</a></nav>
     <span id="who" class="who" data-needs-login hidden></span>
-    <button id="signOutBtn" class="secondary small" data-needs-login hidden>Sign out</button>
+    <button id="signOutBtn" class="ghost small" data-needs-login hidden>Sign out</button>
   </header>
 
-  <form id="login" class="card narrow" hidden>
-    <h2>Sign in with your Jellyfin account</h2>
-    <label>Name <input id="username" autocomplete="username" required /></label>
+  <form id="login" class="card login" hidden>
+    <div class="login-head">
+      <img src="assets/icon.svg" alt="" width="40" height="40" />
+      <div><h2>Sign in</h2><p>Use your Jellyfin account.</p></div>
+    </div>
+    <label>Name <input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" required /></label>
     <label>Password <input id="password" type="password" autocomplete="current-password" /></label>
-    <button type="submit">Sign in</button>
+    <button type="submit" class="primary">Sign in</button>
     <p id="loginStatus" class="status" aria-live="polite"></p>
   </form>
 
   <div class="review" data-needs-login hidden>
-    <aside class="side">
+    <aside class="side panel" aria-label="Captures and marks">
+      <label>Title <select id="itemSelect"><option value="">Choose a title…</option></select></label>
+      <details id="libraryPanel" hidden><summary>Open any library title</summary>
+        <input id="librarySearch" type="search" placeholder="Search movies or episodes…" autocomplete="off" spellcheck="false" />
+        <p id="libraryStatus" class="hint"></p>
+        <ol id="libraryResults" class="list"></ol>
+      </details>
       <details id="testPanel" hidden><summary>Test playback</summary>
         <p>Only measured layouts can play. Test filtering may have sound or picture seams.</p>
         <label id="testControl" hidden><input type="checkbox" id="testPlayback" /> Allow test playback</label>
         <p id="testStatus" role="status"></p><ul id="testReports"></ul>
       </details>
-      <label>Title <select id="itemSelect"><option value="">Choose a title…</option></select></label>
       <h2>Captures <span id="captureCount" class="count"></span></h2>
       <ol id="captures" class="list"></ol>
       <h2>Marks <span id="markCount" class="count"></span></h2>
+      <button id="acceptAllBtn" class="small block" hidden>Accept all proposed</button>
       <ol id="marks" class="list"></ol>
     </aside>
 
-    <section class="stage">
+    <section class="stage" aria-label="Preview">
       <div class="player">
         <video id="video" preload="auto" playsinline muted></video>
+        <p class="player-empty">Choose a title to review</p>
       </div>
-      <div class="readout">
-        <span id="frameReadout" class="mono" data-frame="" data-ms="">–</span>
-        <span id="timing" class="timing"></span>
+      <p id="videoNote" class="video-note" role="status" hidden></p>
+      <div class="stage-panel panel">
+        <div class="readout">
+          <span id="frameReadout" class="mono" data-frame="" data-ms="">–</span>
+          <span id="timing" class="timing"></span>
+        </div>
+        <div class="transport" role="group" aria-label="Transport">
+          <span class="seg">
+            <button id="backFrame" title="Previous frame (,)" aria-label="Previous frame">‹ frame</button>
+            <button id="fwdFrame" title="Next frame (.)" aria-label="Next frame">frame ›</button>
+          </span>
+          <span class="seg">
+            <button id="back100" title="Back 100 ms ([)" aria-label="Back 100 milliseconds">−100 ms</button>
+            <button id="fwd100" title="Forward 100 ms (])" aria-label="Forward 100 milliseconds">+100 ms</button>
+          </span>
+          <span class="seg">
+            <button id="back1s" title="Back 1 second" aria-label="Back 1 second">−1 s</button>
+            <button id="fwd1s" title="Forward 1 second" aria-label="Forward 1 second">+1 s</button>
+          </span>
+          <button id="playBtn" title="Play or pause (space)">Play</button>
+        </div>
+        <form id="goForm" class="go">
+          <label for="goTo">Go to</label>
+          <input id="goTo" placeholder="hh:mm:ss.mmm or #frame" autocomplete="off" spellcheck="false" />
+        </form>
+        <details class="shortcuts"><summary>Keyboard shortcuts</summary>
+          <dl>
+            <div><dt><kbd>,</kbd><kbd>.</kbd></dt><dd>Previous or next frame</dd></div>
+            <div><dt><kbd>[</kbd><kbd>]</kbd></dt><dd>Back or forward 100 ms</dd></div>
+            <div><dt><kbd>I</kbd><kbd>O</kbd></dt><dd>First or last affected frame</dd></div>
+            <div><dt><kbd>1</kbd>–<kbd>9</kbd></dt><dd>Category</dd></div>
+            <div><dt><kbd>S</kbd></dt><dd>Next severity</dd></div>
+            <div><dt><kbd>Space</kbd></dt><dd>Play or pause</dd></div>
+            <div><dt><kbd>Enter</kbd></dt><dd>Propose</dd></div>
+            <div><dt><kbd>A</kbd></dt><dd>Accept</dd></div>
+          </dl>
+        </details>
       </div>
-      <div class="transport">
-        <button id="backFrame" title="Previous frame (,)">‹ frame</button>
-        <button id="fwdFrame" title="Next frame (.)">frame ›</button>
-        <button id="back100" title="Back 100 ms ([)">−100 ms</button>
-        <button id="fwd100" title="Forward 100 ms (])">+100 ms</button>
-        <button id="playBtn" title="Play / pause (space)">Play</button>
-        <form id="goForm" class="go"><input id="goTo" placeholder="mm:ss.mmm or #frame" aria-label="Go to time or frame" /></form>
-      </div>
-      <p class="keys">Keys: <kbd>,</kbd>/<kbd>.</kbd> frame · <kbd>[</kbd>/<kbd>]</kbd> 100 ms · <kbd>I</kbd>/<kbd>O</kbd> first / last affected frame · <kbd>1</kbd>–<kbd>9</kbd> category · <kbd>S</kbd> severity · <kbd>Enter</kbd> propose · <kbd>A</kbd> accept</p>
+
+      <section id="subPanel" class="sub-panel panel" hidden aria-label="Subtitle profanity scan">
+        <details id="subDetails">
+          <summary>Subtitle profanity scan <span id="subSummaryCount" class="count"></span></summary>
+          <div class="sub-body">
+            <div class="sub-controls">
+              <label class="wide">Subtitle track <select id="subTrack"><option value="">No text subtitle tracks</option></select></label>
+              <label>Minimum severity <select id="subSeverity">
+                <option value="2" selected>2, strong+</option>
+                <option value="1">1, mild+</option>
+                <option value="3">3, extreme</option>
+              </select></label>
+              <label>Action <select id="subAction">
+                <option value="skip" selected>skip</option>
+                <option value="mute">mute</option>
+              </select></label>
+              <label>Pad <select id="subPad">
+                <option value="150" selected>150 ms</option>
+                <option value="0">0 ms</option>
+                <option value="300">300 ms</option>
+              </select></label>
+            </div>
+            <div class="sub-bar">
+              <button id="subScanBtn" type="button">Scan track</button>
+              <label class="file-btn">Load .srt / .vtt<input id="subFile" type="file" accept=".srt,.vtt,text/vtt,application/x-subrip,text/plain" class="sr-only" /></label>
+            </div>
+            <p id="subStatus" class="status" aria-live="polite"></p>
+            <div id="subResults" class="sub-results" hidden>
+              <div class="sub-toolbar">
+                <div class="sub-pick-actions">
+                  <button id="subSelectNew" type="button" class="small ghost">Select new</button>
+                  <button id="subSelectNone" type="button" class="small ghost">Clear</button>
+                </div>
+                <button id="subAddBtn" type="button" class="primary small">Add proposed marks</button>
+              </div>
+              <ol id="subList" class="sub-list"></ol>
+              <p class="hint">Subtitle text is shown for review only and is never stored in marks or snapshots.</p>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <section id="interopPanel" class="sub-panel panel" hidden aria-label="Import or export filter files">
+        <details id="interopDetails">
+          <summary>Import or export .mcf / .edl</summary>
+          <div class="sub-body">
+            <div class="sub-bar">
+              <label class="file-btn">Import .mcf / .edl<input id="importFile" type="file" accept=".mcf,.edl,.vtt,text/plain,text/vtt" class="sr-only" /></label>
+              <button id="exportMcfBtn" type="button">Export .mcf</button>
+              <button id="exportEdlBtn" type="button">Export .edl</button>
+            </div>
+            <p id="interopStatus" class="status" aria-live="polite"></p>
+            <div id="importResults" class="sub-results" hidden>
+              <div class="sub-toolbar">
+                <div class="sub-pick-actions">
+                  <button id="importSelectNew" type="button" class="small ghost">Select new</button>
+                  <button id="importSelectNone" type="button" class="small ghost">Clear</button>
+                </div>
+                <button id="importAddBtn" type="button" class="primary small">Add imported marks</button>
+              </div>
+              <ol id="importList" class="sub-list"></ol>
+            </div>
+          </div>
+        </details>
+      </section>
     </section>
 
-    <section class="editor card">
-      <h2>Mark <span id="markTitle" class="mono"></span></h2>
-      <div class="bounds">
-        <button id="setIn">Set start (I)</button><span id="inMs" class="mono">–</span>
-        <button id="setOut">Set end (O)</button><span id="outMs" class="mono">–</span>
+    <section class="editor panel" aria-labelledby="editorTitle">
+      <h2 id="editorTitle">Mark <span id="markTitle" class="mono"></span></h2>
+
+      <div class="section">
+        <h3><span class="step" aria-hidden="true">1</span> Bounds</h3>
+        <div class="bounds">
+          <span id="inMs" class="mono value">–</span>
+          <button id="setIn">Set start (I)</button>
+          <span id="outMs" class="mono value">–</span>
+          <button id="setOut">Set end (O)</button>
+          <div id="typedBounds" class="typed" hidden>
+            <label id="startLabel">Start <input id="startEdit" inputmode="decimal" placeholder="mm:ss.mmm" autocomplete="off" /></label>
+            <label id="endLabel">End <input id="endEdit" inputmode="decimal" placeholder="mm:ss.mmm" autocomplete="off" /></label>
+          </div>
+        </div>
       </div>
-      <label>Category <select id="category"></select></label>
-      <label>Household label (optional) <input id="subcategory" placeholder="household:jump-scare" /></label>
-      <label>Severity <select id="severity">
-        <option value="0">0 · none</option><option value="1">1 · mild</option>
-        <option value="2" selected>2 · strong</option><option value="3">3 · extreme</option></select></label>
-      <label>Action <select id="action">
-        <option value="skip" selected>skip</option><option value="cut">cut</option>
-        <option value="mute">mute</option><option value="mark">mark only</option></select></label>
-      <div class="row">
-        <button id="proposeBtn">Propose (Enter)</button>
-        <button id="acceptBtn" class="accept">Accept (A)</button>
-        <button id="rejectBtn" class="secondary">Reject</button>
+
+      <div class="section">
+        <h3><span class="step" aria-hidden="true">2</span> Classify</h3>
+        <div class="fields">
+          <label class="wide">Category <select id="category"></select></label>
+          <label class="wide">Household label (optional) <input id="subcategory" placeholder="household:jump-scare" autocomplete="off" /></label>
+          <label>Severity <select id="severity">
+            <option value="0">0, none</option><option value="1">1, mild</option>
+            <option value="2" selected>2, strong</option><option value="3">3, extreme</option></select></label>
+          <label>Action <select id="action">
+            <option value="skip" selected>skip</option><option value="cut">cut</option>
+            <option value="mute">mute</option><option value="mark">mark only</option></select></label>
+        </div>
       </div>
-      <div class="row">
+
+      <div class="section">
+        <h3><span class="step" aria-hidden="true">3</span> Decide</h3>
+        <div class="actions">
+          <button id="proposeBtn">Propose (Enter)</button>
+          <button id="acceptBtn" class="accept primary">Accept (A)</button>
+          <button id="rejectBtn" class="quiet-danger">Reject</button>
+        </div>
+        <p id="editStatus" class="status" aria-live="polite"></p>
+      </div>
+
+      <div id="publishSection" class="section publish-section">
+        <h3><span class="step" aria-hidden="true">4</span> Publish</h3>
         <button id="publishBtn" class="publish">Publish accepted marks</button>
       </div>
-      <p id="editStatus" class="status" aria-live="polite"></p>
     </section>
   </div>
   <script type="module" src="assets/review.js"></script>

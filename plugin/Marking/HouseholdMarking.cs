@@ -9,6 +9,7 @@ using System.Text;
 using Cleanyfin.Delivery;
 using Cleanyfin.Marking;
 using Jellyfin.Data;
+using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.Cleanyfin.AuthRange;
 using MediaBrowser.Controller;
@@ -30,7 +31,7 @@ internal sealed record MarkingSession(PluginMarkingStore Store, Governance Gover
 internal sealed class HouseholdMarking(IUserManager users, ILibraryManager library, IServerApplicationHost host, Editions editions)
 {
     internal const string Directory = "cleanyfin-marking-v1";
-    private static readonly object Lock = new();
+    internal static readonly object Lock = new();
 
     internal static string Root => Path.Combine(Plugin.Instance!.ConfigurationsPath, Directory);
     // A private, atomically replaced household policy flag. Absence means off; corruption never enables it.
@@ -128,6 +129,26 @@ internal sealed class HouseholdMarking(IUserManager users, ILibraryManager libra
 
     internal bool IsFilteredPointer(string itemId) =>
         GrantTable<Binding>.IsHandle(itemId) && library.GetItemById(Guid.ParseExact(itemId, "N")) is Video v && Plugin.Instance!.IsShelfPath(v.Path);
+
+    /// <summary>Searches visible movies and episodes in the caller's Jellyfin library (never shelf pointers).</summary>
+    internal IReadOnlyList<Video> SearchLibrary(Guid user, string? query, int limit)
+    {
+        if (users.GetUserById(user) is not { } u)
+            return [];
+        var capped = Math.Clamp(limit, 1, 50);
+        var result = library.GetItemsResult(new InternalItemsQuery(u)
+        {
+            SearchTerm = string.IsNullOrWhiteSpace(query) ? null : query.Trim(),
+            IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Episode],
+            Recursive = true,
+            Limit = capped,
+            OrderBy = [(ItemSortBy.SortName, SortOrder.Ascending)],
+        });
+        return result.Items
+            .OfType<Video>()
+            .Where(v => v.IsVisibleStandalone(u) && !Plugin.Instance!.IsShelfPath(v.Path))
+            .ToArray();
+    }
 
     /// <summary>
     /// The exact edition a mark belongs to: full SHA-256 and stream layout of the file's bytes, valid while the file's

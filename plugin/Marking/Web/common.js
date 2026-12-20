@@ -60,7 +60,7 @@ export async function jf(path, { method = 'GET', body } = {}) {
   let parsed = null;
   try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }
   if (res.status === 401) localStorage.removeItem(AUTH_KEY);
-  return { status: res.status, body: parsed, refusal: res.headers.get('X-Cleanyfin-Refusal') ?? parsed?.refusal ?? null };
+  return { status: res.status, body: parsed, text, refusal: res.headers.get('X-Cleanyfin-Refusal') ?? parsed?.refusal ?? null };
 }
 
 export const marking = (path, options) => jf(`/Cleanyfin/marking/${path}`, options);
@@ -92,6 +92,10 @@ export function loginForm(device, onReady) {
   };
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const button = form.querySelector('button[type="submit"]');
+    if (button.disabled) return;
+    button.disabled = true;
+    status.dataset.state = '';
     status.textContent = 'Signing in…';
     try {
       const s = await signIn(device, $('username').value, $('password').value);
@@ -100,7 +104,10 @@ export function loginForm(device, onReady) {
       show(true);
       onReady(s);
     } catch (err) {
-      status.textContent = err.message;
+      status.dataset.state = 'error';
+      status.textContent = err instanceof TypeError ? 'Cannot reach the server. Check the connection and try again.' : err.message;
+    } finally {
+      button.disabled = false;
     }
   });
   const s = session();

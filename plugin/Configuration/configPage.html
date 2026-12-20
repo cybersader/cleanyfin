@@ -6,23 +6,108 @@
 <body>
 <div id="CleanyfinConfigPage" data-role="page" class="page type-interior pluginConfigurationPage"
      data-controller="__plugin/cleanyfinConfigPage.js">
+    <style>
+        /* Scoped to this page and drawn from the active Jellyfin theme's own text colour, so it fits every theme. */
+        #CleanyfinConfigPage .cf-links { display: flex; flex-wrap: wrap; gap: 0.6em; margin: 0 0 1.2em; }
+        #CleanyfinConfigPage .cf-links .emby-button { margin: 0; }
+        #CleanyfinConfigPage .cf-phone {
+            display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 1.25em;
+            margin: 0 0 1.25em; padding: 1em; border-radius: 12px;
+            border: 1px solid rgba(128, 128, 128, 0.35);
+            border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+        }
+        #CleanyfinConfigPage .cf-phone > [hidden] + div { grid-column: 1 / -1; }
+        #CleanyfinConfigPage .cf-qr-frame { padding: 8px; border-radius: 14px; background: #1c1c1c; line-height: 0; }
+        #CleanyfinConfigPage .cf-qr { padding: 12px; border-radius: 10px; background: #fff; line-height: 0; }
+        #CleanyfinConfigPage .cf-qr svg { display: block; width: clamp(160px, 38vw, 192px); height: auto; shape-rendering: crispEdges; }
+        #CleanyfinConfigPage .cf-phone h3 { margin: 0 0 0.3em; }
+        #CleanyfinConfigPage .cf-phone .fieldDescription { margin: 0 0 0.8em; }
+        #CleanyfinConfigPage .cf-url-row { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0.6em; }
+        #CleanyfinConfigPage .cf-url {
+            flex: 1 1 14em; min-width: 0; display: flex; align-items: center; padding: 0.55em 0.8em; border-radius: 8px;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 1.05em;
+            overflow-wrap: anywhere; word-break: break-word; user-select: all;
+            background: rgba(128, 128, 128, 0.12); background: color-mix(in srgb, currentColor 7%, transparent);
+            border: 1px solid rgba(128, 128, 128, 0.35); border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+        }
+        #CleanyfinConfigPage .cf-url-row .emby-button { margin: 0; flex: none; }
+        #CleanyfinConfigPage .cf-copy-status { min-height: 1.4em; margin: 0.4em 0 0.6em; opacity: 0.85; }
+        #CleanyfinConfigPage .cf-about { margin: 0 0 1.5em; }
+        #CleanyfinConfigPage .cf-about p { margin: 0 0 0.3em; }
+        #CleanyfinConfigPage details.cf-advanced {
+            margin: 0 0 1.5em; padding: 0.6em 1em; border-radius: 10px;
+            border: 1px solid rgba(128, 128, 128, 0.35); border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+        }
+        #CleanyfinConfigPage details.cf-advanced > summary { cursor: pointer; padding: 0.4em 0; font-weight: 500; }
+        #CleanyfinConfigPage details.cf-advanced[open] > summary { margin-bottom: 0.8em; }
+        #CleanyfinConfigPage .cf-error {
+            margin: 0 0 1em; padding: 0.7em 1em; border-radius: 8px;
+            border: 1px solid rgba(220, 80, 60, 0.6); background: rgba(220, 80, 60, 0.12);
+        }
+        #CleanyfinConfigPage summary:focus-visible, #CleanyfinConfigPage .cf-url:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+        @media (max-width: 520px) {
+            #CleanyfinConfigPage .cf-phone { grid-template-columns: minmax(0, 1fr); justify-items: start; }
+            #CleanyfinConfigPage .cf-links .emby-button { flex: 1 1 100%; text-align: center; }
+        }
+    </style>
     <div data-role="content">
         <div class="content-primary">
+            <div class="verticalSection">
+                <h2 class="sectionTitle">Household marking</h2>
+                <div class="cf-links">
+                    <a is="emby-linkbutton" class="raised button-submit emby-button" id="CleanyfinCaptureLink" href="/Cleanyfin/marking/capture" target="_blank" rel="noopener">Mark while watching (phone)</a>
+                    <a is="emby-linkbutton" class="raised emby-button" id="CleanyfinReviewLink" href="/Cleanyfin/marking/review" target="_blank" rel="noopener">Review and publish marks</a>
+                </div>
+                <div id="CleanyfinPhoneBox" class="cf-phone">
+                    <div id="CleanyfinQrFrame" class="cf-qr-frame"><div id="CleanyfinQr" class="cf-qr"></div></div>
+                    <div>
+                        <h3>Open on your phone</h3>
+                        <div class="fieldDescription">Point your phone camera at the code, or type this address:</div>
+                        <div class="cf-url-row">
+                            <code id="CleanyfinPhoneUrl" class="cf-url" tabindex="0">/cleanyfin</code>
+                            <button is="emby-button" type="button" class="raised emby-button" id="CleanyfinCopyLink"><span>Copy</span></button>
+                        </div>
+                        <div id="CleanyfinCopyStatus" class="cf-copy-status" aria-live="polite"></div>
+                        <div class="fieldDescription">Add it to the phone's home screen for 1-tap marking. Review on a computer at <code id="CleanyfinReviewUrl">/cleanyfin/review</code>.</div>
+                    </div>
+                </div>
+                <div class="fieldDescription cf-about">
+                    <p>Published skip and cut marks become native Jellyfin Media Segments for that movie.</p>
+                    <p>Skips are best-effort: the player decides, and Wholphin checks about every 500 ms, so a short moment can show.</p>
+                    <p>In Wholphin, turn on skipping for the segment type below. Mute and note-only marks are never sent as skips.</p>
+                </div>
+            </div>
             <form id="CleanyfinConfigForm">
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="ApiBaseUrl">cleanyfin API base URL</label>
-                    <input id="ApiBaseUrl" name="ApiBaseUrl" type="url" is="emby-input" required />
-                    <div class="fieldDescription">e.g. http://localhost:8080 — the cleanyfin server that holds the crowdsourced segments.</div>
+                <div id="CleanyfinConfigError" class="cf-error" role="alert" hidden></div>
+                <div class="selectContainer">
+                    <label class="selectLabel" for="SegmentType">Segment type for skips</label>
+                    <select id="SegmentType" name="SegmentType" is="emby-select">
+                        <option value="Commercial">Commercial (recommended)</option>
+                        <option value="Intro">Intro</option>
+                        <option value="Outro">Outro</option>
+                        <option value="Preview">Preview</option>
+                        <option value="Recap">Recap</option>
+                        <option value="Unknown">Unknown (Wholphin ignores these)</option>
+                    </select>
+                    <div class="fieldDescription">Jellyfin has no content-filter segment type, so skips borrow one. Pick a type your player is set to skip automatically.</div>
                 </div>
-                <div class="inputContainer">
-                    <div class="fieldDescription">Segments are signed with each Jellyfin user's own key; the hub records that key's id (<code>ed25519:…</code>) as the submitter. A signed-in user can read theirs at <code>/Cleanyfin/SigningIdentity</code>. The keys are derived from a private file in this server's plugin data and are never shown here.</div>
-                </div>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="SegmentCategories">Categories to skip (optional)</label>
-                    <input id="SegmentCategories" name="SegmentCategories" type="text" is="emby-input" />
-                    <div class="fieldDescription">Comma-separated, e.g. nudity,sex_scene,gore. Leave empty to use every category.</div>
-                </div>
-                <button is="emby-button" type="submit" class="raised button-submit block">
+                <details class="cf-advanced">
+                    <summary>Advanced: hub sync and category filter</summary>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="ApiBaseUrl">cleanyfin hub URL (optional)</label>
+                        <input id="ApiBaseUrl" name="ApiBaseUrl" type="url" is="emby-input" />
+                        <div class="fieldDescription">e.g. http://localhost:8080, the cleanyfin server that holds crowdsourced segments. Leave blank to use your household's own marks only, with no hub lookups.</div>
+                    </div>
+                    <div class="inputContainer">
+                        <div class="fieldDescription">Segments are signed with each Jellyfin user's own key; the hub records that key's id (<code>ed25519:…</code>) as the submitter. A signed-in user can read theirs at <code>/Cleanyfin/SigningIdentity</code>. The keys are derived from a private file in this server's plugin data and are never shown here.</div>
+                    </div>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="SegmentCategories">Categories to skip (optional)</label>
+                        <input id="SegmentCategories" name="SegmentCategories" type="text" is="emby-input" />
+                        <div class="fieldDescription">Comma-separated, e.g. nudity,sex_scene,gore. Applies to household and hub marks. Leave empty to use every category.</div>
+                    </div>
+                </details>
+                <button is="emby-button" type="submit" id="CleanyfinSave" class="raised button-submit block">
                     <span>Save</span>
                 </button>
             </form>
@@ -30,23 +115,297 @@
     </div>
     <script type="text/javascript">
         var CleanyfinPluginId = 'b1f7c2e0-4a3d-4c9a-9f2b-1e6d5a8c0f11';
+        // ---- cleanyfin-qr begin: tiny offline QR encoder (ISO/IEC 18004, byte mode, versions 1-6, ECC M then L) ----
+        var CleanyfinQr = (function () {
+            // Per version 1..6: [data codewords per block, number of blocks, EC codewords per block].
+            var TABLE = {
+                M: [[16, 1, 10], [28, 1, 16], [44, 1, 26], [32, 2, 18], [43, 2, 24], [27, 4, 16]],
+                L: [[19, 1, 7], [34, 1, 10], [55, 1, 15], [80, 1, 20], [108, 1, 26], [68, 2, 18]]
+            };
+            var ECL_BITS = { L: 1, M: 0 };
+            var EXP = [], LOG = [];
+            (function () {
+                var x = 1;
+                for (var i = 0; i < 255; i++) { EXP[i] = x; LOG[x] = i; x <<= 1; if (x & 256) x ^= 0x11d; }
+                for (i = 255; i < 512; i++) EXP[i] = EXP[i - 255];
+            })();
+            function gmul(a, b) { return a && b ? EXP[LOG[a] + LOG[b]] : 0; }
+            function ecc(data, n) {
+                var gen = [1], i, j;
+                for (i = 0; i < n; i++) {
+                    var next = [];
+                    for (j = 0; j <= gen.length; j++)
+                        next[j] = (j < gen.length ? gen[j] : 0) ^ (j > 0 ? gmul(gen[j - 1], EXP[i]) : 0);
+                    gen = next;
+                }
+                var rem = [];
+                for (i = 0; i < n; i++) rem[i] = 0;
+                for (i = 0; i < data.length; i++) {
+                    var f = data[i] ^ rem.shift();
+                    rem.push(0);
+                    for (j = 0; j < n; j++) rem[j] ^= gmul(gen[j + 1], f);
+                }
+                return rem;
+            }
+            function utf8(text) {
+                var out = [], s = unescape(encodeURIComponent(text));
+                for (var i = 0; i < s.length; i++) out.push(s.charCodeAt(i));
+                return out;
+            }
+            function pick(len) {
+                var levels = ['M', 'L'];
+                for (var l = 0; l < levels.length; l++)
+                    for (var v = 1; v <= 6; v++) {
+                        var t = TABLE[levels[l]][v - 1];
+                        // 4-bit mode + 8-bit count (versions 1-9) + data must fit the data codewords.
+                        if (4 + 8 + 8 * len <= 8 * t[0] * t[1]) return { version: v, level: levels[l], block: t };
+                    }
+                return null;
+            }
+            function codewords(bytes, spec) {
+                var capacity = spec.block[0] * spec.block[1], bits = [], i;
+                function put(value, n) { for (var k = n - 1; k >= 0; k--) bits.push((value >>> k) & 1); }
+                put(4, 4); put(bytes.length, 8);
+                for (i = 0; i < bytes.length; i++) put(bytes[i], 8);
+                put(0, Math.min(4, capacity * 8 - bits.length));
+                while (bits.length % 8) bits.push(0);
+                var data = [];
+                for (i = 0; i < bits.length; i += 8) {
+                    var b = 0;
+                    for (var k = 0; k < 8; k++) b = (b << 1) | bits[i + k];
+                    data.push(b);
+                }
+                for (i = 0; data.length < capacity; i++) data.push(i % 2 ? 0x11 : 0xec);
+                var blocks = [], ecs = [];
+                for (i = 0; i < spec.block[1]; i++) {
+                    var d = data.slice(i * spec.block[0], (i + 1) * spec.block[0]);
+                    blocks.push(d);
+                    ecs.push(ecc(d, spec.block[2]));
+                }
+                var out = [];
+                for (i = 0; i < spec.block[0]; i++) for (var j = 0; j < blocks.length; j++) out.push(blocks[j][i]);
+                for (i = 0; i < spec.block[2]; i++) for (j = 0; j < ecs.length; j++) out.push(ecs[j][i]);
+                return out;
+            }
+            var MASKS = [
+                function (r, c) { return (r + c) % 2 === 0; },
+                function (r) { return r % 2 === 0; },
+                function (r, c) { return c % 3 === 0; },
+                function (r, c) { return (r + c) % 3 === 0; },
+                function (r, c) { return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0; },
+                function (r, c) { return (r * c) % 2 + (r * c) % 3 === 0; },
+                function (r, c) { return ((r * c) % 2 + (r * c) % 3) % 2 === 0; },
+                function (r, c) { return ((r + c) % 2 + (r * c) % 3) % 2 === 0; }
+            ];
+            function build(spec, words, mask) {
+                var size = 17 + 4 * spec.version, m = [], fn = [], r, c, i;
+                for (r = 0; r < size; r++) { m.push([]); fn.push([]); for (c = 0; c < size; c++) { m[r].push(0); fn[r].push(false); } }
+                function set(row, col, dark) { m[row][col] = dark ? 1 : 0; fn[row][col] = true; }
+                function finder(row, col) {
+                    for (var dr = -1; dr <= 7; dr++) for (var dc = -1; dc <= 7; dc++) {
+                        var y = row + dr, x = col + dc;
+                        if (y < 0 || x < 0 || y >= size || x >= size) continue;
+                        var ring = Math.max(Math.abs(dr - 3), Math.abs(dc - 3));
+                        set(y, x, ring !== 2 && ring !== 4);
+                    }
+                }
+                finder(0, 0); finder(0, size - 7); finder(size - 7, 0);
+                for (i = 8; i < size - 8; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+                if (spec.version > 1) {
+                    var p = 4 * spec.version + 10; // second alignment centre; versions 2-6 have exactly [6, p]
+                    for (var dr = -2; dr <= 2; dr++) for (var dc = -2; dc <= 2; dc++)
+                        set(p + dr, p + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
+                }
+                // Reserve format areas (written below) and the always-dark module.
+                for (i = 0; i < 9; i++) { fn[8][i] = true; fn[i][8] = true; }
+                for (i = 0; i < 8; i++) { fn[8][size - 1 - i] = true; fn[size - 1 - i][8] = true; }
+                set(size - 8, 8, true);
+                // Data in the zig-zag order, two columns at a time from the bottom right.
+                var bit = 0, total = words.length * 8, up = true;
+                for (var right = size - 1; right >= 1; right -= 2) {
+                    if (right === 6) right = 5;
+                    for (var k = 0; k < size; k++) {
+                        var row = up ? size - 1 - k : k;
+                        for (var j = 0; j < 2; j++) {
+                            var col = right - j;
+                            if (fn[row][col]) continue;
+                            var dark = bit < total ? (words[bit >>> 3] >>> (7 - (bit & 7))) & 1 : 0;
+                            bit++;
+                            if (MASKS[mask](row, col)) dark ^= 1;
+                            m[row][col] = dark;
+                        }
+                    }
+                    up = !up;
+                }
+                // Format information: 2 ECC bits + 3 mask bits, BCH(15,5), XOR 0x5412.
+                var fmt = (ECL_BITS[spec.level] << 3) | mask, rem = fmt;
+                for (i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+                var f = ((fmt << 10) | rem) ^ 0x5412;
+                function fb(n) { return (f >>> n) & 1; }
+                for (i = 0; i <= 5; i++) m[i][8] = fb(i);
+                m[7][8] = fb(6); m[8][8] = fb(7); m[8][7] = fb(8);
+                for (i = 9; i < 15; i++) m[8][14 - i] = fb(i);
+                for (i = 0; i < 8; i++) m[8][size - 1 - i] = fb(i);
+                for (i = 8; i < 15; i++) m[size - 15 + i][8] = fb(i);
+                m[size - 8][8] = 1;
+                return m;
+            }
+            function penalty(m) {
+                var size = m.length, score = 0, r, c, i;
+                function lines(get) {
+                    for (var a = 0; a < size; a++) {
+                        var run = 1, line = [];
+                        for (var b = 0; b < size; b++) line.push(get(a, b));
+                        for (b = 1; b <= size; b++) {
+                            if (b < size && line[b] === line[b - 1]) { run++; continue; }
+                            if (run >= 5) score += run - 2;
+                            run = 1;
+                        }
+                        for (b = 0; b + 7 <= size; b++) {
+                            if (line[b] && !line[b + 1] && line[b + 2] && line[b + 3] && line[b + 4] && !line[b + 5] && line[b + 6]) {
+                                var before = true, after = true;
+                                for (i = 1; i <= 4; i++) {
+                                    if (b - i >= 0 && line[b - i]) before = false;
+                                    if (b + 6 + i < size && line[b + 6 + i]) after = false;
+                                }
+                                if (before || after) score += 40;
+                            }
+                        }
+                    }
+                }
+                lines(function (a, b) { return m[a][b]; });
+                lines(function (a, b) { return m[b][a]; });
+                var dark = 0;
+                for (r = 0; r < size; r++) for (c = 0; c < size; c++) {
+                    dark += m[r][c];
+                    if (r + 1 < size && c + 1 < size && m[r][c] === m[r + 1][c] && m[r][c] === m[r][c + 1] && m[r][c] === m[r + 1][c + 1]) score += 3;
+                }
+                return score + Math.floor(Math.abs(dark * 20 - size * size * 10) / (size * size)) * 10;
+            }
+            /** Returns { version, level, mask, modules } (modules[row][col], 1 = dark) or null when the text is too long. */
+            function encode(text, forcedMask) {
+                var bytes = utf8(text), spec = pick(bytes.length);
+                if (!spec) return null;
+                var words = codewords(bytes, spec), best = null;
+                for (var mask = 0; mask < 8; mask++) {
+                    if (forcedMask !== undefined && mask !== forcedMask) continue;
+                    var m = build(spec, words, mask), s = penalty(m);
+                    if (!best || s < best.score) best = { score: s, mask: mask, modules: m };
+                }
+                return { version: spec.version, level: spec.level, mask: best.mask, modules: best.modules };
+            }
+            /** An inline SVG string with a 4-module quiet zone, dark on white for any phone camera. */
+            function svg(text, px) {
+                var qr = encode(text);
+                if (!qr) return null;
+                var n = qr.modules.length, q = 4, d = '';
+                for (var r = 0; r < n; r++) for (var c = 0; c < n; c++)
+                    if (qr.modules[r][c]) d += 'M' + (c + q) + ' ' + (r + q) + 'h1v1h-1z';
+                var w = n + 2 * q;
+                return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + w + ' ' + w + '" width="' + px + '" height="' + px +
+                    '" shape-rendering="crispEdges" role="img" aria-label="QR code for the phone link">' +
+                    '<rect width="' + w + '" height="' + w + '" fill="#fff"/><path fill="#000" d="' + d + '"/></svg>';
+            }
+            return { encode: encode, svg: svg };
+        })();
+        // ---- cleanyfin-qr end ----
+        function cleanyfinAbsolute(path) {
+            try {
+                if (window.ApiClient && ApiClient.getUrl) return new URL(ApiClient.getUrl(path), window.location.origin).href;
+            } catch (e) { /* fall through to this page's origin */ }
+            return window.location.origin + '/' + path;
+        }
+        function cleanyfinShowPhoneLink() {
+            var url = cleanyfinAbsolute('cleanyfin');
+            document.querySelector('#CleanyfinPhoneUrl').textContent = url;
+            document.querySelector('#CleanyfinReviewUrl').textContent = cleanyfinAbsolute('cleanyfin/review');
+            var svg = CleanyfinQr.svg(url, 176);
+            document.querySelector('#CleanyfinQr').innerHTML = svg || '';
+            document.querySelector('#CleanyfinQrFrame').hidden = !svg;
+        }
+        function cleanyfinCopy(text) {
+            if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+            return new Promise(function (resolve, reject) {
+                var area = document.createElement('textarea');
+                area.value = text;
+                area.setAttribute('readonly', '');
+                area.style.position = 'fixed';
+                area.style.opacity = '0';
+                document.body.appendChild(area);
+                area.select();
+                var ok = false;
+                try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+                document.body.removeChild(area);
+                if (ok) resolve(); else reject(new Error('copy failed'));
+            });
+        }
+        var cleanyfinCopyTimer = null;
+        document.querySelector('#CleanyfinCopyLink').addEventListener('click', function () {
+            var status = document.querySelector('#CleanyfinCopyStatus');
+            clearTimeout(cleanyfinCopyTimer);
+            cleanyfinCopy(document.querySelector('#CleanyfinPhoneUrl').textContent).then(function () {
+                status.textContent = 'Copied';
+            }, function () {
+                status.textContent = 'Select the address above to copy it';
+            });
+            cleanyfinCopyTimer = setTimeout(function () { status.textContent = ''; }, 2500);
+        });
+        /** Shows (or with no text, clears) the inline error above the form. */
+        function cleanyfinError(text) {
+            var box = document.querySelector('#CleanyfinConfigError');
+            box.textContent = text || '';
+            box.hidden = !text;
+        }
+        function cleanyfinReason(err) {
+            var status = err && (err.status || (err.response && err.response.status));
+            return status ? ' (HTTP ' + status + ')' : '';
+        }
+        // Wraps a call that may throw before returning a promise, so every failure lands in .catch.
+        function cleanyfinCall(fn) {
+            return new Promise(function (resolve) { resolve(fn()); });
+        }
         document.querySelector('#CleanyfinConfigPage').addEventListener('viewshow', function () {
+            // Respect a server base URL (reverse proxy prefix) when linking to the marking pages.
+            if (window.ApiClient && ApiClient.getUrl) {
+                document.querySelector('#CleanyfinCaptureLink').href = ApiClient.getUrl('Cleanyfin/marking/capture');
+                document.querySelector('#CleanyfinReviewLink').href = ApiClient.getUrl('Cleanyfin/marking/review');
+            }
+            cleanyfinShowPhoneLink();
+            cleanyfinError('');
             Dashboard.showLoadingMsg();
-            ApiClient.getPluginConfiguration(CleanyfinPluginId).then(function (config) {
+            cleanyfinCall(function () { return ApiClient.getPluginConfiguration(CleanyfinPluginId); }).then(function (config) {
                 document.querySelector('#ApiBaseUrl').value = config.ApiBaseUrl || '';
                 document.querySelector('#SegmentCategories').value = config.SegmentCategories || '';
+                document.querySelector('#SegmentType').value = config.SegmentType || 'Commercial';
+            }).catch(function (err) {
+                cleanyfinError('Could not load the Cleanyfin settings' + cleanyfinReason(err) + '. Check that the server is reachable, then reopen this page.');
+            }).finally(function () {
+                // Always, success or failure: never leave the dashboard behind a loading overlay.
                 Dashboard.hideLoadingMsg();
             });
         });
+        var cleanyfinSaving = false;
         document.querySelector('#CleanyfinConfigForm').addEventListener('submit', function (e) {
             e.preventDefault();
+            if (cleanyfinSaving) return false;
+            cleanyfinSaving = true;
+            var save = document.querySelector('#CleanyfinSave');
+            save.disabled = true;
+            cleanyfinError('');
             Dashboard.showLoadingMsg();
-            ApiClient.getPluginConfiguration(CleanyfinPluginId).then(function (config) {
-                config.ApiBaseUrl = document.querySelector('#ApiBaseUrl').value;
+            cleanyfinCall(function () { return ApiClient.getPluginConfiguration(CleanyfinPluginId); }).then(function (config) {
+                config.ApiBaseUrl = document.querySelector('#ApiBaseUrl').value.trim();
                 config.SegmentCategories = document.querySelector('#SegmentCategories').value;
-                ApiClient.updatePluginConfiguration(CleanyfinPluginId, config).then(function (result) {
-                    Dashboard.processPluginConfigurationUpdateResult(result);
-                });
+                config.SegmentType = document.querySelector('#SegmentType').value;
+                return ApiClient.updatePluginConfiguration(CleanyfinPluginId, config);
+            }).then(function (result) {
+                Dashboard.processPluginConfigurationUpdateResult(result);
+            }).catch(function (err) {
+                cleanyfinError('Settings were not saved' + cleanyfinReason(err) + '. Check that the server is reachable and try again.');
+            }).finally(function () {
+                cleanyfinSaving = false;
+                save.disabled = false;
+                Dashboard.hideLoadingMsg();
             });
             return false;
         });

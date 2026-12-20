@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
@@ -9,7 +10,9 @@ using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Database.Implementations.Enums;
+using Cleanyfin.Delivery;
 using Jellyfin.Plugin.Cleanyfin.Configuration;
+using Jellyfin.Plugin.Cleanyfin.Marking;
 using MediaBrowser.Common.Net;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
@@ -21,10 +24,11 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.Cleanyfin;
 
 /// <summary>
-/// A Media Segment provider that fetches community-tagged segments from the
-/// cleanyfin API instead of analyzing media locally (the Intro Skipper pattern,
+/// A Media Segment provider that emits the household's own published marks (an audit-verified local snapshot) and
+/// community-tagged segments from the cleanyfin API, instead of analyzing media locally (the Intro Skipper pattern,
 /// decision R02). Output is global per item — Jellyfin has no per-user segment
-/// context (Spike A / R13), so per-profile enforcement is NOT done here.
+/// context (Spike A / R13), so per-profile enforcement is NOT done here. Native segments are best-effort cooperative
+/// skips (the client decides, and polls), never the exact-cut path.
 /// </summary>
 /// <remarks>
 /// Privacy (R08): the hub only ever sees the first <see cref="HashPrefixLength"/> hex characters of
@@ -47,8 +51,24 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
     /// <summary>Largest hub response read; a prefix bucket larger than this is refused, not truncated.</summary>
     internal const int MaxResponseBytes = 4 * 1024 * 1024;
 
-    /// <summary>The only action emitted. <c>mark</c> is annotation-only and <c>mute</c> has no Jellyfin segment form yet.</summary>
+    /// <summary>
+    /// The only hub action emitted. <c>mark</c> is annotation-only and <c>mute</c> has no Jellyfin segment form, so
+    /// neither is ever emitted: a native skip must not pretend to mute.
+    /// </summary>
     internal const string SkipAction = "skip";
+
+    /// <summary>Annotation actions a household snapshot turns into native skips. A cut becomes a cooperative skip here.</summary>
+    internal static readonly IReadOnlySet<string> LocalSkipActions = new HashSet<string>(StringComparer.Ordinal) { "skip", "cut" };
+
+    /// <summary>Segment type used when the setting is empty or not one of <see cref="AllowedSegmentTypes"/>.</summary>
+    internal const MediaSegmentType DefaultSegmentType = MediaSegmentType.Commercial;
+
+    /// <summary>The segment types a household may pick. Wholphin ignores <c>Unknown</c>, so it is opt-in only.</summary>
+    internal static readonly IReadOnlyList<MediaSegmentType> AllowedSegmentTypes =
+    [
+        MediaSegmentType.Commercial, MediaSegmentType.Intro, MediaSegmentType.Outro,
+        MediaSegmentType.Preview, MediaSegmentType.Recap, MediaSegmentType.Unknown,
+    ];
 
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
@@ -56,25 +76,29 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
     private readonly ILibraryManager _libraryManager;
     private readonly ILogger<CleanyfinSegmentProvider> _logger;
     private readonly Func<PluginConfiguration?> _configuration;
+    private readonly HouseholdSnapshots _household;
 
     public CleanyfinSegmentProvider(
         IHttpClientFactory httpClientFactory,
         ILibraryManager libraryManager,
         ILogger<CleanyfinSegmentProvider> logger)
-        : this(httpClientFactory, libraryManager, logger, () => Plugin.Instance?.Configuration)
+        : this(httpClientFactory, libraryManager, logger, () => Plugin.Instance?.Configuration, HouseholdSnapshots.ForPlugin())
     {
     }
 
+    /// <param name="household">Where published household snapshots and the marking record are read (tests pass temp folders).</param>
     internal CleanyfinSegmentProvider(
         IHttpClientFactory httpClientFactory,
         ILibraryManager libraryManager,
         ILogger<CleanyfinSegmentProvider> logger,
-        Func<PluginConfiguration?> configuration)
+        Func<PluginConfiguration?> configuration,
+        HouseholdSnapshots? household = null)
     {
         _httpClientFactory = httpClientFactory;
         _libraryManager = libraryManager;
         _logger = logger;
         _configuration = configuration;
+        _household = household ?? new HouseholdSnapshots(() => null, () => null, TimeProvider.System);
     }
 
     /// <inheritdoc />
@@ -83,24 +107,83 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
     /// <inheritdoc />
     public ValueTask<bool> Supports(BaseItem item) => ValueTask.FromResult(item is Video && Plugin.Instance?.IsShelfPath(item.Path)!=true);
 
-    /// <inheritdoc />
+    /// <summary>
+    /// The household's own published marks first (audit-verified, C-4), then, when a hub URL is configured, the
+    /// community hub. Identical spans are emitted once. A blank hub URL means household marks only: no network call.
+    /// </summary>
     public async Task<IReadOnlyList<MediaSegmentDto>> GetMediaSegments(
         MediaSegmentGenerationRequest request,
         CancellationToken cancellationToken)
     {
         var config = _configuration();
-        var apiBase = (config?.ApiBaseUrl ?? "http://localhost:8080").TrimEnd('/');
-
-        // Release fingerprint = moviehash of the file, "jf:" + ItemId fallback
-        // (decision R04). Same scheme the PWA resolves via /Cleanyfin/Fingerprint,
-        // so a mark submitted from the PWA lines up with what we query here.
         var item = _libraryManager.GetItemById(request.ItemId);
         if (item is null || Plugin.Instance?.IsShelfPath(item.Path) == true)
         {
             return Array.Empty<MediaSegmentDto>();
         }
 
-        var fp = Moviehash.Fingerprint(item.Path, request.ItemId);
+        var type = EffectiveSegmentType(config?.SegmentType);
+        var categories = ParseCategories(config?.SegmentCategories);
+        var result = new List<MediaSegmentDto>(LocalSegments(request.ItemId, item, type, categories));
+
+        var apiBase = config is null ? "http://localhost:8080" : config.ApiBaseUrl?.Trim() ?? string.Empty;
+        if (apiBase.Length == 0)
+        {
+            return result;
+        }
+
+        foreach (var s in await HubSegments(request.ItemId, item, apiBase.TrimEnd('/'), type, categories, cancellationToken).ConfigureAwait(false))
+        {
+            if (!result.Exists(r => r.StartTicks == s.StartTicks && r.EndTicks == s.EndTicks))
+            {
+                result.Add(s);
+            }
+        }
+
+        return result;
+    }
+
+    private IReadOnlyList<MediaSegmentDto> LocalSegments(Guid itemId, BaseItem item, MediaSegmentType type, IReadOnlySet<string>? categories)
+    {
+        var read = _household.Read(itemId);
+        if (read.Snapshot is not { } snapshot)
+        {
+            if (read.Refusal is HouseholdSnapshots.Unaudited or HouseholdSnapshots.Invalid or HouseholdSnapshots.OtherItem or HouseholdSnapshots.AuditUnreadable)
+            {
+                _logger.LogWarning("cleanyfin: household snapshot for {ItemId} not used ({Refusal}): its bytes do not match the verified marking record", itemId, read.Refusal);
+            }
+            else if (read.Refusal is not HouseholdSnapshots.Absent)
+            {
+                _logger.LogInformation("cleanyfin: household snapshot for {ItemId} not used ({Refusal})", itemId, read.Refusal);
+            }
+
+            return Array.Empty<MediaSegmentDto>();
+        }
+
+        // Marks belong to the exact file they were made on. A cheap size check catches a replaced file; the full
+        // edition check stays with the exact-cut path.
+        if (!string.IsNullOrEmpty(item.Path) && File.Exists(item.Path) && new FileInfo(item.Path).Length != snapshot.Binding.SizeBytes)
+        {
+            _logger.LogInformation("cleanyfin: household snapshot for {ItemId} not used (FileChanged)", itemId);
+            return Array.Empty<MediaSegmentDto>();
+        }
+
+        return Accept(
+            itemId,
+            snapshot.Annotations.Select(a => new ApiSegment { StartMs = a.StartMs, EndMs = a.EndMs, Category = a.Category, Action = a.Action }),
+            item.RunTimeTicks,
+            categories,
+            type,
+            LocalSkipActions);
+    }
+
+    private async Task<IReadOnlyList<MediaSegmentDto>> HubSegments(
+        Guid itemId, BaseItem item, string apiBase, MediaSegmentType type, IReadOnlySet<string>? categories, CancellationToken cancellationToken)
+    {
+        // Release fingerprint = moviehash of the file, "jf:" + ItemId fallback
+        // (decision R04). Same scheme the PWA resolves via /Cleanyfin/Fingerprint,
+        // so a mark submitted from the PWA lines up with what we query here.
+        var fp = Moviehash.Fingerprint(item.Path, itemId);
         var url = $"{apiBase}/api/v1/segments/hash/{HashFingerprint(fp)[..HashPrefixLength]}";
 
         try
@@ -117,15 +200,43 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             // Only the exact release counts; everything else in the bucket is other people's titles.
             List<ApiSegment>? mine = null;
             parsed?.ByFingerprint?.TryGetValue(fp, out mine);
-            return Accept(request.ItemId, mine, item.RunTimeTicks, ParseCategories(config?.SegmentCategories));
+            return Accept(itemId, mine, item.RunTimeTicks, categories, type);
         }
         catch (Exception ex)
         {
-            // Never throw into the scan — degrade to "no segments" on any failure.
-            _logger.LogWarning(ex, "cleanyfin: failed to fetch segments for {ItemId}", request.ItemId);
+            // Never throw into the scan: degrade to "no hub segments" on any failure.
+            _logger.LogWarning(ex, "cleanyfin: failed to fetch segments for {ItemId}", itemId);
             return Array.Empty<MediaSegmentDto>();
         }
     }
+
+    /// <summary>
+    /// The configured segment type when it is one of <see cref="AllowedSegmentTypes"/> (any case), else
+    /// <see cref="DefaultSegmentType"/>. Numbers are not accepted, so a typo can never pick an unlisted type.
+    /// </summary>
+    internal static MediaSegmentType EffectiveSegmentType(string? configured)
+    {
+        var name = configured?.Trim();
+        foreach (var t in AllowedSegmentTypes)
+        {
+            if (string.Equals(t.ToString(), name, StringComparison.OrdinalIgnoreCase))
+            {
+                return t;
+            }
+        }
+
+        return DefaultSegmentType;
+    }
+
+    /// <summary>How many of a published snapshot's annotations the provider turns into native skips.</summary>
+    internal static int NativeSkipCount(IEnumerable<AcceptedAnnotation> annotations, long? runTimeTicks, IReadOnlySet<string>? categories) =>
+        Accept(
+            Guid.Empty,
+            annotations.Select(a => new ApiSegment { StartMs = a.StartMs, EndMs = a.EndMs, Category = a.Category, Action = a.Action }),
+            runTimeTicks,
+            categories,
+            DefaultSegmentType,
+            LocalSkipActions).Count;
 
     /// <summary>
     /// Required by <see cref="IMediaSegmentProvider"/> from Jellyfin 12.x: discard anything this
@@ -165,7 +276,9 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         Guid itemId,
         IEnumerable<ApiSegment>? segments,
         long? runTimeTicks,
-        IReadOnlySet<string>? categories)
+        IReadOnlySet<string>? categories,
+        MediaSegmentType type = DefaultSegmentType,
+        IReadOnlySet<string>? actions = null)
     {
         var result = new List<MediaSegmentDto>();
         if (segments is null)
@@ -179,7 +292,9 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         foreach (var s in segments)
         {
             if (s is null
-                || !string.Equals(s.Action, SkipAction, StringComparison.OrdinalIgnoreCase)
+                || (actions is null
+                    ? !string.Equals(s.Action, SkipAction, StringComparison.OrdinalIgnoreCase)
+                    : s.Action is null || !actions.Contains(s.Action))
                 || (categories is not null && (s.Category is null || !categories.Contains(s.Category))))
             {
                 continue;
@@ -205,9 +320,9 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             result.Add(new MediaSegmentDto
             {
                 ItemId = itemId,
-                // No content-filter segment type exists; overload Unknown
-                // and carry the real category in cleanyfin's own DB (R14).
-                Type = MediaSegmentType.Unknown,
+                // No content-filter segment type exists; borrow the configured one (default Commercial, which
+                // Wholphin can skip; it ignores Unknown) and keep the real category in cleanyfin's own record (R14).
+                Type = type,
                 StartTicks = s.StartMs * TimeSpan.TicksPerMillisecond,
                 EndTicks = s.EndMs * TimeSpan.TicksPerMillisecond,
             });

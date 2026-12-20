@@ -6,8 +6,14 @@ import {
 const TICKS_PER_MS = 10000; // Jellyfin ticks are 100 ns
 const STALE_MS = 60_000; // after this long without a session report, stop offering Mark
 
-const state = { report: null, reportSeenAt: 0, spanStart: null, spanCategory: undefined, serverRef: null, sending: false, timer: undefined };
+const state = {
+  report: null, reportSeenAt: 0, spanStart: null, spanCategory: undefined, serverRef: null, sending: false, timer: undefined,
+  // Household admins may mark any playing session (a parent's phone, a child's TV); everyone else only their own.
+  admin: false, sessionId: null, pickKey: '',
+};
 const captureNow = $('captureNow');
+const nowBlock = $('nowBlock');
+const offlineBadge = $('offlineBadge');
 const captureStatus = $('captureStatus');
 const markBtn = $('markBtn');
 const spanBtn = $('spanBtn');
@@ -19,11 +25,35 @@ function setEnabled(enabled) {
   for (const b of [markBtn, spanBtn, ...catBtns]) b.disabled = !enabled;
 }
 
+/** Where the page stands: live (a fresh report), idle (nothing playing) or offline (cannot reach the server). */
+function setNow(text, nowState) {
+  captureNow.textContent = text;
+  nowBlock.dataset.state = nowState;
+  offlineBadge.hidden = nowState !== 'offline';
+}
+
+/** Start span, or End span while one is open (pressed, with a recording dot). */
+function setSpanOpen(open) {
+  spanBtn.textContent = open ? 'End span' : 'Start span';
+  spanBtn.classList.toggle('open', open);
+  spanBtn.setAttribute('aria-pressed', String(open));
+}
+
+const piece = (tag, cls, text) => {
+  const el = document.createElement(tag);
+  el.className = cls;
+  el.textContent = text;
+  return el;
+};
+
 function renderRecent() {
+  // One row per press: when, what, and whether the server has it.
   $('captureList').replaceChildren(...recent.slice(-5).reverse().map(({ c, sent }) => {
     const li = document.createElement('li');
     const when = c.kind === 'span' ? `${fmt(c.atMs)}–${fmt(c.endAtMs ?? c.atMs)}` : `≈${fmt(c.atMs)}`;
-    li.textContent = `${when} · ${label(c.category)} · ${sent}`;
+    const state = piece('span', 'sent', sent);
+    state.dataset.state = sent === 'sent' ? 'sent' : sent.startsWith('refused') ? 'refused' : 'waiting';
+    li.append(piece('time', 'mono', when), ' ', piece('span', 'cat-name', label(c.category)), ' ', state);
     return li;
   }));
 }
@@ -82,6 +112,42 @@ async function record(capture) {
   }
 }
 
+// ---------------- add to home screen ----------------
+
+/** Offers to install this page as a phone app; stays out of the way once installed or dismissed. */
+function setupInstall() {
+  const banner = $('install');
+  const installBtn = $('installBtn');
+  const DISMISSED = 'cleanyfin.install.dismissed';
+  const standalone = () => window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  const dismissed = () => { try { return localStorage.getItem(DISMISSED) === '1'; } catch { return false; } };
+  let deferred = null;
+  const render = () => { banner.hidden = standalone() || dismissed(); };
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferred = e;
+    $('installTip').textContent = 'Install Cleanyfin on this phone for 1-tap marking.';
+    installBtn.hidden = false;
+    render();
+  });
+  installBtn.addEventListener('click', async () => {
+    if (!deferred) return;
+    const prompt = deferred;
+    deferred = null;
+    await prompt.prompt();
+    const choice = await prompt.userChoice.catch(() => null);
+    if (choice?.outcome === 'accepted') banner.hidden = true;
+  });
+  $('installClose').addEventListener('click', () => {
+    try { localStorage.setItem(DISMISSED, '1'); } catch { /* private mode: hide for this visit only */ }
+    banner.hidden = true;
+  });
+  window.addEventListener('appinstalled', () => { banner.hidden = true; });
+  window.matchMedia?.('(display-mode: standalone)').addEventListener?.('change', render);
+  render();
+}
+setupInstall();
+
 const live = () => state.report && Date.now() - state.reportSeenAt < STALE_MS;
 
 markBtn.addEventListener('click', () => {
@@ -97,7 +163,7 @@ for (const b of catBtns) {
     if (state.spanStart) {
       // While a span is open, a category names the span instead of saving a separate moment.
       state.spanCategory = category;
-      captureStatus.textContent = `Span started at ${fmt(state.spanStart.atMs)} · ${label(category)}. Tap End when it is over.`;
+      captureStatus.textContent = `Span started at ${fmt(state.spanStart.atMs)}, ${label(category)}. Tap End span when it is over.`;
       return;
     }
     const now = Date.now();
@@ -111,16 +177,14 @@ spanBtn.addEventListener('click', () => {
   if (!state.spanStart) {
     state.spanStart = estimate(state.report, now);
     state.spanCategory = undefined;
-    spanBtn.textContent = 'End';
-    spanBtn.classList.add('open');
-    captureStatus.textContent = `Span started at ${fmt(state.spanStart.atMs)}. Tap a category if you like, then End.`;
+    setSpanOpen(true);
+    captureStatus.textContent = `Span started at ${fmt(state.spanStart.atMs)}. Tap a category if you like, then End span.`;
     return;
   }
   const capture = spanCapture(state.spanStart, state.report, now, newCaptureRef(now), state.spanCategory);
   state.spanStart = null;
   state.spanCategory = undefined;
-  spanBtn.textContent = 'Start';
-  spanBtn.classList.remove('open');
+  setSpanOpen(false);
   void record(capture);
 });
 
@@ -140,6 +204,50 @@ $('signOutBtn').addEventListener('click', async () => {
   location.reload();
 });
 
+const tvName = (s, own) => `${s.DeviceName ?? s.Client ?? 'TV'}${own(s) ? '' : ` (${s.UserName ?? 'another account'})`}`;
+
+/**
+ * With two or more playing sessions the person chooses which TV they are watching; the choice sticks while that
+ * session stays active. With one, it is used. Returns the chosen session or null.
+ */
+function pickSession(playing, own) {
+  const label = $('sessionPickLabel');
+  const pick = $('sessionPick');
+  if (playing.length < 2) {
+    label.hidden = true;
+    state.pickKey = '';
+    state.sessionId = playing[0]?.Id ?? null;
+    return playing[0] ?? null;
+  }
+  if (!playing.some((s) => s.Id === state.sessionId)) {
+    // Default to this person's own most recent TV, else the most recent one; the picker shows which.
+    state.sessionId = (playing.find(own) ?? playing[0]).Id;
+  }
+  const options = playing.map((s) => [s.Id, `${tvName(s, own)}: ${s.NowPlayingItem.Name}`]);
+  const key = JSON.stringify(options);
+  if (key !== state.pickKey) {
+    // Rebuild only when the sessions change, so an open picker is not reset by the next poll.
+    state.pickKey = key;
+    pick.replaceChildren(...options.map(([id, text]) => new Option(text, id)));
+  }
+  pick.value = state.sessionId;
+  label.hidden = false;
+  return playing.find((s) => s.Id === state.sessionId) ?? null;
+}
+
+$('sessionPick').addEventListener('change', (e) => {
+  if (e.target.value === state.sessionId) return;
+  state.sessionId = e.target.value;
+  // A span belongs to one playback; switching TVs abandons an open one.
+  if (state.spanStart) {
+    state.spanStart = null;
+    state.spanCategory = undefined;
+    setSpanOpen(false);
+    captureStatus.textContent = 'Switched TV. The open span was dropped.';
+  }
+  void poll();
+});
+
 async function poll() {
   const me = session();
   if (!me) return;
@@ -150,13 +258,16 @@ async function poll() {
     }
     const res = await jf('/Sessions?activeWithinSeconds=960');
     if (res.status !== 200 || !Array.isArray(res.body)) throw new Error(`HTTP ${res.status}`);
-    // Only this person's own playback, and never this page's own session.
-    const playing = res.body.filter((s) => s.NowPlayingItem && (s.UserId ?? '').replace(/-/g, '') === me.userId)
+    // This person's own playback (or, for a household admin, any playback), and never this page's own session.
+    const own = (s) => (s.UserId ?? '').replace(/-/g, '') === me.userId;
+    const playing = res.body.filter((s) => s.NowPlayingItem && (state.admin || own(s)))
       .sort((a, b) => Date.parse(b.LastPlaybackCheckIn ?? 0) - Date.parse(a.LastPlaybackCheckIn ?? 0));
-    const active = playing[0];
+    const active = pickSession(playing, own);
     if (!active || !state.serverRef) {
       state.report = null;
-      captureNow.textContent = 'Nothing is playing on your account. Start a movie on the TV.';
+      setNow(state.admin
+        ? 'Nothing is playing in the household. Start a movie on the TV.'
+        : 'Nothing is playing on your account. Start a movie on the TV.', 'idle');
       setEnabled(false);
       return;
     }
@@ -174,22 +285,25 @@ async function poll() {
       paused: active.PlayState?.IsPaused ?? false,
     };
     state.reportSeenAt = polledAt;
-    captureNow.textContent = `${active.NowPlayingItem.Name} · ${fmt(estimate(state.report, polledAt).atMs)}` +
-      `${state.report.paused ? ' · paused' : ''} · ${active.DeviceName ?? active.Client ?? 'TV'}`;
+    setNow(`${active.NowPlayingItem.Name}, ${fmt(estimate(state.report, polledAt).atMs)}` +
+      `${state.report.paused ? ', paused' : ''}, on ${tvName(active, own)}`, 'live');
     setEnabled(true);
     document.body.dataset.playing = itemId;
   } catch {
     // Offline or the server is restarting: keep the last report for a while so a press still lands in the outbox.
     if (!live()) setEnabled(false);
-    captureNow.textContent = state.report ? `${captureNow.textContent.replace(/ · offline$/, '')} · offline` : 'Cannot reach the server.';
+    // The last known title stays; the Offline badge says the server cannot be reached right now.
+    setNow(state.report ? captureNow.textContent : 'Cannot reach the server.', 'offline');
   }
   await flush();
 }
 
 window.addEventListener('online', () => void flush());
 
-loginForm('Phone', (s) => {
+loginForm('Phone', async (s) => {
   $('whoami').textContent = `(${s.name})`;
+  const me = await marking('me').catch(() => null);
+  state.admin = Boolean(me?.status === 200 && me.body?.roles?.includes('admin'));
   void renderQueue();
   void poll();
   state.timer = window.setInterval(() => void poll(), 1000);

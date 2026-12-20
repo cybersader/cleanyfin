@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using static Cleanyfin.Marking.StrictJson;
 
 namespace Cleanyfin.Marking;
@@ -14,6 +15,23 @@ public sealed record DraftRequest(string CaptureRef, MarkEdit? Exact);
 /// <summary>Publish options. Expiry defaults to the household's limit.</summary>
 public sealed record PublishRequest(DateTimeOffset? ExpiresAt);
 
+/// <summary>Read-only scan of either one Jellyfin subtitle stream or an uploaded .srt/.vtt payload.</summary>
+public sealed record SubtitleScanRequest(int? StreamIndex, string? SubtitleText, int MinSeverity, long PadMs);
+
+/// <summary>Batch creation of proposed marks from human-vetted subtitle suggestions.</summary>
+public sealed record SubtitleMarksRequest(ImmutableArray<MarkEdit> Marks);
+
+/// <summary>Batch acceptance of explicitly named mark revisions.</summary>
+public sealed record AcceptBatchItem(string Ref, int Rev);
+
+public sealed record AcceptBatchRequest(ImmutableArray<AcceptBatchItem> Marks);
+
+/// <summary>Read-only preview of an uploaded .mcf or .edl filter file.</summary>
+public sealed record FilterImportPreviewRequest(string Content, string? Format);
+
+/// <summary>Batch creation of proposed marks from human-vetted imported .mcf or .edl entries.</summary>
+public sealed record FilterImportMarksRequest(string Format, ImmutableArray<MarkEdit> Marks);
+
 /// <summary>
 /// Strict, closed request bodies for a household store's HTTP surface (slice 2). They carry values only: never an
 /// actor, author, role or state. Who is acting always comes from the authenticated caller, so a body cannot claim
@@ -22,6 +40,9 @@ public sealed record PublishRequest(DateTimeOffset? ExpiresAt);
 public static class MarkingRequests
 {
     private const int MaxRequestBytes = 16 * 1024;
+    private const int MaxBatchMarks = 250;
+    private const int MaxBatchRequestBytes = 256 * 1024;
+    private const int MaxSubtitleScanBytes = SubtitleParser.MaxBytes + 4096;
 
     public static MarkingResult<EditRequest> ParseEdit(ReadOnlyMemory<byte> utf8) => Bounded(utf8, root =>
     {
@@ -47,6 +68,69 @@ public static class MarkingRequests
         return new PublishRequest(Optional(f, "expiresAt") is { } t ? Timestamp(t) : null);
     });
 
+    public static MarkingResult<SubtitleScanRequest> ParseSubtitleScan(ReadOnlyMemory<byte> utf8) =>
+        Bounded(utf8, MaxSubtitleScanBytes, root =>
+        {
+            var f = Object(root, "?streamIndex", "?subtitleText", "?minSeverity", "?padMs");
+            int? streamIndex = Optional(f, "streamIndex") is { } si ? (int)Integer(si, 0, 10_000) : null;
+            string? subtitleText = Optional(f, "subtitleText") is { } st ? Text(st, SubtitleParser.MaxBytes) : null;
+            Check((streamIndex is null) != (subtitleText is null), MarkingRefusal.ConflictingInput);
+            int minSeverity = Optional(f, "minSeverity") is { } ms ? (int)Integer(ms, 1, 3) : 2;
+            long padMs = Optional(f, "padMs") is { } pm ? Integer(pm, 0, ProfanityScanner.MaxPadMs) : 150;
+            return new SubtitleScanRequest(streamIndex, subtitleText, minSeverity, padMs);
+        });
+
+    public static MarkingResult<SubtitleMarksRequest> ParseSubtitleMarks(ReadOnlyMemory<byte> utf8) =>
+        Bounded(utf8, MaxBatchRequestBytes, root =>
+        {
+            var f = Object(root, "marks");
+            var items = Array(f["marks"], MaxBatchMarks, 1).Select(item =>
+            {
+                var mf = Object(item, "startMs", "endMs", "?category", "?subcategory", "severity", "action");
+                var edit = ReadEdit(mf);
+                Check(edit.Action != "cut", MarkingRefusal.InvalidValue);
+                return edit with { Category = edit.Category ?? "profanity" };
+            }).ToImmutableArray();
+            return new SubtitleMarksRequest(items);
+        });
+
+    public static MarkingResult<AcceptBatchRequest> ParseAcceptBatch(ReadOnlyMemory<byte> utf8) =>
+        Bounded(utf8, 64 * 1024, root =>
+        {
+            var f = Object(root, "marks");
+            var items = Array(f["marks"], MaxBatchMarks, 1).Select(item =>
+            {
+                var mf = Object(item, "ref", "rev");
+                return new AcceptBatchItem(Reference(mf["ref"]), (int)Integer(mf["rev"], 1, int.MaxValue));
+            }).ToImmutableArray();
+            Check(items.Select(i => i.Ref).Distinct(StringComparer.Ordinal).Count() == items.Length, MarkingRefusal.DuplicateReference);
+            return new AcceptBatchRequest(items);
+        });
+
+    public static MarkingResult<FilterImportPreviewRequest> ParseFilterImportPreview(ReadOnlyMemory<byte> utf8) =>
+        Bounded(utf8, FilterInterop.MaxBytes + 4096, root =>
+        {
+            var f = Object(root, "content", "?format");
+            var content = Text(f["content"], FilterInterop.MaxBytes);
+            var fmt = Optional(f, "format") is { } fm ? OneOf(fm, ["auto", "mcf", "edl"]) : "auto";
+            return new FilterImportPreviewRequest(content, fmt);
+        });
+
+    public static MarkingResult<FilterImportMarksRequest> ParseFilterImportMarks(ReadOnlyMemory<byte> utf8) =>
+        Bounded(utf8, MaxBatchRequestBytes, root =>
+        {
+            var f = Object(root, "format", "marks");
+            var fmt = OneOf(f["format"], ["mcf", "edl"]);
+            var items = Array(f["marks"], MaxBatchMarks, 1).Select(item =>
+            {
+                var mf = Object(item, "startMs", "endMs", "category", "?subcategory", "severity", "action");
+                var edit = ReadEdit(mf);
+                Check(edit.Action != "cut", MarkingRefusal.InvalidValue);
+                return edit;
+            }).ToImmutableArray();
+            return new FilterImportMarksRequest(fmt, items);
+        });
+
     private static MarkEdit ReadEdit(Dictionary<string, System.Text.Json.JsonElement> f) => new(
         Integer(f["startMs"], 0), Integer(f["endMs"], 1),
         Optional(f, "category") is { } c ? OneOf(c, CoreCategories.All, MarkingRefusal.UnknownCategory) : null,
@@ -54,5 +138,8 @@ public static class MarkingRequests
         (int)Integer(f["severity"], 0, 3), OneOf(f["action"], ["skip", "cut", "mute", "mark"]));
 
     private static MarkingResult<T> Bounded<T>(ReadOnlyMemory<byte> utf8, Func<System.Text.Json.JsonElement, T> read) where T : class =>
-        utf8.Length > MaxRequestBytes ? MarkingResult<T>.Refuse(MarkingRefusal.LimitExceeded) : Parse(utf8, read);
+        Bounded(utf8, MaxRequestBytes, read);
+
+    private static MarkingResult<T> Bounded<T>(ReadOnlyMemory<byte> utf8, int maxBytes, Func<System.Text.Json.JsonElement, T> read) where T : class =>
+        utf8.Length > maxBytes ? MarkingResult<T>.Refuse(MarkingRefusal.LimitExceeded) : Parse(utf8, read);
 }

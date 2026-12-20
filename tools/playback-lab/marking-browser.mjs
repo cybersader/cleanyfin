@@ -219,7 +219,8 @@ async function go(b, frame) {
 }
 
 async function measure(b) {
-  await openReview(b, config.user, `item=${config.itemId}`);
+  // measure=1 keeps frame-checked stepping on this not-yet-measured browser (otherwise it reviews on standard timing).
+  await openReview(b, config.user, `item=${config.itemId}&measure=1`);
   const result = { browser: JSON.parse(await b.eval('document.body.dataset.browser')), product: b.version, checks: [] };
   result.before = await b.eval(`({ timing: document.getElementById('timing').dataset.state, refine: document.body.dataset.refine, text: document.getElementById('timing').textContent })`);
   const record = (how, expected, o) => result.checks.push({ how, expected, page: o.frame, pixels: o.pixels.ok ? o.pixels.frame : null, ms: o.ms, color: o.pixels.color });
@@ -274,7 +275,7 @@ async function refine(b) {
   result.proposed = await b.eval(`document.getElementById('editStatus').textContent`);
   // Wait for the page to hold the new revision itself, not just any proposed one (the rough draft is proposed too).
   const rev = /rev (\d+)/.exec(result.proposed)?.[1];
-  await b.waitFor(`document.getElementById('markTitle').textContent.includes('rev ${rev} · proposed')`, 'new revision loaded');
+  await b.waitFor(`(() => { const t = document.getElementById('markTitle').textContent; return t.includes('rev ${rev},') && t.includes('proposed'); })()`, 'new revision loaded');
   if (config.accept) {
     await b.key('a');
     await b.waitFor(`['accepted', 'refused'].includes(document.getElementById('editStatus').dataset.result)`, 'accept answered');

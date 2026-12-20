@@ -84,6 +84,46 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
     });
 
     /// <summary>
+    /// Creates a proposed mark from a human-reviewed subtitle suggestion. Subtitle cues are not frame-qualified, so
+    /// zero-leak <c>cut</c> is refused here (use <c>skip</c>, <c>mute</c>, or <c>mark</c>). The mark starts in
+    /// <c>proposed</c> and never enters a snapshot until a reviewer explicitly accepts and publishes it.
+    /// </summary>
+    public MarkingResult<Mark> ProposeFromSubtitle(string markRef, string bindingRev, MarkEdit exact, string actor) =>
+        ProposeDerived(markRef, bindingRev, exact, "auto:subtitle", actor);
+
+    /// <summary>
+    /// Creates a proposed mark from an imported MCF (<c>import:mcf</c>) or EDL (<c>import:edl</c>) entry after human
+    /// vetting. Imported timings are not frame-qualified zero-leak cuts, so <c>cut</c> is refused.
+    /// </summary>
+    public MarkingResult<Mark> ProposeFromImport(string markRef, string bindingRev, MarkEdit exact, string method, string actor) => Run(() =>
+    {
+        Require(method is "import:mcf" or "import:edl", MarkingRefusal.InvalidValue);
+        var inner = ProposeDerived(markRef, bindingRev, exact, method, actor);
+        if (!inner.Accepted)
+            throw new MarkingRejected(inner.Reason!.Value, inner.DeliveryReason, inner.Line);
+        return inner.Value!;
+    });
+
+    /// <summary>Pure pre-flight check for a derived mark (subtitle or import) so batch callers never half-commit.</summary>
+    public MarkingResult<MarkEdit> ValidateDerived(MarkEdit exact, string method, string actor) => Run(() =>
+    {
+        Require(governance.MayMark(actor), MarkingRefusal.NotPermitted);
+        Require(method is "auto:subtitle" or "import:mcf" or "import:edl", MarkingRefusal.InvalidValue);
+        Require(exact.Action != "cut", MarkingRefusal.InvalidValue);
+        var (category, subcategory) = Classify(exact, previousSubcategory: null);
+        return exact with { Category = category, Subcategory = subcategory };
+    });
+
+    private MarkingResult<Mark> ProposeDerived(string markRef, string bindingRev, MarkEdit exact, string method, string actor) => Run(() =>
+    {
+        Require(governance.MayMark(actor), MarkingRefusal.NotPermitted);
+        Require(exact.Action != "cut", MarkingRefusal.InvalidValue);
+        var (category, subcategory) = Classify(exact, previousSubcategory: null);
+        return Create(WithDigest(new Mark(markRef, 1, bindingRev, exact.StartMs, exact.EndMs, Mark.ReviewerBounds, category,
+            subcategory, exact.Severity, exact.Action, Proposed, new([], method, actor, HouseholdLicense), actor, null)));
+    });
+
+    /// <summary>
     /// Sets exact bounds and classification as a new revision in <c>proposed</c>. Editing an accepted mark therefore
     /// drops it from the next snapshot until that new revision is accepted. Markers may edit only their own proposed marks.
     /// </summary>

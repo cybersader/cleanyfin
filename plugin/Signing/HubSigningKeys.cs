@@ -63,9 +63,12 @@ public sealed class HubSigningKeys
     internal static byte[] DeriveSeed(byte[] secret, Guid userId) =>
         HMACSHA256.HashData(secret, Encoding.UTF8.GetBytes(DerivationLabel + userId.ToString("N")));
 
+    private static readonly object s_createLock = new();
+
     /// <summary>
-    /// Reads the 32-byte secret, creating it first if absent. Creation writes a private temporary file, then links it
-    /// into place without replacing anything, so a reader never sees a partial secret and two first uses agree on one.
+    /// Reads the 32-byte secret, creating it first if absent. Creation writes a private temporary file, then moves it
+    /// into place under a lock (and without replacing an existing file on disk), so a reader never sees a partial secret
+    /// and two concurrent first uses agree on one.
     /// A secret of the wrong length is an error, never silently replaced: replacing it would change every user's key.
     /// </summary>
     internal static byte[] LoadOrCreateSecret(string directory)
@@ -80,13 +83,16 @@ public sealed class HubSigningKeys
         }
 
         var path = Path.Combine(directory, SecretFileName);
-        NoLinks(path);
-        if (!File.Exists(path))
+        lock (s_createLock)
         {
-            Create(path);
-        }
+            NoLinks(path);
+            if (!File.Exists(path))
+            {
+                Create(path);
+            }
 
-        return Read(path);
+            return Read(path);
+        }
     }
 
     private static void Create(string path)

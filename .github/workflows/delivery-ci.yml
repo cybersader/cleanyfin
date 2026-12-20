@@ -7,12 +7,14 @@ on:
       - 'delivery/**'
       - 'tests/Delivery.Contract.Tests/**'
       - 'tests/Marking.Contract.Tests/**'
+      - 'tools/word-tightener/**'
       - '.github/workflows/delivery-ci.yml'
   pull_request:
     paths:
       - 'delivery/**'
       - 'tests/Delivery.Contract.Tests/**'
       - 'tests/Marking.Contract.Tests/**'
+      - 'tools/word-tightener/**'
       - '.github/workflows/delivery-ci.yml'
 
 concurrency:
@@ -42,3 +44,6 @@ jobs:
 
       - name: Marking capture, review, publish and policy
         run: dotnet test tests/Marking.Contract.Tests --filter Category=Marking
+
+      - name: Word-level profanity tightener unit tests
+        run: python3 -m unittest discover -s tools/word-tightener -v
