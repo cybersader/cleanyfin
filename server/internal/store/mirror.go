@@ -9,69 +9,105 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
+
+	"github.com/cybersader/cleanyfin/server/internal/signing"
 )
 
-// ErrInvalidMirrorSegment reports that an upstream dump row failed strict validation.
-var ErrInvalidMirrorSegment = errors.New("store: invalid mirror segment")
+// Shared submission and mirror validation rules (single source of truth for api and store).
+const (
+	MaxSpanMs      = 10 * 60 * 1000      // a segment covers at most 10 minutes
+	MaxSpanPercent = 20                  // ...and at most 20% of the runtime
+	MaxDurationMs  = 48 * 60 * 60 * 1000 // runtimes above 48 h are rejected
+)
 
 var (
-	mirrorSegIDRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	mirrorFPRe    = regexp.MustCompile(`^(osh:[0-9a-f]{16}|jf:[0-9a-f]{32})$`)
-	mirrorCats    = map[string]bool{
+	segmentIDRE   = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	fingerprintRE = regexp.MustCompile(`^(osh:[0-9a-f]{16}|jf:[0-9a-f]{32})$`)
+	validCats     = map[string]bool{
 		"profanity": true, "sexual_dialogue": true, "sex_scene": true, "nudity": true,
 		"violence": true, "gore": true, "disturbing": true, "substance_use": true, "crude": true,
 	}
-	mirrorActions  = map[string]bool{"mute": true, "skip": true, "mark": true}
-	mirrorStatuses = map[string]bool{StatusPending: true, StatusApproved: true, StatusHidden: true}
+	validActions = map[string]bool{"mute": true, "skip": true, "mark": true}
 )
 
-const mirrorMaxDurationMs = 48 * 60 * 60 * 1000
+// ValidSegmentID reports whether s is a 32-char lowercase hex segment id.
+func ValidSegmentID(s string) bool { return segmentIDRE.MatchString(s) }
+
+// ValidFingerprint reports whether s matches osh:<16 hex> or jf:<32 hex>.
+func ValidFingerprint(s string) bool { return fingerprintRE.MatchString(s) }
+
+// ValidCategory reports whether s is in the closed v1 taxonomy (R05).
+func ValidCategory(s string) bool { return validCats[s] }
+
+// ValidAction reports whether s is mute, skip, or mark.
+func ValidAction(s string) bool { return validActions[s] }
+
+// Sentinel errors for mirror replacement safety checks.
+var (
+	ErrInvalidMirrorSegment = errors.New("store: invalid mirror segment")
+	ErrNotAMirrorDB         = errors.New("store: target database has existing hub data and no mirror_meta (pass -force to overwrite)")
+	ErrEmptyMirrorSync      = errors.New("store: refusing to replace a non-empty mirror with 0 segments (pass -allow-empty to clear)")
+)
 
 // MirrorMeta records the last completed atomic mirror sync.
 type MirrorMeta struct {
-	SourceURL    string
-	SyncedAtUnix int64
-	SegmentCount int
+	SourceURL    string `json:"sourceUrl"`
+	SyncedAtUnix int64  `json:"syncedAtUnix"`
+	SegmentCount int    `json:"segmentCount"`
 }
 
-func validateMirrorSegment(seg Segment) error {
-	if !mirrorSegIDRE.MatchString(seg.ID) {
+// MirrorReplaceOptions control safety guards on ReplaceMirrorSegments.
+type MirrorReplaceOptions struct {
+	Force      bool // allow overwriting an existing non-mirror database
+	AllowEmpty bool // allow replacing a non-empty mirror with 0 segments
+}
+
+// ValidateMirrorSegment enforces the same structural, taxonomy, span-bound, and
+// key-identity rules that the hub API enforces on write.
+func ValidateMirrorSegment(seg Segment) error {
+	if !ValidSegmentID(seg.ID) {
 		return fmt.Errorf("%w: bad id %q", ErrInvalidMirrorSegment, seg.ID)
 	}
-	if !mirrorFPRe.MatchString(seg.Fingerprint) {
+	if !ValidFingerprint(seg.Fingerprint) {
 		return fmt.Errorf("%w: bad fingerprint %q", ErrInvalidMirrorSegment, seg.Fingerprint)
 	}
-	if seg.DurationMs <= 0 || seg.DurationMs > mirrorMaxDurationMs {
+	if seg.DurationMs <= 0 || seg.DurationMs > MaxDurationMs {
 		return fmt.Errorf("%w: durationMs %d out of range", ErrInvalidMirrorSegment, seg.DurationMs)
 	}
 	if seg.StartMs < 0 || seg.EndMs <= seg.StartMs || seg.EndMs > seg.DurationMs {
 		return fmt.Errorf("%w: interval [%d,%d) invalid for duration %d", ErrInvalidMirrorSegment, seg.StartMs, seg.EndMs, seg.DurationMs)
 	}
-	if !mirrorCats[seg.Category] {
+	span := seg.EndMs - seg.StartMs
+	if span > MaxSpanMs || span*100 > seg.DurationMs*MaxSpanPercent {
+		return fmt.Errorf("%w: span %d ms exceeds limit for duration %d ms", ErrInvalidMirrorSegment, span, seg.DurationMs)
+	}
+	if !ValidCategory(seg.Category) {
 		return fmt.Errorf("%w: unknown category %q", ErrInvalidMirrorSegment, seg.Category)
 	}
 	if seg.Severity < 0 || seg.Severity > 3 {
 		return fmt.Errorf("%w: severity %d out of range", ErrInvalidMirrorSegment, seg.Severity)
 	}
-	if !mirrorActions[seg.Action] {
+	if !ValidAction(seg.Action) {
 		return fmt.Errorf("%w: unknown action %q", ErrInvalidMirrorSegment, seg.Action)
 	}
-	if !mirrorStatuses[seg.Status] {
+	if !ValidStatus(seg.Status) {
 		return fmt.Errorf("%w: unknown status %q", ErrInvalidMirrorSegment, seg.Status)
 	}
-	if seg.SubmitterID == "" || len(seg.SubmitterID) > 64 {
-		return fmt.Errorf("%w: invalid submitterId", ErrInvalidMirrorSegment)
+	if !signing.ValidKeyID(seg.SubmitterID) {
+		return fmt.Errorf("%w: invalid submitterId %q", ErrInvalidMirrorSegment, seg.SubmitterID)
 	}
 	return nil
 }
 
 // ReplaceMirrorSegments validates every segment from an upstream dump and
 // atomically swaps the mirror's segment table inside a single SQLite
-// transaction. If any row is invalid, the live mirror database is untouched.
-func (s *Store) ReplaceMirrorSegments(ctx context.Context, sourceURL string, segs []Segment) error {
+// transaction. Refuses to overwrite a non-mirror hub DB (unless Force) or wipe
+// a non-empty mirror to 0 rows (unless AllowEmpty).
+func (s *Store) ReplaceMirrorSegments(ctx context.Context, sourceURL string, segs []Segment, opts MirrorReplaceOptions) error {
 	seen := make(map[string]struct{}, len(segs))
 	for _, seg := range segs {
-		if err := validateMirrorSegment(seg); err != nil {
+		if err := ValidateMirrorSegment(seg); err != nil {
 			return err
 		}
 		if _, dup := seen[seg.ID]; dup {
@@ -85,6 +121,33 @@ func (s *Store) ReplaceMirrorSegments(ctx context.Context, sourceURL string, seg
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	// Guard 1: never silently wipe a live hub database that was never marked as a mirror.
+	var hasMirrorMeta int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='mirror_meta'`).Scan(&hasMirrorMeta); err != nil {
+		return err
+	}
+	var existingSegs, existingVotes, existingSubmitters int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM segment`).Scan(&existingSegs); err != nil {
+		return err
+	}
+	if hasMirrorMeta == 0 && !opts.Force {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM vote`).Scan(&existingVotes); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM submitter`).Scan(&existingSubmitters); err != nil {
+			return err
+		}
+		if existingSegs > 0 || existingVotes > 0 || existingSubmitters > 0 {
+			return ErrNotAMirrorDB
+		}
+	}
+
+	// Guard 2: never silently wipe a populated mirror to 0 segments on a suspicious empty response.
+	if len(segs) == 0 && existingSegs > 0 && !opts.AllowEmpty {
+		return ErrEmptyMirrorSync
+	}
 
 	if _, err := tx.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS mirror_meta (
@@ -139,7 +202,7 @@ func (s *Store) ReplaceMirrorSegments(ctx context.Context, sourceURL string, seg
 func (s *Store) MirrorInfo(ctx context.Context) (MirrorMeta, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT key, value FROM mirror_meta`)
 	if err != nil {
-		if isNoSuchTable(err) {
+		if !errors.Is(err, sql.ErrNoRows) && strings.Contains(err.Error(), "no such table") {
 			return MirrorMeta{}, ErrNotFound
 		}
 		return MirrorMeta{}, err
@@ -162,21 +225,4 @@ func (s *Store) MirrorInfo(ctx context.Context) (MirrorMeta, error) {
 	synced, _ := strconv.ParseInt(vals["synced_at_unix"], 10, 64)
 	count, _ := strconv.Atoi(vals["segment_count"])
 	return MirrorMeta{SourceURL: vals["source_url"], SyncedAtUnix: synced, SegmentCount: count}, nil
-}
-
-func isNoSuchTable(err error) bool {
-	if err == nil || errors.Is(err, sql.ErrNoRows) {
-		return false
-	}
-	msg := err.Error()
-	return len(msg) >= 13 && (contains(msg, "no such table"))
-}
-
-func contains(s, sub string) bool {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
-	}
-	return false
 }

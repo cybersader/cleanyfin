@@ -7,11 +7,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/cybersader/cleanyfin/server/internal/store"
 )
+
+// upstreamMCFHeaderRE matches the container preamble required by delight-im/MovieContentFilter Mcf.php.
+var upstreamMCFHeaderRE = regexp.MustCompile(`^WEBVTT Movie ?Content ?Filter 1\.1\.0\n\nNOTE\nSTART 00:00:00\.000\nEND \d{2}:\d{2}:\d{2}\.\d{3}\n\n`)
 
 func TestExportMCFAndEDLAndReadOnlyMirror(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "hub.db"))
@@ -52,7 +56,7 @@ func TestExportMCFAndEDLAndReadOnlyMirror(t *testing.T) {
 	opts.ReadOnly = true
 	h := New(st, slog.New(slog.NewTextHandler(io.Discard, nil)), opts)
 
-	// 1. Default MCF export includes approved only (s1, s2), never pending (s3).
+	// 1. Default MCF export emits upstream MovieContentFilter 1.1.0 with approved segments only.
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/segments/export?fp="+fp+"&format=mcf", nil))
 	if rec.Code != http.StatusOK {
@@ -65,14 +69,26 @@ func TestExportMCFAndEDLAndReadOnlyMirror(t *testing.T) {
 		t.Fatalf("mcf content-disposition = %q", cd)
 	}
 	body := rec.Body.String()
-	if !strings.HasPrefix(body, "WEBVTT\n\n") || !strings.Contains(body, "00:00:12.345 --> 00:00:15.678\ncategory=profanity severity=3 action=mute") {
-		t.Fatalf("unexpected mcf body:\n%s", body)
+	if !upstreamMCFHeaderRE.MatchString(body) {
+		t.Fatalf("mcf missing upstream 1.1.0 header:\n%s", body)
 	}
-	if strings.Contains(body, "substance_use") {
-		t.Fatalf("pending segment leaked into default export:\n%s", body)
+	if !strings.Contains(body, "END 00:10:00.000\n\n") ||
+		!strings.Contains(body, "00:00:12.345 --> 00:00:15.678\nlanguage=high=audio\n\n") ||
+		!strings.Contains(body, "00:01:00.000 --> 00:01:15.000\nviolence=medium=both\n\n") {
+		t.Fatalf("unexpected mcf cues:\n%s", body)
+	}
+	if strings.Contains(body, "drugs") {
+		t.Fatalf("pending/mark segment leaked into MCF export:\n%s", body)
 	}
 
-	// 2. EDL export with includePending=true includes all 3 in strict 3-column Kodi format.
+	// Informational "mark" segments are omitted from MCF even when includePending=true.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/segments/export?fp="+fp+"&format=mcf&includePending=true", nil))
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "drugs") {
+		t.Fatalf("mark segment should be omitted from MCF: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 2. EDL export with includePending=true includes all 3 in strict 3-column Kodi/MPlayer format.
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/segments/export?fp="+fp+"&format=edl&includePending=true", nil))
 	if rec.Code != http.StatusOK {
@@ -97,7 +113,14 @@ func TestExportMCFAndEDLAndReadOnlyMirror(t *testing.T) {
 		}
 	}
 
-	// 4. ReadOnly mirror refuses every POST write route with 405 Method Not Allowed.
+	// 4. ReadOnly CORS preflight advertises GET, OPTIONS only (no POST).
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodOptions, "/api/v1/segments", nil))
+	if rec.Code != http.StatusNoContent || rec.Header().Get("Access-Control-Allow-Methods") != "GET, OPTIONS" {
+		t.Fatalf("read-only CORS preflight code=%d allow=%q", rec.Code, rec.Header().Get("Access-Control-Allow-Methods"))
+	}
+
+	// 5. ReadOnly mirror refuses every POST write route with 405 Method Not Allowed.
 	for _, path := range []string{
 		"/api/v1/segments",
 		"/api/v1/segments/" + s1.ID + "/vote",

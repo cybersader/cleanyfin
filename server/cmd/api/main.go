@@ -194,6 +194,9 @@ func main() {
 	if cfg.API.CORSOrigin == "*" {
 		logger.Warn("CORS allows any origin; set CLEANYFIN_CORS_ORIGIN to the marking PWA origin in production")
 	}
+	if cfg.API.ReadOnly && len(cfg.ModeratorIDs) > 0 {
+		logger.Warn("CLEANYFIN_MODERATOR_KEYS is ignored when CLEANYFIN_READ_ONLY=true")
+	}
 	if !cfg.API.ReadOnly && len(cfg.ModeratorIDs) == 0 {
 		logger.Warn("no moderators configured (CLEANYFIN_MODERATOR_KEYS): submissions stay pending and default lookups serve nothing until a moderator approves them")
 	}

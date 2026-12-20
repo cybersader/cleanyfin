@@ -14,11 +14,16 @@ import (
 	"github.com/cybersader/cleanyfin/server/internal/store"
 )
 
-const maxMirrorPageBytes = 16 << 20
+const (
+	maxMirrorPageBytes = 16 << 20
+	maxMirrorSegments  = 2_000_000
+)
 
 type dumpPage struct {
-	Segments   []store.Segment `json:"segments"`
-	NextCursor string          `json:"nextCursor"`
+	Count      *int             `json:"count"`
+	Limit      *int             `json:"limit"`
+	Segments   *[]store.Segment `json:"segments"`
+	NextCursor string           `json:"nextCursor"`
 }
 
 func syncMirror(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
@@ -30,6 +35,8 @@ func syncMirror(args []string, stdout, stderr io.Writer, getenv func(string) str
 	pageLimit := fs.Int("limit", store.MaxDumpPageSize, "segments per dump page (1-1000)")
 	maxPages := fs.Int("max-pages", 5000, "maximum dump pages before aborting")
 	timeout := fs.Duration("timeout", 30*time.Second, "per-request HTTP timeout")
+	force := fs.Bool("force", false, "allow overwriting an existing non-mirror hub database")
+	allowEmpty := fs.Bool("allow-empty", false, "allow replacing a non-empty mirror with 0 segments")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -53,7 +60,7 @@ func syncMirror(args []string, stdout, stderr io.Writer, getenv func(string) str
 		return 2
 	}
 
-	client := &http.Client{Timeout: *timeout}
+	client := newMirrorHTTPClient(*timeout, parsedBase)
 	all, pages, err := fetchAllDumpPages(context.Background(), client, baseURL, *pageLimit, *maxPages)
 	if err != nil {
 		fmt.Fprintln(stderr, "sync-mirror:", err)
@@ -67,12 +74,31 @@ func syncMirror(args []string, stdout, stderr io.Writer, getenv func(string) str
 	}
 	defer st.Close()
 
-	if err := st.ReplaceMirrorSegments(context.Background(), baseURL, all); err != nil {
+	opts := store.MirrorReplaceOptions{Force: *force, AllowEmpty: *allowEmpty}
+	if err := st.ReplaceMirrorSegments(context.Background(), baseURL, all, opts); err != nil {
 		fmt.Fprintln(stderr, "sync-mirror: commit:", err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "synced %d segments from %s into %s (%d pages)\n", len(all), baseURL, *dbPath, pages)
 	return 0
+}
+
+func newMirrorHTTPClient(timeout time.Duration, origin *url.URL) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("too many redirects")
+			}
+			if origin.Scheme == "https" && req.URL.Scheme != "https" {
+				return fmt.Errorf("refusing redirect downgrade from https to %s", req.URL.Scheme)
+			}
+			if !strings.EqualFold(req.URL.Host, origin.Host) {
+				return fmt.Errorf("refusing cross-host redirect to %s", req.URL.Host)
+			}
+			return nil
+		},
+	}
 }
 
 func fetchAllDumpPages(ctx context.Context, client *http.Client, baseURL string, limit, maxPages int) ([]store.Segment, int, error) {
@@ -116,7 +142,18 @@ func fetchAllDumpPages(ctx context.Context, client *http.Client, baseURL string,
 		if err := json.Unmarshal(body, &page); err != nil {
 			return nil, pages, fmt.Errorf("page %d decode: %w", pages, err)
 		}
-		for _, seg := range page.Segments {
+		if page.Count == nil || page.Limit == nil || page.Segments == nil {
+			return nil, pages, fmt.Errorf("page %d: response is not a cleanyfin dump page (missing count/limit/segments)", pages)
+		}
+		segs := *page.Segments
+		if *page.Count != len(segs) || *page.Count < 0 || *page.Limit < 1 || *page.Count > *page.Limit || len(segs) > limit {
+			return nil, pages, fmt.Errorf("page %d: inconsistent page bounds (count=%d len=%d limit=%d requested=%d)",
+				pages, *page.Count, len(segs), *page.Limit, limit)
+		}
+		if len(all)+len(segs) > maxMirrorSegments {
+			return nil, pages, fmt.Errorf("page %d: exceeded maximum mirror segment count (%d)", pages, maxMirrorSegments)
+		}
+		for _, seg := range segs {
 			if seenIDs[seg.ID] {
 				return nil, pages, fmt.Errorf("page %d: duplicate segment id %q", pages, seg.ID)
 			}

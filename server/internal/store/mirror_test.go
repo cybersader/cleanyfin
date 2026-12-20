@@ -34,7 +34,7 @@ func TestReplaceMirrorSegmentsAtomicAndQueryableByHash(t *testing.T) {
 		},
 	}
 
-	if err := st.ReplaceMirrorSegments(context.Background(), "https://hub.example", good); err != nil {
+	if err := st.ReplaceMirrorSegments(context.Background(), "https://hub.example", good, MirrorReplaceOptions{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -55,21 +55,71 @@ func TestReplaceMirrorSegmentsAtomicAndQueryableByHash(t *testing.T) {
 		t.Fatalf("mirror info = %+v, err=%v", meta, err)
 	}
 
-	// An invalid batch must fail without touching the existing mirrored data.
-	bad := []Segment{
-		good[0],
-		{
+	// An invalid batch (bad fp, span > 20%, bad submitter key) must fail without touching mirror data.
+	invalidBatches := [][]Segment{
+		{good[0], {
 			ID: "00000000000000000000000000000003", Fingerprint: "not-a-fp",
 			DurationMs: 600_000, StartMs: 1_000, EndMs: 2_000,
 			Category: "profanity", Severity: 1, Action: "mute",
 			SubmitterID: "ed25519:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Status: StatusApproved,
-		},
+		}},
+		{{
+			ID: "00000000000000000000000000000004", Fingerprint: fp,
+			DurationMs: 100_000, StartMs: 0, EndMs: 50_000, // 50% > 20% cap
+			Category: "violence", Severity: 2, Action: "skip",
+			SubmitterID: "ed25519:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Status: StatusApproved,
+		}},
+		{{
+			ID: "00000000000000000000000000000005", Fingerprint: fp,
+			DurationMs: 600_000, StartMs: 1_000, EndMs: 2_000,
+			Category: "profanity", Severity: 1, Action: "mute",
+			SubmitterID: "not-a-key-id", Status: StatusApproved,
+		}},
 	}
-	if err := st.ReplaceMirrorSegments(context.Background(), "https://hub.example", bad); !errors.Is(err, ErrInvalidMirrorSegment) {
-		t.Fatalf("expected ErrInvalidMirrorSegment, got %v", err)
+	for i, batch := range invalidBatches {
+		if err := st.ReplaceMirrorSegments(context.Background(), "https://hub.example", batch, MirrorReplaceOptions{}); !errors.Is(err, ErrInvalidMirrorSegment) {
+			t.Fatalf("case %d: expected ErrInvalidMirrorSegment, got %v", i, err)
+		}
 	}
 	stillThere, err := st.SegmentsByFingerprint(context.Background(), fp, false)
 	if err != nil || len(stillThere) != 1 {
 		t.Fatalf("mirror data lost after failed sync: %+v, err=%v", stillThere, err)
+	}
+
+	// Empty sync against a non-empty mirror is refused unless AllowEmpty is explicitly set.
+	if err := st.ReplaceMirrorSegments(context.Background(), "https://hub.example", nil, MirrorReplaceOptions{}); !errors.Is(err, ErrEmptyMirrorSync) {
+		t.Fatalf("expected ErrEmptyMirrorSync, got %v", err)
+	}
+	if err := st.ReplaceMirrorSegments(context.Background(), "https://hub.example", nil, MirrorReplaceOptions{AllowEmpty: true}); err != nil {
+		t.Fatalf("AllowEmpty should clear mirror, got %v", err)
+	}
+}
+
+func TestReplaceMirrorRefusesLiveHubDBUnlessForce(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "live-hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if _, err := st.InsertSegment(context.Background(), Segment{
+		Fingerprint: "osh:abcdef0123456789", DurationMs: 600_000, StartMs: 1_000, EndMs: 2_000,
+		Category: "profanity", Severity: 1, Action: "mute",
+		SubmitterID: "ed25519:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	incoming := []Segment{{
+		ID: "00000000000000000000000000000009", Fingerprint: "osh:abcdef0123456789",
+		DurationMs: 600_000, StartMs: 5_000, EndMs: 6_000,
+		Category: "profanity", Severity: 2, Action: "mute",
+		SubmitterID: "ed25519:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Status: StatusApproved,
+	}}
+	if err := st.ReplaceMirrorSegments(context.Background(), "https://hub.example", incoming, MirrorReplaceOptions{}); !errors.Is(err, ErrNotAMirrorDB) {
+		t.Fatalf("expected ErrNotAMirrorDB on live hub DB, got %v", err)
+	}
+	if err := st.ReplaceMirrorSegments(context.Background(), "https://hub.example", incoming, MirrorReplaceOptions{Force: true}); err != nil {
+		t.Fatalf("Force should permit overwrite, got %v", err)
 	}
 }

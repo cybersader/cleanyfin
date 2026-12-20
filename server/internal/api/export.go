@@ -9,8 +9,8 @@ import (
 )
 
 // exportSegments serves approved (or opt-in pending) segments for one release
-// fingerprint as standard MovieContentFilter (.mcf / WebVTT) or Kodi/mpv (.edl).
-// Metadata-only (R01): timestamps and taxonomy labels only.
+// fingerprint as upstream MovieContentFilter (.mcf, WEBVTT MovieContentFilter 1.1.0)
+// or Kodi/MPlayer 3-column (.edl). Metadata-only (R01): timestamps and taxonomy only.
 func (a *API) exportSegments(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	fp := q.Get("fp")
@@ -18,7 +18,7 @@ func (a *API) exportSegments(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "missing required query param 'fp' (release fingerprint)")
 		return
 	}
-	if !fingerprintRE.MatchString(fp) {
+	if !store.ValidFingerprint(fp) {
 		writeErr(w, http.StatusBadRequest, "fp must be osh:<16 hex> or jf:<32 hex>")
 		return
 	}
@@ -52,11 +52,12 @@ func (a *API) exportSegments(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(FormatMCF(segs, fp)))
+	_, _ = w.Write([]byte(FormatMCF(segs)))
 }
 
-// FormatEDL renders segments in strict 3-column Kodi/MPlayer/mpv EDL format
-// (start_sec\tend_sec\taction where 0=skip/cut, 1=mute, 2=scene marker).
+// FormatEDL renders segments in strict 3-column Kodi/MPlayer EDL format
+// (start_sec\tend_sec\taction where 0=cut/skip, 1=mute, 2=scene marker).
+// Note: mpv uses its own "# mpv EDL v0" format, not Kodi 3-column EDL.
 func FormatEDL(segs []store.Segment) string {
 	var sb strings.Builder
 	for _, s := range segs {
@@ -72,21 +73,73 @@ func FormatEDL(segs []store.Segment) string {
 	return sb.String()
 }
 
-// FormatMCF renders segments in WebVTT-based MovieContentFilter (.mcf) format.
-func FormatMCF(segs []store.Segment, label string) string {
-	var sb strings.Builder
-	sb.WriteString("WEBVTT\n\n")
-	sb.WriteString("NOTE Cleanyfin metadata-only filter export (timestamps and taxonomy only)")
-	if clean := strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(label)); clean != "" {
-		sb.WriteString(": ")
-		sb.WriteString(clean)
+// FormatMCF renders segments in upstream MovieContentFilter 1.1.0 container
+// format (WEBVTT MovieContentFilter 1.1.0 + NOTE START/END header + cues in
+// category=severity=channel form). Informational "mark" entries are omitted
+// from actionable filter cues because upstream MCF has no non-filtering action.
+func FormatMCF(segs []store.Segment) string {
+	var maxEnd int64
+	for _, s := range segs {
+		if s.DurationMs > maxEnd {
+			maxEnd = s.DurationMs
+		}
+		if s.EndMs > maxEnd {
+			maxEnd = s.EndMs
+		}
 	}
-	sb.WriteString("\n\n")
-	for i, s := range segs {
-		fmt.Fprintf(&sb, "%d\n%s --> %s\ncategory=%s severity=%d action=%s\n\n",
-			i+1, formatVTTTime(s.StartMs), formatVTTTime(s.EndMs), s.Category, s.Severity, s.Action)
+
+	var sb strings.Builder
+	sb.WriteString("WEBVTT MovieContentFilter 1.1.0\n\n")
+	fmt.Fprintf(&sb, "NOTE\nSTART %s\nEND %s\n\n", formatVTTTime(0), formatVTTTime(maxEnd))
+
+	for _, s := range segs {
+		if s.Action == "mark" {
+			continue
+		}
+		cat := mcfCategory(s.Category)
+		sev := mcfSeverity(s.Severity)
+		ch := "both"
+		if s.Action == "mute" {
+			ch = "audio"
+		}
+		fmt.Fprintf(&sb, "%s --> %s\n%s=%s=%s\n\n",
+			formatVTTTime(s.StartMs), formatVTTTime(s.EndMs), cat, sev, ch)
 	}
 	return sb.String()
+}
+
+func mcfCategory(cat string) string {
+	switch cat {
+	case "profanity":
+		return "language"
+	case "sexual_dialogue", "sex_scene":
+		return "sex"
+	case "nudity":
+		return "nudity"
+	case "violence":
+		return "violence"
+	case "gore":
+		return "gore"
+	case "disturbing":
+		return "horror"
+	case "substance_use":
+		return "drugs"
+	case "crude":
+		return "crude"
+	default:
+		return "other"
+	}
+}
+
+func mcfSeverity(sev int) string {
+	switch {
+	case sev <= 1:
+		return "low"
+	case sev == 2:
+		return "medium"
+	default:
+		return "high"
+	}
 }
 
 func formatVTTTime(ms int64) string {
