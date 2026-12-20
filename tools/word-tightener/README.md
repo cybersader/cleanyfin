@@ -2,7 +2,7 @@
 
 Tightens whole-cue subtitle profanity windows (typically 2-4 seconds) down to exact spoken-word boundaries (~300-450 ms) by running `faster-whisper` (`large-v3-turbo`, `word_timestamps=True`) **only on `+/-2.5s` audio slices around flagged subtitle cues** instead of transcribing a full 2-hour film.
 
-Outputs metadata-only `.mcf` and Kodi/mpv `.edl` files (timestamps + taxonomy only, never subtitle dialogue text — R01) that import straight into `/cleanyfin/review` (**Import or export .mcf / .edl**).
+Outputs metadata-only upstream MovieContentFilter 1.1.0 `.mcf` and Kodi/MPlayer `.edl` files (timestamps + taxonomy only, never subtitle dialogue text — R01) that import straight into `/cleanyfin/review` (**Import or export .mcf / .edl**).
 
 ## Usage
 

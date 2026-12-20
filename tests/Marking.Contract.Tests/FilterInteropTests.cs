@@ -38,13 +38,16 @@ public sealed class FilterInteropTests
             MakeMark("mark:3", 3_661_005, 3_665_200, "substance_use", 1, "mark"),
         };
 
-        var mcf = FilterInterop.ExportMcf(marks, "Example Movie");
-        Assert.StartsWith("WEBVTT", mcf);
+        var mcf = FilterInterop.ExportMcf(marks, durationMs: 3_700_000);
+        Assert.StartsWith("WEBVTT MovieContentFilter 1.1.0\n\nNOTE\nSTART 00:00:00.000\nEND 01:01:40.000\n\n", mcf);
+        Assert.Contains("00:00:12.345 --> 00:00:15.678\nlanguage=high=audio\n\n", mcf);
+        Assert.Contains("00:12:34.000 --> 00:12:40.500\nviolence=medium=both\n\n", mcf);
+        Assert.DoesNotContain("drugs", mcf, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("dialogue", mcf, StringComparison.OrdinalIgnoreCase);
 
         var report = FilterInterop.Parse(mcf, "auto");
         Assert.Equal("mcf", report.Format);
-        Assert.Equal(3, report.TotalEntries);
+        Assert.Equal(2, report.TotalEntries);
         Assert.Equal(0, report.SkippedLines);
 
         Assert.Equal(12_345, report.Entries[0].StartMs);
@@ -55,11 +58,8 @@ public sealed class FilterInteropTests
 
         Assert.Equal(754_000, report.Entries[1].StartMs);
         Assert.Equal("violence", report.Entries[1].Category);
+        Assert.Equal(2, report.Entries[1].Severity);
         Assert.Equal("skip", report.Entries[1].Action);
-
-        Assert.Equal(3_661_005, report.Entries[2].StartMs);
-        Assert.Equal("substance_use", report.Entries[2].Category);
-        Assert.Equal("mark", report.Entries[2].Action);
     }
 
     [Fact]
@@ -95,7 +95,7 @@ public sealed class FilterInteropTests
         Assert.Equal(1, skippedUnknown.SkippedLines);
 
         const string edl = """
-            # Kodi/mpv EDL
+            # Kodi/MPlayer EDL
             12.345 15.000 1
             120.500 135.250 0
             200.000 205.000 2

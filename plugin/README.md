@@ -125,7 +125,7 @@ providers for that one video with `forceOverwrite: false`, so other providers' s
 any visible movie or episode in the Jellyfin library (`GET /Cleanyfin/marking/library`), scan
 external or embedded text subtitle tracks via Jellyfin's `ISubtitleEncoder` (or load a local
 `.srt`/`.vtt` for bitmap PGS rips) with `POST /Cleanyfin/marking/items/{itemId}/subtitle-scan`,
-and import or export standard `.mcf` (WebVTT) and Kodi/mpv `.edl` filter lists
+and import or export upstream MovieContentFilter 1.1.0 `.mcf` (WebVTT) and Kodi/MPlayer `.edl` filter lists
 (`import-preview`, `import-marks`, `export`). Subtitle dialogue text stays strictly ephemeral
 in the browser preview and is never written to marks or snapshots (R01); every imported or
 subtitle-derived mark starts in `proposed`, refuses `cut`, and requires explicit human

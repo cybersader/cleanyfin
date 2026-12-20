@@ -492,7 +492,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             });
         });
 
-    /// <summary>Exports reviewed marks for one item as standard .mcf (WebVTT) or Kodi/mpv .edl.</summary>
+    /// <summary>Exports reviewed marks for one item as upstream MovieContentFilter 1.1.0 (.mcf) or Kodi/MPlayer (.edl).</summary>
     [HttpGet("items/{itemId}/export")]
     public async Task<IActionResult> Export(string itemId, [FromQuery] string format = "mcf", [FromQuery] string scope = "accepted") =>
         await Act(null, (h, user) =>
@@ -513,7 +513,8 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                     .Where(m => ItemOf(m.BindingRev) == itemId && m.IsComplete &&
                         (sc == "all" ? m.State is MarkingService.Accepted or MarkingService.Proposed : m.State == MarkingService.Accepted))
                     .ToArray();
-                var payload = fmt == "mcf" ? FilterInterop.ExportMcf(marks, video.Name) : FilterInterop.ExportEdl(marks);
+                long? durationMs = video.RunTimeTicks is > 0 ? video.RunTimeTicks.Value / 10_000 : null;
+                var payload = fmt == "mcf" ? FilterInterop.ExportMcf(marks, durationMs) : FilterInterop.ExportEdl(marks);
                 var safeName = SafeAsciiFilename(video.Name, itemId);
                 Response.Headers["Content-Disposition"] = $"attachment; filename=\"{safeName}.{fmt}\"";
                 return Content(payload, fmt == "mcf" ? "text/vtt; charset=utf-8" : "text/plain; charset=utf-8");

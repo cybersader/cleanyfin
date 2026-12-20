@@ -24,7 +24,7 @@ public sealed record FilterImportReport(
     ImmutableArray<ImportedFilterEntry> Entries);
 
 /// <summary>
-/// Pure import and export for MovieContentFilter (.mcf / WebVTT) and Kodi/MPlayer/mpv (.edl) filter files (R11).
+/// Pure import and export for upstream MovieContentFilter 1.1.0 (.mcf / WebVTT) and Kodi/MPlayer (.edl) filter files (R11).
 /// Metadata-only timestamps and taxonomy labels; never auto-accepts or auto-publishes imported entries.
 /// </summary>
 public static partial class FilterInterop
@@ -240,8 +240,9 @@ public static partial class FilterInterop
     }
 
     /// <summary>
-    /// Exports marks to standard Kodi/MPlayer/mpv EDL (<c>start_sec\tend_sec\taction</c>).
-    /// Strictly uses the 3-column numeric format so every Kodi/mpv parser accepts it without comment hiccups.
+    /// Exports marks to standard 3-column Kodi/MPlayer EDL (<c>start_sec\tend_sec\taction</c>).
+    /// Strictly uses the 3-column numeric format so Kodi/MPlayer parsers accept it without comment hiccups
+    /// (mpv uses its own <c># mpv EDL v0</c> format, rendered by <c>MpvEdlRenderer</c>).
     /// </summary>
     public static string ExportEdl(IEnumerable<Mark> marks)
     {
@@ -261,33 +262,58 @@ public static partial class FilterInterop
     }
 
     /// <summary>
-    /// Exports marks to WebVTT-based MovieContentFilter (.mcf) format with metadata-only category/severity/action cues.
-    /// Round-trips <c>skip</c>, <c>mute</c>, and <c>mark</c> losslessly through <see cref="ParseMcf"/> (<c>cut</c> imports
-    /// back as <c>skip</c> because imported files are not frame-qualified zero-leak cuts).
+    /// Exports actionable marks to upstream MovieContentFilter 1.1.0 (<c>WEBVTT MovieContentFilter 1.1.0</c>,
+    /// <c>NOTE START/END</c>, cues in <c>category=severity=channel</c> form). Informational <c>mark</c> entries
+    /// are omitted because upstream MCF has no non-filtering action; <c>skip</c>/<c>cut</c> emit <c>both</c>
+    /// and <c>mute</c> emits <c>audio</c>.
     /// </summary>
-    public static string ExportMcf(IEnumerable<Mark> marks, string? title = null)
+    public static string ExportMcf(IEnumerable<Mark> marks, long? durationMs = null)
     {
-        var sb = new StringBuilder();
-        sb.Append("WEBVTT\n\n");
-        sb.Append("NOTE Cleanyfin metadata-only filter export (timestamps and taxonomy only)");
-        if (!string.IsNullOrWhiteSpace(title))
-            sb.Append(": ").Append(title.Replace('\r', ' ').Replace('\n', ' ').Trim());
-        sb.Append("\n\n");
-
-        int idx = 0;
-        foreach (var m in marks.Where(m => m.IsComplete).OrderBy(m => m.StartMs).ThenBy(m => m.EndMs))
+        var ordered = marks.Where(m => m.IsComplete).OrderBy(m => m.StartMs).ThenBy(m => m.EndMs).ToArray();
+        long maxEnd = durationMs is > 0 ? durationMs.Value : 0;
+        foreach (var m in ordered)
         {
-            idx++;
-            sb.Append(idx.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            if (m.EndMs > maxEnd)
+                maxEnd = m.EndMs;
+        }
+
+        var sb = new StringBuilder();
+        sb.Append("WEBVTT MovieContentFilter 1.1.0\n\n");
+        sb.Append("NOTE\nSTART ").Append(FormatVttTimestamp(0))
+          .Append("\nEND ").Append(FormatVttTimestamp(maxEnd)).Append("\n\n");
+
+        foreach (var m in ordered)
+        {
+            if (m.Action == "mark")
+                continue;
+            var cat = ToMcfCategory(m.Category!);
+            var sev = ToMcfSeverity(m.Severity!.Value);
+            var ch = m.Action == "mute" ? "audio" : "both";
             sb.Append(FormatVttTimestamp(m.StartMs)).Append(" --> ").Append(FormatVttTimestamp(m.EndMs)).Append('\n');
-            sb.AppendFormat(CultureInfo.InvariantCulture, "category={0} severity={1} action={2}",
-                m.Category, m.Severity!.Value, m.Action);
-            if (!string.IsNullOrWhiteSpace(m.Subcategory))
-                sb.Append(" subcategory=").Append(m.Subcategory);
-            sb.Append("\n\n");
+            sb.Append(cat).Append('=').Append(sev).Append('=').Append(ch).Append("\n\n");
         }
         return sb.ToString();
     }
+
+    private static string ToMcfCategory(string category) => category switch
+    {
+        "profanity" => "language",
+        "sexual_dialogue" or "sex_scene" => "sex",
+        "nudity" => "nudity",
+        "violence" => "violence",
+        "gore" => "gore",
+        "disturbing" => "horror",
+        "substance_use" => "drugs",
+        "crude" => "crude",
+        _ => "other",
+    };
+
+    private static string ToMcfSeverity(int severity) => severity switch
+    {
+        <= 1 => "low",
+        2 => "medium",
+        _ => "high",
+    };
 
     private static (string? Category, int Severity, string Action, string? Subcategory) ParseMetadata(
         string text, string? defaultCategory, int defaultSeverity, string defaultAction)
@@ -373,7 +399,7 @@ public static partial class FilterInterop
     private static string? MapAction(string token) => token.ToLowerInvariant() switch
     {
         "mute" or "audio" or "silence" => "mute",
-        "skip" or "cut" or "video" or "blank" => "skip",
+        "skip" or "cut" or "video" or "both" or "blank" => "skip",
         "mark" or "flag" or "warn" => "mark",
         _ => null,
     };

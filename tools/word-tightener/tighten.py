@@ -6,8 +6,8 @@ with a Scunthorpe-safe severity lexicon, and optionally runs faster-whisper (lar
 word_timestamps=True) ONLY on +/-2.5s audio slices around flagged cues to tighten 3-second subtitle
 windows down to exact spoken-word bounds (~45 ms pad).
 
-Outputs metadata-only MovieContentFilter (.mcf) and/or Kodi/mpv (.edl) files ready to import into
-/cleanyfin/review or play directly in Kodi/mpv. Never persists subtitle dialogue text in outputs.
+Outputs metadata-only MovieContentFilter 1.1.0 (.mcf) and/or Kodi/MPlayer (.edl) files ready to import into
+/cleanyfin/review or play directly in Kodi/MPlayer. Never persists subtitle dialogue text in outputs.
 """
 
 from __future__ import annotations
@@ -292,18 +292,45 @@ def format_vtt_ts(ms: int) -> str:
     return f"{h:02d}:{m:02d}:{s:02d}.{rem:03d}"
 
 
-def export_mcf(spans: Sequence[TightenedSpan], title: str | None = None) -> str:
-    lines = ["WEBVTT", ""]
-    note = "NOTE Cleanyfin metadata-only filter export (timestamps and taxonomy only)"
-    if title:
-        clean_title = WS_RE.sub(" ", title.replace("\r", " ").replace("\n", " ")).strip()
-        if clean_title:
-            note += f": {clean_title}"
-    lines.extend([note, ""])
-    for idx, sp in enumerate(spans, 1):
-        lines.append(str(idx))
+def _mcf_category(category: str) -> str:
+    return {
+        "profanity": "language",
+        "sexual_dialogue": "sex",
+        "sex_scene": "sex",
+        "nudity": "nudity",
+        "violence": "violence",
+        "gore": "gore",
+        "disturbing": "horror",
+        "substance_use": "drugs",
+        "crude": "crude",
+    }.get(category, "other")
+
+
+def _mcf_severity(severity: int) -> str:
+    if severity <= 1:
+        return "low"
+    if severity == 2:
+        return "medium"
+    return "high"
+
+
+def export_mcf(spans: Sequence[TightenedSpan], title: str | None = None, duration_ms: int | None = None) -> str:
+    _ = title  # Upstream MCF 1.1.0 NOTE header holds strictly START/END bounds.
+    max_end = max([duration_ms or 0, *(sp.end_ms for sp in spans)], default=0)
+    lines = [
+        "WEBVTT MovieContentFilter 1.1.0",
+        "",
+        "NOTE",
+        f"START {format_vtt_ts(0)}",
+        f"END {format_vtt_ts(max_end)}",
+        "",
+    ]
+    for sp in spans:
+        if sp.action == "mark":
+            continue
+        channel = "audio" if sp.action == "mute" else "both"
         lines.append(f"{format_vtt_ts(sp.start_ms)} --> {format_vtt_ts(sp.end_ms)}")
-        lines.append(f"category={sp.category} severity={sp.severity} action={sp.action}")
+        lines.append(f"{_mcf_category(sp.category)}={_mcf_severity(sp.severity)}={channel}")
         lines.append("")
     return "\n".join(lines) + "\n"
 

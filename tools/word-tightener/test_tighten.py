@@ -111,9 +111,8 @@ What the f***ing hell is that s**t?
             ])
             self.assertEqual(rc, 0)
             mcf_text = mcf.read_text(encoding="utf-8")
-            self.assertIn("WEBVTT", mcf_text)
-            self.assertIn("00:00:09.850 --> 00:00:12.150", mcf_text)
-            self.assertIn("category=profanity severity=2 action=mute", mcf_text)
+            self.assertTrue(mcf_text.startswith("WEBVTT MovieContentFilter 1.1.0\n\nNOTE\nSTART 00:00:00.000\nEND 00:00:12.150\n\n"))
+            self.assertIn("00:00:09.850 --> 00:00:12.150\nlanguage=medium=audio\n", mcf_text)
             # Metadata-only (R01): dialogue text never appears in exported files!
             self.assertNotIn("bullshit", mcf_text.lower())
 
