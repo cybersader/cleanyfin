@@ -21,6 +21,17 @@
     <button id="signOutBtn" class="ghost small" data-needs-login hidden>Sign out</button>
   </header>
 
+  <aside id="handoffBanner" class="handoff" role="status" hidden>
+    <div class="handoff-copy">
+      <p id="handoffText" class="handoff-title"></p>
+      <p id="handoffSub" class="hint"></p>
+    </div>
+    <div class="handoff-actions">
+      <button id="handoffOpen" class="primary small">Open editor</button>
+      <button id="handoffDismiss" class="ghost small">Not now</button>
+    </div>
+  </aside>
+
   <form id="login" class="card login" hidden>
     <div class="login-head">
       <img src="assets/icon.svg" alt="" width="40" height="40" />

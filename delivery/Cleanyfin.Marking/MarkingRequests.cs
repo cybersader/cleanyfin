@@ -32,6 +32,8 @@ public sealed record FilterImportPreviewRequest(string Content, string? Format);
 /// <summary>Batch creation of proposed marks from human-vetted imported .mcf or .edl entries.</summary>
 public sealed record FilterImportMarksRequest(string Format, ImmutableArray<MarkEdit> Marks);
 
+public sealed record QuickCaptureRequest(string? DeviceId, string? DeviceName, string? Category, string Mode);
+
 /// <summary>
 /// Strict, closed request bodies for a household store's HTTP surface (slice 2). They carry values only: never an
 /// actor, author, role or state. Who is acting always comes from the authenticated caller, so a body cannot claim
@@ -130,6 +132,35 @@ public static class MarkingRequests
             }).ToImmutableArray();
             return new FilterImportMarksRequest(fmt, items);
         });
+
+    private static readonly string[] QuickCaptureCategories = [.. CoreCategories.Quick, .. CoreCategories.All];
+
+    /// <summary>Parses a server-side TV quick-capture request. An empty body defaults to <c>mode = "both"</c>.</summary>
+    public static MarkingResult<QuickCaptureRequest> ParseQuickCapture(ReadOnlyMemory<byte> utf8)
+    {
+        if (utf8.IsEmpty)
+            return MarkingResult<QuickCaptureRequest>.Allow(new(null, null, null, "both"));
+        return Bounded(utf8, root =>
+        {
+            var f = Object(root, "?deviceId", "?deviceName", "?category", "?mode");
+            var deviceId = OptionalTextOrEmpty(f, "deviceId", 128);
+            var deviceName = OptionalTextOrEmpty(f, "deviceName", 128);
+            var category = Optional(f, "category") is { } c ? OneOf(c, QuickCaptureCategories, MarkingRefusal.UnknownCategory) : null;
+            var mode = Optional(f, "mode") is { } m ? OneOf(m, ["mark", "handoff", "both"]) : "both";
+            return new QuickCaptureRequest(deviceId, deviceName, category, mode);
+        });
+    }
+
+    private static string? OptionalTextOrEmpty(Dictionary<string, System.Text.Json.JsonElement> f, string key, int maxLen)
+    {
+        if (Optional(f, key) is not { } el)
+            return null;
+        Check(el.ValueKind == System.Text.Json.JsonValueKind.String, MarkingRefusal.InvalidValue);
+        var s = el.GetString()!;
+        Check(s.Length <= maxLen, MarkingRefusal.LimitExceeded);
+        var trimmed = s.Trim();
+        return trimmed.Length == 0 ? null : trimmed;
+    }
 
     private static MarkEdit ReadEdit(Dictionary<string, System.Text.Json.JsonElement> f) => new(
         Integer(f["startMs"], 0), Integer(f["endMs"], 1),

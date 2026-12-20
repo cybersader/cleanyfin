@@ -22,6 +22,7 @@ using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.MediaSegments;
 using MediaBrowser.Controller.Net;
+using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Entities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -41,7 +42,8 @@ namespace Jellyfin.Plugin.Cleanyfin.Marking;
 public sealed class MarkingController(IAuthorizationContext auth, ILibraryManager? library = null,
     IMediaSegmentManager? segments = null, ILogger<MarkingController>? logger = null,
     ISubtitleEncoder? subtitleEncoder = null, IHttpClientFactory? httpClientFactory = null,
-    HubSigningKeys? signingKeys = null) : ControllerBase
+    HubSigningKeys? signingKeys = null, ISessionManager? sessionManager = null,
+    TvHandoffStore? handoffStore = null) : ControllerBase
 {
     internal Func<PluginConfiguration?>? ConfigurationOverride { get; init; }
     internal Func<DateTimeOffset>? ClockOverride { get; init; }
@@ -181,6 +183,165 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                 ? Json(new JsonObject { ["status"] = "stored", ["ref"] = capture.Ref }, 201)
                 : Refuse(added.Reason!.Value);
         });
+    });
+
+    /// <summary>
+    /// Server-side TV remote quick-mark and/or TV-to-phone handoff. Resolves the signed-in user's active playing
+    /// session via <see cref="ISessionManager"/> (strict C-11 disambiguation; never guesses across devices), stores an
+    /// honest <c>capture-v1</c> with a 2-second deterministic dedupe ref, and optionally records a 3-minute per-user
+    /// handoff intent so opening Cleanyfin on a phone jumps straight to the captured moment.
+    /// </summary>
+    [HttpPost("quick-capture")]
+    public async Task<IActionResult> QuickCapturePost() => await Act(await Body(), (h, user, body) =>
+    {
+        var parsed = MarkingRequests.ParseQuickCapture(body);
+        if (!parsed.Accepted)
+            return Refuse(parsed.Reason!.Value);
+        var req = parsed.Value!;
+        var now = (ClockOverride ?? (() => DateTimeOffset.UtcNow))().ToUniversalTime();
+        var store = handoffStore ?? HttpContext.RequestServices?.GetService(typeof(TvHandoffStore)) as TvHandoffStore;
+        if (store is not null && !store.TryAllowRate(user, now))
+            return Refuse("RateLimited", 429);
+
+        var mgr = sessionManager ?? HttpContext.RequestServices?.GetService(typeof(ISessionManager)) as ISessionManager;
+        if (mgr is null)
+            return Refuse("SessionManagerUnavailable", 503);
+
+        var snapshots = mgr.Sessions
+            .Where(s => s.NowPlayingItem is not null && s.UserId == user)
+            .Select(s =>
+            {
+                var itemId = s.NowPlayingItem!.Id.ToString("N");
+                var posMs = s.PlayState?.PositionTicks is { } pt && pt > 0 ? pt / TimeSpan.TicksPerMillisecond : 0L;
+                var runtimeMs = s.NowPlayingItem.RunTimeTicks is { } rt && rt > 0 ? rt / TimeSpan.TicksPerMillisecond : 0L;
+                DateTimeOffset? checkIn = s.LastPlaybackCheckIn == default
+                    ? null
+                    : new DateTimeOffset(DateTime.SpecifyKind(s.LastPlaybackCheckIn, DateTimeKind.Utc));
+                return new PlayingSessionSnapshot(
+                    s.Id ?? string.Empty,
+                    s.UserId,
+                    s.DeviceId ?? string.Empty,
+                    s.DeviceName ?? string.Empty,
+                    itemId,
+                    itemId,
+                    posMs,
+                    runtimeMs,
+                    s.PlayState?.IsPaused ?? false,
+                    checkIn);
+            })
+            .ToArray();
+
+        var actor = "jf:user:" + user.ToString("N");
+        var plan = QuickCapture.SelectAndBuild(snapshots, user, actor, h.ServerRef, req, now);
+        if (plan.Refusal is not null || plan.Session is null || plan.Capture is null)
+            return Refuse(plan.Refusal ?? "NoActiveSession", plan.StatusCode);
+
+        var itemId = plan.Session.ItemId;
+        if (h.IsFilteredPointer(itemId))
+            return Refuse("FilteredItemNotSupported", 422);
+        if (h.Visible(itemId, user) is not { } video)
+            return Refuse("UnknownItem", 404);
+
+        string status = "handoff-only";
+        int httpStatus = 200;
+        string? storedRef = null;
+        long resolvedAtMs = plan.AtMs;
+
+        if (req.Mode is "mark" or "both")
+        {
+            var capture = plan.Capture;
+            var captureReply = h.Use(user, s =>
+            {
+                if (s.Store.FindCapture(capture.Ref) is { } existing)
+                {
+                    if (existing.Author != s.Actor || existing.Target.ItemId != capture.Target.ItemId)
+                        return Refuse(MarkingRefusal.DuplicateReference);
+                    status = "already-stored";
+                    httpStatus = 200;
+                    storedRef = existing.Ref;
+                    resolvedAtMs = existing.AtMs;
+                    return (IActionResult?)null;
+                }
+                var added = s.Service.AddCapture(capture);
+                if (!added.Accepted)
+                    return Refuse(added.Reason!.Value);
+                status = "stored";
+                httpStatus = 201;
+                storedRef = capture.Ref;
+                return null;
+            });
+            if (captureReply is not null)
+                return captureReply;
+        }
+        else if (!h.Use(user, s => s.Governance.IsMember(s.Actor)))
+        {
+            return Refuse(MarkingRefusal.UnknownMember);
+        }
+
+        DateTimeOffset? handoffExpires = null;
+        if (req.Mode is "handoff" or "both" && store is not null)
+        {
+            handoffExpires = now + TvHandoffStore.HandoffTtl;
+            store.SetHandoff(user, new TvHandoffIntent(
+                itemId,
+                resolvedAtMs,
+                storedRef,
+                string.IsNullOrWhiteSpace(plan.Session.DeviceName) ? null : plan.Session.DeviceName,
+                actor,
+                now,
+                handoffExpires.Value));
+        }
+
+        return Json(new JsonObject
+        {
+            ["status"] = status,
+            ["ref"] = storedRef,
+            ["itemId"] = itemId,
+            ["itemName"] = video.Name,
+            ["atMs"] = resolvedAtMs,
+            ["author"] = actor,
+            ["handoffActive"] = handoffExpires.HasValue,
+            ["handoffExpiresAtUnix"] = handoffExpires?.ToUnixTimeSeconds(),
+        }, httpStatus);
+    });
+
+    /// <summary>Returns this signed-in user's active TV-to-phone handoff intent, after re-verifying item visibility.</summary>
+    [HttpGet("handoff")]
+    public async Task<IActionResult> GetHandoff() => await Act(null, (h, user) =>
+    {
+        var store = handoffStore ?? HttpContext.RequestServices?.GetService(typeof(TvHandoffStore)) as TvHandoffStore;
+        var now = (ClockOverride ?? (() => DateTimeOffset.UtcNow))().ToUniversalTime();
+        var intent = store?.GetHandoff(user, now);
+        if (intent is null)
+            return Json(new JsonObject { ["active"] = false });
+
+        if (h.IsFilteredPointer(intent.ItemId) || h.Visible(intent.ItemId, user) is not { } video)
+        {
+            store?.ClearHandoff(user);
+            return Json(new JsonObject { ["active"] = false });
+        }
+
+        return Json(new JsonObject
+        {
+            ["active"] = true,
+            ["itemId"] = intent.ItemId,
+            ["itemName"] = video.Name,
+            ["atMs"] = intent.AtMs,
+            ["captureRef"] = intent.CaptureRef,
+            ["deviceName"] = intent.DeviceName,
+            ["author"] = intent.Author,
+            ["createdAtUnix"] = intent.CreatedAtUtc.ToUnixTimeSeconds(),
+            ["expiresAtUnix"] = intent.ExpiresAtUtc.ToUnixTimeSeconds(),
+        });
+    });
+
+    /// <summary>Dismisses this signed-in user's active TV-to-phone handoff banner without deleting any stored capture.</summary>
+    [HttpDelete("handoff")]
+    public async Task<IActionResult> ClearHandoff() => await Act(null, (_, user) =>
+    {
+        var store = handoffStore ?? HttpContext.RequestServices?.GetService(typeof(TvHandoffStore)) as TvHandoffStore;
+        store?.ClearHandoff(user);
+        return NoContent();
     });
 
     // ---------------- review data ----------------

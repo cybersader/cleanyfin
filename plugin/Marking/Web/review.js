@@ -17,6 +17,8 @@ const state = {
   importFormat: null, importEntries: [], importChecked: new Set(), importItemId: null,
   // Hub share in-flight lock so edition polls or selection changes cannot re-enable double submits.
   hubSharing: false,
+  // Active TV-to-phone handoff banner state and race-guard generation counter.
+  handoff: null, handoffGen: 0,
 };
 // ?measure=1 keeps frame stepping on an unmeasured browser, so the timing harness can measure it.
 const MEASURING = new URLSearchParams(location.search).get('measure') === '1';
@@ -1071,6 +1073,77 @@ $('testPlayback').addEventListener('change', async e => {
   } finally { input.disabled = false; }
 });
 
+async function applyHandoffFocus(itemId, atMs, captureRef) {
+  if (!state.detail || state.detail.item?.itemId !== itemId) return;
+  const cap = captureRef ? state.detail.captures?.find((c) => c.ref === captureRef) : null;
+  if (cap && standardMode() && state.me?.mayMark) {
+    seedFromCapture(cap, true);
+    if (!state.videoError) {
+      const preroll = Math.max(0, (cap.atMs ?? atMs ?? 0) - 4000);
+      seekMs(preroll);
+    }
+    return;
+  }
+  if (Number.isFinite(atMs) && atMs >= 0) {
+    if (state.videoError) {
+      status(`Opened from TV handoff at ${fmt(atMs, true)} (direct preview unavailable; type bounds or pick the capture).`, 'seeded');
+      return;
+    }
+    const preroll = Math.max(0, atMs - 4000);
+    if (frameNav() && state.fps) await showFrame(frameAt(preroll));
+    else seekMs(preroll);
+    status(`Jumped to ${fmt(atMs, true)} from TV handoff (4s pre-roll).`, 'seeded');
+  }
+}
+
+async function checkHandoff() {
+  if (!session() || !state.me) return;
+  const gen = state.handoffGen;
+  try {
+    const res = await marking('handoff');
+    if (gen !== state.handoffGen) return;
+    if (res.status !== 200 || !res.body?.active) {
+      state.handoff = null;
+      $('handoffBanner').hidden = true;
+      return;
+    }
+    state.handoff = res.body;
+    const title = res.body.itemName ?? 'this title';
+    $('handoffText').textContent = `Edit "${title}" at ${fmt(res.body.atMs)}?`;
+    const who = session()?.name ? `marked as ${session().name}` : 'marked on TV';
+    const from = res.body.deviceName ? ` from ${res.body.deviceName}` : '';
+    $('handoffSub').textContent = `TV handoff (${who}${from}). Your mark is saved even if you dismiss.`;
+    $('handoffBanner').hidden = false;
+  } catch { /* ignore transient offline errors */ }
+}
+
+$('handoffOpen').addEventListener('click', async () => {
+  const h = state.handoff;
+  if (!h) return;
+  const hasUnsaved = state.inMs != null || state.outMs != null || state.mark != null || state.captureRef != null;
+  if (hasUnsaved && !window.confirm(`Open "${h.itemName ?? 'TV title'}" at ${fmt(h.atMs)}? Any unsaved start/end edits on the current view will be replaced.`)) {
+    return;
+  }
+  state.handoffGen++;
+  $('handoffBanner').hidden = true;
+  state.handoff = null;
+  await marking('handoff', { method: 'DELETE' }).catch(() => null);
+  $('itemSelect').value = h.itemId;
+  await loadItem(h.itemId);
+  await applyHandoffFocus(h.itemId, Number(h.atMs), h.captureRef ?? null);
+});
+
+$('handoffDismiss').addEventListener('click', async () => {
+  state.handoffGen++;
+  $('handoffBanner').hidden = true;
+  state.handoff = null;
+  await marking('handoff', { method: 'DELETE' }).catch(() => null);
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') void checkHandoff();
+});
+
 loginForm('Browser', async () => {
   const me = await marking('me');
   if (me.status !== 200) { status(`Cannot use marking (${me.refusal ?? me.status}).`, 'refused'); return; }
@@ -1082,8 +1155,23 @@ loginForm('Browser', async () => {
   const list = items.body?.items ?? [];
   for (const it of list) $('itemSelect').append(new Option(`${it.name} (${it.captures} captures, ${it.marks} marks)`, it.itemId));
   $('libraryPanel').hidden = !state.me.mayMark;
-  const wanted = new URLSearchParams(location.search).get('item');
-  if (wanted) { $('itemSelect').value = wanted; await loadItem(wanted); }
+  const params = new URLSearchParams(location.search);
+  const wanted = params.get('item');
+  const wantedAt = params.has('at') ? Number(params.get('at')) : NaN;
+  const wantedCap = params.get('capture');
+  if (wanted) {
+    $('itemSelect').value = wanted;
+    await loadItem(wanted);
+    if (Number.isFinite(wantedAt) || wantedCap) {
+      await applyHandoffFocus(wanted, wantedAt, wantedCap);
+      const clean = new URL(location.href);
+      clean.searchParams.delete('at');
+      clean.searchParams.delete('capture');
+      history.replaceState(null, '', clean.toString());
+    }
+  }
   else if (state.me.mayMark && list.length === 0) { $('libraryPanel').open = true; void searchLibrary(''); }
   render();
+  void checkHandoff();
+  window.setInterval(() => void checkHandoff(), 15_000);
 });
