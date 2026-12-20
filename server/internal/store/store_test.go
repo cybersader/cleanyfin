@@ -199,9 +199,21 @@ func TestSegmentsByHashPrefixMatchesExactlyThePrefix(t *testing.T) {
 func TestLookupsServeApprovedOnlyByDefault(t *testing.T) {
 	s := openTest(t, Options{})
 	fp := randomFingerprint()
-	pending := insert(t, s, fp)
-	approved := insert(t, s, fp)
-	hidden := insert(t, s, fp)
+	pending, err := s.InsertSegment(ctx, Segment{Fingerprint: fp, DurationMs: 1_000_000, StartMs: 10, EndMs: 20,
+		Category: "profanity", Severity: 1, Action: "mute", SubmitterID: keyID(0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved, err := s.InsertSegment(ctx, Segment{Fingerprint: fp, DurationMs: 1_000_000, StartMs: 30, EndMs: 40,
+		Category: "profanity", Severity: 1, Action: "mute", SubmitterID: keyID(0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden, err := s.InsertSegment(ctx, Segment{Fingerprint: fp, DurationMs: 1_000_000, StartMs: 50, EndMs: 60,
+		Category: "profanity", Severity: 1, Action: "mute", SubmitterID: keyID(0)})
+	if err != nil {
+		t.Fatal(err)
+	}
 	setStatus(t, s, approved.ID, StatusApproved)
 	setStatus(t, s, hidden.ID, StatusHidden)
 

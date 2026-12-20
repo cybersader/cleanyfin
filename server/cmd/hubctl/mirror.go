@@ -26,6 +26,13 @@ type dumpPage struct {
 	NextCursor string           `json:"nextCursor"`
 }
 
+type calibrationDumpPage struct {
+	Count        *int                 `json:"count"`
+	Limit        *int                 `json:"limit"`
+	Calibrations *[]store.Calibration `json:"calibrations"`
+	NextCursor   string               `json:"nextCursor"`
+}
+
 func syncMirror(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	fs := flag.NewFlagSet("sync-mirror", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -66,6 +73,11 @@ func syncMirror(args []string, stdout, stderr io.Writer, getenv func(string) str
 		fmt.Fprintln(stderr, "sync-mirror:", err)
 		return 1
 	}
+	cals, err := fetchAllCalibrationDumpPages(context.Background(), client, baseURL, *pageLimit, *maxPages)
+	if err != nil {
+		fmt.Fprintln(stderr, "sync-mirror: calibrations:", err)
+		return 1
+	}
 
 	st, err := store.Open(*dbPath)
 	if err != nil {
@@ -75,11 +87,11 @@ func syncMirror(args []string, stdout, stderr io.Writer, getenv func(string) str
 	defer st.Close()
 
 	opts := store.MirrorReplaceOptions{Force: *force, AllowEmpty: *allowEmpty}
-	if err := st.ReplaceMirrorSegments(context.Background(), baseURL, all, opts); err != nil {
+	if err := st.ReplaceMirrorSnapshot(context.Background(), baseURL, all, cals, opts); err != nil {
 		fmt.Fprintln(stderr, "sync-mirror: commit:", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "synced %d segments from %s into %s (%d pages)\n", len(all), baseURL, *dbPath, pages)
+	fmt.Fprintf(stdout, "synced %d segments and %d calibrations from %s into %s (%d pages)\n", len(all), len(cals), baseURL, *dbPath, pages)
 	return 0
 }
 
@@ -165,6 +177,79 @@ func fetchAllDumpPages(ctx context.Context, client *http.Client, baseURL string,
 		}
 		if page.NextCursor == cursor || seenCursors[page.NextCursor] {
 			return nil, pages, fmt.Errorf("page %d: upstream cursor looped at %q", pages, page.NextCursor)
+		}
+		seenCursors[page.NextCursor] = true
+		cursor = page.NextCursor
+	}
+}
+
+func fetchAllCalibrationDumpPages(ctx context.Context, client *http.Client, baseURL string, limit, maxPages int) ([]store.Calibration, error) {
+	var all []store.Calibration
+	seenCursors := map[string]bool{}
+	seenIDs := map[string]bool{}
+	cursor := ""
+	pages := 0
+
+	for {
+		pages++
+		if pages > maxPages {
+			return nil, fmt.Errorf("exceeded max-pages (%d)", maxPages)
+		}
+		q := url.Values{}
+		q.Set("limit", fmt.Sprintf("%d", limit))
+		if cursor != "" {
+			q.Set("cursor", cursor)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v1/calibrations/dump?"+q.Encode(), nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("page %d: %w", pages, err)
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxMirrorPageBytes+1))
+		resp.Body.Close()
+		if readErr != nil {
+			return nil, fmt.Errorf("page %d read: %w", pages, readErr)
+		}
+		if len(body) > maxMirrorPageBytes {
+			return nil, fmt.Errorf("page %d exceeded %d byte limit", pages, maxMirrorPageBytes)
+		}
+		// Older upstream hubs that predate R04 calibrations return 404 on page 1; treat as 0 calibrations.
+		if pages == 1 && resp.StatusCode == http.StatusNotFound {
+			return nil, nil
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("page %d: upstream returned HTTP %d", pages, resp.StatusCode)
+		}
+
+		var page calibrationDumpPage
+		if err := json.Unmarshal(body, &page); err != nil {
+			return nil, fmt.Errorf("page %d decode: %w", pages, err)
+		}
+		if page.Count == nil || page.Limit == nil || page.Calibrations == nil {
+			return nil, fmt.Errorf("page %d: response is not a cleanyfin calibration dump page", pages)
+		}
+		cals := *page.Calibrations
+		if *page.Count != len(cals) || *page.Count < 0 || *page.Limit < 1 || *page.Count > *page.Limit || len(cals) > limit {
+			return nil, fmt.Errorf("page %d: inconsistent calibration page bounds", pages)
+		}
+		if len(all)+len(cals) > maxMirrorSegments {
+			return nil, fmt.Errorf("page %d: exceeded maximum mirror calibration count (%d)", pages, maxMirrorSegments)
+		}
+		for _, cal := range cals {
+			if seenIDs[cal.ID] {
+				return nil, fmt.Errorf("page %d: duplicate calibration id %q", pages, cal.ID)
+			}
+			seenIDs[cal.ID] = true
+			all = append(all, cal)
+		}
+		if page.NextCursor == "" {
+			return all, nil
+		}
+		if page.NextCursor == cursor || seenCursors[page.NextCursor] {
+			return nil, fmt.Errorf("page %d: upstream cursor looped at %q", pages, page.NextCursor)
 		}
 		seenCursors[page.NextCursor] = true
 		cursor = page.NextCursor

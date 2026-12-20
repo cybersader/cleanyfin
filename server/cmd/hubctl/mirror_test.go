@@ -27,6 +27,7 @@ func TestSyncMirrorEndToEndMultiPage(t *testing.T) {
 	defer upStore.Close()
 
 	fp := "osh:fedcba9876543210"
+	altFP := "osh:1111222233334444"
 	for i := 0; i < 5; i++ {
 		seg, err := upStore.InsertSegment(context.Background(), store.Segment{
 			Fingerprint: fp, DurationMs: 600_000,
@@ -43,6 +44,17 @@ func TestSyncMirrorEndToEndMultiPage(t *testing.T) {
 			}
 		}
 	}
+	cal, _, err := upStore.InsertCalibrationIdempotent(context.Background(), store.Calibration{
+		SourceFingerprint: altFP, TargetFingerprint: fp, OffsetMs: 1_000,
+		SourceDurationMs: 601_000, TargetDurationMs: 600_000, AnchorCount: 3,
+		SubmitterID: "ed25519:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := upStore.SetCalibrationStatus(context.Background(), cal.ID, "mod", store.StatusApproved, "verified"); err != nil {
+		t.Fatal(err)
+	}
 
 	upstreamSrv := httptest.NewServer(api.New(upStore, slog.New(slog.NewTextHandler(io.Discard, nil)), api.DefaultOptions()))
 	defer upstreamSrv.Close()
@@ -54,7 +66,7 @@ func TestSyncMirrorEndToEndMultiPage(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("sync-mirror exit=%d stderr=%s", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), "synced 5 segments") || !strings.Contains(out.String(), "(3 pages)") {
+	if !strings.Contains(out.String(), "synced 5 segments and 1 calibrations") || !strings.Contains(out.String(), "(3 pages)") {
 		t.Fatalf("unexpected stdout: %q", out.String())
 	}
 
@@ -90,6 +102,23 @@ func TestSyncMirrorEndToEndMultiPage(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(rec.Body.String()), "\n")
 	if len(lines) != 4 {
 		t.Fatalf("expected 4 approved EDL lines on mirror, got %d:\n%s", len(lines), rec.Body.String())
+	}
+
+	// Verify mirrored calibration applies cleanly on the read-only mirror.
+	rec = httptest.NewRecorder()
+	mirrorHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/segments?fp="+altFP+"&applyCalibration=true", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mirror calibrated lookup status = %d", rec.Code)
+	}
+	var calResp struct {
+		Segments    []store.Segment    `json:"segments"`
+		Calibration *store.Calibration `json:"calibration"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &calResp); err != nil {
+		t.Fatalf("decode mirror calibrated lookup: %v", err)
+	}
+	if len(calResp.Segments) != 4 || calResp.Calibration == nil || calResp.Segments[0].StartMs != 11_000 {
+		t.Fatalf("unexpected mirrored calibrated response: %+v", calResp)
 	}
 
 	rec = httptest.NewRecorder()
