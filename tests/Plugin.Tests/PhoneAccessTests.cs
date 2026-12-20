@@ -177,5 +177,12 @@ public class PhoneAccessTests
         Assert.Equal("server", page.MenuSection);
         Assert.Equal("content_cut", page.MenuIcon);
         Assert.Equal("Cleanyfin", page.Name);
+
+        // Regression: Jellyfin 12.4 aborts viewshow when data-controller points at an unregistered JS file.
+        using var s = typeof(Plugin).Assembly.GetManifestResourceStream(page.EmbeddedResourcePath)!;
+        var html = new StreamReader(s).ReadToEnd();
+        Assert.DoesNotContain("data-controller=", html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("cleanyfinShowPhoneLink();", html, StringComparison.Ordinal);
+        Assert.Contains("SubscribedCurators", html, StringComparison.Ordinal);
     }
 }

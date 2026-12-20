@@ -32,9 +32,18 @@ function setNow(text, nowState) {
   offlineBadge.hidden = nowState !== 'offline';
 }
 
-/** Start span, or End span while one is open (pressed, with a recording dot). */
-function setSpanOpen(open) {
-  spanBtn.textContent = open ? 'End span' : 'Start span';
+/** Start scene, or Stop scene while one is open (pressed, with a live recording dot). */
+function setSpanOpen(open, startMs = null) {
+  const title = spanBtn.querySelector('.action-title');
+  const sub = spanBtn.querySelector('.action-sub');
+  if (title && sub) {
+    title.textContent = open ? 'Stop scene' : 'Start scene';
+    sub.textContent = open
+      ? (startMs !== null ? `Recording from ${fmt(startMs)} — tap to end` : 'Recording — tap to end')
+      : 'Tap at start, tap again to stop';
+  } else {
+    spanBtn.textContent = open ? 'Stop scene' : 'Start scene';
+  }
   spanBtn.classList.toggle('open', open);
   spanBtn.setAttribute('aria-pressed', String(open));
 }
@@ -163,7 +172,7 @@ for (const b of catBtns) {
     if (state.spanStart) {
       // While a span is open, a category names the span instead of saving a separate moment.
       state.spanCategory = category;
-      captureStatus.textContent = `Span started at ${fmt(state.spanStart.atMs)}, ${label(category)}. Tap End span when it is over.`;
+      captureStatus.textContent = `Scene started at ${fmt(state.spanStart.atMs)}, tagged ${label(category)}. Tap Stop scene when it ends.`;
       return;
     }
     const now = Date.now();
@@ -177,8 +186,8 @@ spanBtn.addEventListener('click', () => {
   if (!state.spanStart) {
     state.spanStart = estimate(state.report, now);
     state.spanCategory = undefined;
-    setSpanOpen(true);
-    captureStatus.textContent = `Span started at ${fmt(state.spanStart.atMs)}. Tap a category if you like, then End span.`;
+    setSpanOpen(true, state.spanStart.atMs);
+    captureStatus.textContent = `Scene started at ${fmt(state.spanStart.atMs)}. Tap a category if you want, then Stop scene.`;
     return;
   }
   const capture = spanCapture(state.spanStart, state.report, now, newCaptureRef(now), state.spanCategory);

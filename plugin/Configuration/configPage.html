@@ -4,8 +4,7 @@
     <title>Cleanyfin</title>
 </head>
 <body>
-<div id="CleanyfinConfigPage" data-role="page" class="page type-interior pluginConfigurationPage"
-     data-controller="__plugin/cleanyfinConfigPage.js">
+<div id="CleanyfinConfigPage" data-role="page" class="page type-interior pluginConfigurationPage">
     <style>
         /* Scoped to this page and drawn from the active Jellyfin theme's own text colour, so it fits every theme. */
         #CleanyfinConfigPage .cf-links { display: flex; flex-wrap: wrap; gap: 0.6em; margin: 0 0 1.2em; }
@@ -383,7 +382,7 @@
         function cleanyfinCall(fn) {
             return new Promise(function (resolve) { resolve(fn()); });
         }
-        document.querySelector('#CleanyfinConfigPage').addEventListener('viewshow', function () {
+        function cleanyfinLoadPage() {
             // Respect a server base URL (reverse proxy prefix) when linking to the marking pages.
             if (window.ApiClient && ApiClient.getUrl) {
                 document.querySelector('#CleanyfinCaptureLink').href = ApiClient.getUrl('Cleanyfin/marking/capture');
@@ -405,7 +404,10 @@
                 // Always, success or failure: never leave the dashboard behind a loading overlay.
                 Dashboard.hideLoadingMsg();
             });
-        });
+        }
+        document.querySelector('#CleanyfinConfigPage').addEventListener('viewshow', cleanyfinLoadPage);
+        // Render the phone link and QR code immediately so it never shows a blank box before viewshow.
+        cleanyfinShowPhoneLink();
         var cleanyfinCuratorRefRe = /^(?:[a-z0-9][a-z0-9_-]{1,31}|ed25519:[0-9a-f]{32})$/;
         function cleanyfinValidateCurators(raw, curatorsOnly) {
             var trimmed = (raw || '').trim();
