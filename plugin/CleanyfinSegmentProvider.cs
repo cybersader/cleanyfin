@@ -2,11 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Database.Implementations.Enums;
@@ -50,6 +52,20 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
 
     /// <summary>Largest hub response read; a prefix bucket larger than this is refused, not truncated.</summary>
     internal const int MaxResponseBytes = 4 * 1024 * 1024;
+
+    /// <summary>Maximum allowed R04 calibration shift and source/target runtime delta (+/- 5 minutes).</summary>
+    internal const long MaxCalibrationOffsetMs = 5 * 60 * 1000;
+
+    /// <summary>Maximum allowed mismatch between a calibration's recorded source duration and the local file's runtime.</summary>
+    internal const long MaxLocalRuntimeMismatchMs = 2_000;
+
+    /// <summary>Minimum distributed anchor count required before trusting a hub calibration link (R04).</summary>
+    internal const int MinCalibrationAnchors = 2;
+
+    /// <summary>Maximum distinct target prefixes fetched for one calibration bucket so a hostile hub cannot cause unbounded fan-out.</summary>
+    internal const int MaxCalibrationBucketTargetPrefixes = 8;
+
+    private static readonly Regex FingerprintPattern = new(@"^(osh:[0-9a-f]{16}|jf:[0-9a-f]{32})\z", RegexOptions.CultureInvariant);
 
     /// <summary>
     /// The only hub action emitted. <c>mark</c> is annotation-only and <c>mute</c> has no Jellyfin segment form, so
@@ -132,7 +148,8 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             return result;
         }
 
-        foreach (var s in await HubSegments(request.ItemId, item, apiBase.TrimEnd('/'), type, categories, cancellationToken).ConfigureAwait(false))
+        var useCalibration = config?.UseCalibratedHubSegments == true;
+        foreach (var s in await HubSegments(request.ItemId, item, apiBase.TrimEnd('/'), type, categories, useCalibration, cancellationToken).ConfigureAwait(false))
         {
             if (!result.Exists(r => r.StartTicks == s.StartTicks && r.EndTicks == s.EndTicks))
             {
@@ -178,13 +195,20 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
     }
 
     private async Task<IReadOnlyList<MediaSegmentDto>> HubSegments(
-        Guid itemId, BaseItem item, string apiBase, MediaSegmentType type, IReadOnlySet<string>? categories, CancellationToken cancellationToken)
+        Guid itemId,
+        BaseItem item,
+        string apiBase,
+        MediaSegmentType type,
+        IReadOnlySet<string>? categories,
+        bool useCalibration,
+        CancellationToken cancellationToken)
     {
         // Release fingerprint = moviehash of the file, "jf:" + ItemId fallback
         // (decision R04). Same scheme the PWA resolves via /Cleanyfin/Fingerprint,
         // so a mark submitted from the PWA lines up with what we query here.
         var fp = Moviehash.Fingerprint(item.Path, itemId);
-        var url = $"{apiBase}/api/v1/segments/hash/{HashFingerprint(fp)[..HashPrefixLength]}";
+        var fpPrefix = HashFingerprint(fp)[..HashPrefixLength];
+        var url = $"{apiBase}/api/v1/segments/hash/{fpPrefix}";
 
         try
         {
@@ -200,7 +224,89 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             // Only the exact release counts; everything else in the bucket is other people's titles.
             List<ApiSegment>? mine = null;
             parsed?.ByFingerprint?.TryGetValue(fp, out mine);
-            return Accept(itemId, mine, item.RunTimeTicks, categories, type);
+            if (mine is { Count: > 0 })
+            {
+                return Accept(itemId, mine, item.RunTimeTicks, categories, type);
+            }
+
+            if (!useCalibration)
+            {
+                return Array.Empty<MediaSegmentDto>();
+            }
+
+            // Fail-safe R04 calibration fallback: requires a known local runtime and an unambiguous
+            // moderator-approved calibration link fetched via k-anonymity hash prefix.
+            long? localRuntimeMs = item.RunTimeTicks is > 0 ? item.RunTimeTicks.Value / TimeSpan.TicksPerMillisecond : null;
+            if (localRuntimeMs is null)
+            {
+                return Array.Empty<MediaSegmentDto>();
+            }
+
+            var calUrl = $"{apiBase}/api/v1/calibrations/hash/{fpPrefix}";
+            using var calResp = await client.GetAsync(calUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+            if (calResp.StatusCode == HttpStatusCode.NotFound)
+            {
+                return Array.Empty<MediaSegmentDto>();
+            }
+
+            calResp.EnsureSuccessStatusCode();
+            var calBody = await ReadBoundedAsync(calResp.Content, MaxResponseBytes, cts.Token).ConfigureAwait(false);
+            var calParsed = JsonSerializer.Deserialize<CalibrationHashPrefixResponse>(calBody, JsonOptions);
+
+            // Privacy (R08): collect every valid target prefix across ALL sources in the calibration bucket
+            // and fetch them in canonical sorted order BEFORE local source/runtime/conflict filtering, so the
+            // HTTP request sequence cannot reveal which source in the bucket this local file is.
+            var targetPrefixes = CollectBucketTargetPrefixes(calParsed?.ByFingerprint, fpPrefix, out bool fanoutExceeded);
+            if (fanoutExceeded)
+            {
+                _logger.LogWarning("cleanyfin: calibration bucket {Prefix} exceeded {Cap} target prefixes; failing safe", fpPrefix, MaxCalibrationBucketTargetPrefixes);
+                return Array.Empty<MediaSegmentDto>();
+            }
+
+            var targetBuckets = new Dictionary<string, Dictionary<string, List<ApiSegment>>>(StringComparer.Ordinal);
+            if (parsed?.ByFingerprint is not null)
+            {
+                targetBuckets[fpPrefix] = parsed.ByFingerprint;
+            }
+
+            foreach (var prefix in targetPrefixes)
+            {
+                var targetUrl = $"{apiBase}/api/v1/segments/hash/{prefix}";
+                using var targetResp = await client.GetAsync(targetUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+                targetResp.EnsureSuccessStatusCode();
+                var targetBody = await ReadBoundedAsync(targetResp.Content, MaxResponseBytes, cts.Token).ConfigureAwait(false);
+                var targetParsed = JsonSerializer.Deserialize<HashPrefixResponse>(targetBody, JsonOptions);
+                if (targetParsed?.ByFingerprint is not null)
+                {
+                    targetBuckets[prefix] = targetParsed.ByFingerprint;
+                }
+            }
+
+            List<ApiCalibration>? candidates = null;
+            calParsed?.ByFingerprint?.TryGetValue(fp, out candidates);
+
+            var (chosen, conflict) = SelectCalibration(fp, localRuntimeMs.Value, candidates);
+            if (conflict)
+            {
+                _logger.LogWarning("cleanyfin: conflicting hub calibrations for {ItemId}; failing safe with no calibrated segments", itemId);
+                return Array.Empty<MediaSegmentDto>();
+            }
+
+            if (chosen is null)
+            {
+                return Array.Empty<MediaSegmentDto>();
+            }
+
+            var targetFp = chosen.TargetFingerprint!;
+            var targetPrefix = HashFingerprint(targetFp)[..HashPrefixLength];
+            List<ApiSegment>? targetSegs = null;
+            if (targetBuckets.TryGetValue(targetPrefix, out var bucket))
+            {
+                bucket.TryGetValue(targetFp, out targetSegs);
+            }
+
+            var shifted = ShiftSegments(targetSegs, chosen.OffsetMs);
+            return Accept(itemId, shifted, item.RunTimeTicks, categories, type);
         }
         catch (Exception ex)
         {
@@ -208,6 +314,135 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             _logger.LogWarning(ex, "cleanyfin: failed to fetch segments for {ItemId}", itemId);
             return Array.Empty<MediaSegmentDto>();
         }
+    }
+
+    /// <summary>
+    /// Collects distinct valid target prefixes across every source in a calibration bucket (excluding
+    /// <paramref name="alreadyFetchedPrefix"/>) in sorted order, failing safe if the bucket demands more than
+    /// <see cref="MaxCalibrationBucketTargetPrefixes"/> fetches.
+    /// </summary>
+    internal static IReadOnlyList<string> CollectBucketTargetPrefixes(
+        Dictionary<string, List<ApiCalibration>>? byFingerprint,
+        string alreadyFetchedPrefix,
+        out bool fanoutExceeded)
+    {
+        fanoutExceeded = false;
+        if (byFingerprint is null || byFingerprint.Count == 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        var set = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var (_, list) in byFingerprint)
+        {
+            if (list is null)
+            {
+                continue;
+            }
+
+            foreach (var c in list)
+            {
+                if (c?.TargetFingerprint is null || !FingerprintPattern.IsMatch(c.TargetFingerprint))
+                {
+                    continue;
+                }
+
+                var prefix = HashFingerprint(c.TargetFingerprint)[..HashPrefixLength];
+                if (string.Equals(prefix, alreadyFetchedPrefix, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                set.Add(prefix);
+                if (set.Count > MaxCalibrationBucketTargetPrefixes)
+                {
+                    fanoutExceeded = true;
+                    return Array.Empty<string>();
+                }
+            }
+        }
+
+        return set.ToArray();
+    }
+
+    /// <summary>
+    /// Client-side zero-trust R04 calibration selector. Filters out malformed, under-anchored, out-of-bounds,
+    /// self-referencing, or runtime-mismatched links, collapses agreeing links by (targetFingerprint, offsetMs),
+    /// and reports a conflict when more than one distinct pair remains.
+    /// </summary>
+    internal static (ApiCalibration? Chosen, bool Conflict) SelectCalibration(
+        string sourceFingerprint,
+        long localRuntimeMs,
+        IEnumerable<ApiCalibration>? candidates)
+    {
+        if (candidates is null || localRuntimeMs <= 0)
+        {
+            return (null, false);
+        }
+
+        ApiCalibration? chosen = null;
+        foreach (var c in candidates)
+        {
+            if (c is null
+                || string.IsNullOrEmpty(c.TargetFingerprint)
+                || !FingerprintPattern.IsMatch(c.TargetFingerprint)
+                || string.Equals(c.TargetFingerprint, sourceFingerprint, StringComparison.Ordinal)
+                || c.AnchorCount < MinCalibrationAnchors
+                || c.OffsetMs < -MaxCalibrationOffsetMs || c.OffsetMs > MaxCalibrationOffsetMs
+                || c.SourceDurationMs <= 0 || c.TargetDurationMs <= 0
+                || Math.Abs(c.SourceDurationMs - localRuntimeMs) > MaxLocalRuntimeMismatchMs
+                || Math.Abs(c.SourceDurationMs - c.TargetDurationMs) > MaxCalibrationOffsetMs)
+            {
+                continue;
+            }
+
+            if (chosen is null)
+            {
+                chosen = c;
+            }
+            else if (!string.Equals(chosen.TargetFingerprint, c.TargetFingerprint, StringComparison.Ordinal) || chosen.OffsetMs != c.OffsetMs)
+            {
+                return (null, true);
+            }
+        }
+
+        return (chosen, false);
+    }
+
+    /// <summary>Shifts hub segments by <paramref name="offsetMs"/> without overflowing; downstream <see cref="Accept"/> enforces runtime and span caps.</summary>
+    internal static IReadOnlyList<ApiSegment> ShiftSegments(IEnumerable<ApiSegment>? segments, long offsetMs)
+    {
+        if (segments is null)
+        {
+            return Array.Empty<ApiSegment>();
+        }
+
+        const long maxTickableMs = long.MaxValue / TimeSpan.TicksPerMillisecond;
+        var outList = new List<ApiSegment>();
+        foreach (var s in segments)
+        {
+            if (s is null || s.StartMs < 0 || s.EndMs <= s.StartMs || s.EndMs > maxTickableMs)
+            {
+                continue;
+            }
+
+            long start = s.StartMs + offsetMs;
+            long end = s.EndMs + offsetMs;
+            if (start < 0 || end <= start || end > maxTickableMs)
+            {
+                continue;
+            }
+
+            outList.Add(new ApiSegment
+            {
+                StartMs = start,
+                EndMs = end,
+                Category = s.Category,
+                Action = s.Action,
+            });
+        }
+
+        return outList;
     }
 
     /// <summary>
@@ -360,6 +595,30 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
     {
         [JsonPropertyName("byFingerprint")]
         public Dictionary<string, List<ApiSegment>>? ByFingerprint { get; set; }
+    }
+
+    private sealed class CalibrationHashPrefixResponse
+    {
+        [JsonPropertyName("byFingerprint")]
+        public Dictionary<string, List<ApiCalibration>>? ByFingerprint { get; set; }
+    }
+
+    internal sealed class ApiCalibration
+    {
+        [JsonPropertyName("targetFingerprint")]
+        public string? TargetFingerprint { get; set; }
+
+        [JsonPropertyName("offsetMs")]
+        public long OffsetMs { get; set; }
+
+        [JsonPropertyName("sourceDurationMs")]
+        public long SourceDurationMs { get; set; }
+
+        [JsonPropertyName("targetDurationMs")]
+        public long TargetDurationMs { get; set; }
+
+        [JsonPropertyName("anchorCount")]
+        public int AnchorCount { get; set; }
     }
 
     internal sealed class ApiSegment

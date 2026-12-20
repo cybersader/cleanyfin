@@ -116,6 +116,17 @@ before the jump. They are not the exact-cut path.
 **Household only.** A blank hub URL means no hub lookup and no hub submission
 (`POST /Cleanyfin/Segments` answers `409 HubNotConfigured`).
 
+**Opt-in R04 calibration fallback.** When **Use hub release calibration offsets**
+is enabled in plugin settings and the hub has no direct segments for a file's
+fingerprint, the segment provider queries `GET /api/v1/calibrations/hash/{prefix}`
+(k-anonymity 5-char SHA-256 prefix), fetches every valid target prefix in that
+calibration bucket in sorted order (capped at 8 to prevent hostile fan-out)
+before inspecting which source is local so the hub cannot correlate the follow-up
+fetch to a single title, then verifies anchor count (`>= 2`), offset and runtime
+delta bounds (`<= 5m`), local runtime match (`<= 2s`), and unambiguous consensus
+client-side before enforcing the normal runtime/span gates. Conflicting offsets
+fail safe with zero calibrated segments.
+
 **Publish refresh.** After a publish, the marking API asks Jellyfin to re-run the segment
 providers for that one video with `forceOverwrite: false`, so other providers' segments
 (Intro Skipper) are never wiped. The reply adds `emittedSkipSegments`, `segmentType` and

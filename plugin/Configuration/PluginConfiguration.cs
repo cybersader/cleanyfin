@@ -22,6 +22,13 @@ public class PluginConfiguration : BasePluginConfiguration
     public string SegmentCategories { get; set; } = string.Empty;
 
     /// <summary>
+    /// Opt-in R04 calibration fallback: when the hub has no exact segments for this file's fingerprint, query
+    /// <c>/api/v1/calibrations/hash/{prefix}</c> (k-anonymity) for an unambiguous approved release offset verified
+    /// against this file's runtime, then fetch and shift the target release's segments locally. Default false.
+    /// </summary>
+    public bool UseCalibratedHubSegments { get; set; }
+
+    /// <summary>
     /// Jellyfin Media Segment type the skips are emitted as: Commercial (default), Intro, Outro, Preview, Recap or
     /// Unknown. Anything else falls back to Commercial. Wholphin ignores Unknown segments, so Unknown is opt-in only.
     /// Native segments are best-effort cooperative skips (the client polls, roughly every 500 ms in Wholphin).
