@@ -26,6 +26,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddHostedService<ShelfWorker>();
         serviceCollection.AddScoped<FixtureGate>();
         serviceCollection.AddSingleton<IStartupFilter, GrantPipeline>();
+        serviceCollection.AddSingleton<IStartupFilter, Marking.WebOsdPipeline>();
         serviceCollection.Configure<MvcOptions>(o => o.Filters.Add(new GrantActionFilter()));
         serviceCollection.Configure<MvcOptions>(o => o.Filters.Add(new PointerPlaybackFilter()));
         serviceCollection.Configure<MvcOptions>(o => o.Filters.Add(new ShelfAncillaryFilter()));

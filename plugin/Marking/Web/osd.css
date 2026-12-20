@@ -1,0 +1,151 @@
+/* Cleanyfin in-player OSD controls for Jellyfin Web (Projection Room calm accents, zero layout shift). */
+
+.cleanyfin-osd-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15em;
+  vertical-align: middle;
+}
+
+.cleanyfin-osd-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35em;
+  color: inherit;
+  transition: color 140ms ease, background-color 140ms ease, transform 100ms ease;
+}
+
+.cleanyfin-osd-btn:active {
+  transform: scale(0.94);
+}
+
+.cleanyfin-osd-btn[disabled] {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.cleanyfin-osd-icon {
+  width: 1.55em;
+  height: 1.55em;
+  display: block;
+  flex: 0 0 auto;
+}
+
+.cleanyfin-osd-btn[data-flash="ok"] {
+  color: #e4c182;
+}
+
+.cleanyfin-osd-btn[data-recording="true"] {
+  color: #f0b5ab;
+  background: rgba(156, 64, 53, 0.32);
+  border-radius: 999px;
+  padding-inline: 0.55em;
+}
+
+.cleanyfin-osd-dot {
+  display: none;
+  width: 0.48em;
+  height: 0.48em;
+  border-radius: 999px;
+  background: #e06c5d;
+  flex: 0 0 auto;
+}
+
+.cleanyfin-osd-btn[data-recording="true"] .cleanyfin-osd-dot {
+  display: inline-block;
+  animation: cleanyfin-osd-pulse 1.3s ease-in-out infinite;
+}
+
+.cleanyfin-osd-badge {
+  display: none;
+  font-size: 0.72em;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  line-height: 1;
+}
+
+.cleanyfin-osd-btn[data-recording="true"] .cleanyfin-osd-badge {
+  display: inline-block;
+}
+
+@keyframes cleanyfin-osd-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+/* Discreet upper-right corner toast so subtitles at bottom stay completely clear. */
+.cleanyfin-osd-toast {
+  position: fixed;
+  top: max(18px, env(safe-area-inset-top));
+  right: max(18px, env(safe-area-inset-right));
+  z-index: 100001;
+  max-width: min(360px, calc(100vw - 36px));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(16, 15, 13, 0.9);
+  border: 1px solid rgba(217, 178, 106, 0.38);
+  color: #ece7df;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 13.5px;
+  line-height: 1.35;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  opacity: 0;
+  transform: translateY(-6px);
+  transition: opacity 160ms ease, transform 160ms ease;
+  pointer-events: none;
+}
+
+.cleanyfin-osd-toast[data-visible="true"] {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.cleanyfin-osd-toast[data-tone="recording"] {
+  border-color: rgba(224, 149, 138, 0.55);
+}
+
+.cleanyfin-osd-toast[data-tone="error"] {
+  border-color: rgba(224, 108, 93, 0.65);
+  color: #f0b5ab;
+}
+
+.cleanyfin-osd-toast-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cleanyfin-osd-toast-link {
+  flex: 0 0 auto;
+  color: #d9b26a;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  pointer-events: auto;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.cleanyfin-osd-toast-link:hover,
+.cleanyfin-osd-toast-link:focus-visible {
+  color: #e4c182;
+  background: rgba(217, 178, 106, 0.14);
+  outline: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cleanyfin-osd-btn,
+  .cleanyfin-osd-toast {
+    transition: none;
+  }
+  .cleanyfin-osd-btn[data-recording="true"] .cleanyfin-osd-dot {
+    animation: none;
+  }
+}

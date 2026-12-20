@@ -50,6 +50,12 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public string SegmentType { get; set; } = "Commercial";
 
+    /// <summary>
+    /// Inject a discreet Cleanyfin Mark and Start/Stop scene button into Jellyfin Web's video player bar
+    /// (<c>/web/index.html</c>) in memory. Modifies no files on disk. Default true.
+    /// </summary>
+    public bool EnableWebOsdMarking { get; set; } = true;
+
     // Disposable auth-range fixture only (server version fixed by JellyfinTarget). Not household playback configuration.
     public bool EnableAuthRangeLab { get; set; }
     // When on, require eligible evidence even if the lab flag is also set.
