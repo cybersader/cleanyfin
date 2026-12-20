@@ -115,15 +115,20 @@ func New(st *store.Store, log *slog.Logger, opts Options) http.Handler {
 		replay:   signing.NewReplayCache(opts.MaxTrackedClients),
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", a.health)                                        // liveness
-	mux.HandleFunc("GET /readyz", a.ready)                                          // readiness (DB reachable)
-	mux.HandleFunc("GET /api/v1/stats", a.stats)                                    //
-	mux.HandleFunc("GET /api/v1/segments", a.getSegments)                           // ?fp=<fingerprint>[&includePending=true]
-	mux.HandleFunc("GET /api/v1/segments/export", a.exportSegments)                 // ?fp=<fingerprint>&format=mcf|edl
-	mux.HandleFunc("GET /api/v1/segments/hash/{prefix}", a.getSegmentsByHash)       // k-anonymity (R08)
-	mux.HandleFunc("POST /api/v1/segments", a.writeGuard(a.postSegment))            // signed: submit (lands pending)
+	mux.HandleFunc("GET /healthz", a.health)                                  // liveness
+	mux.HandleFunc("GET /readyz", a.ready)                                    // readiness (DB reachable)
+	mux.HandleFunc("GET /api/v1/stats", a.stats)                              //
+	mux.HandleFunc("GET /api/v1/segments", a.getSegments)                     // ?fp=<fingerprint>[&includePending=true][&applyCalibration=true]
+	mux.HandleFunc("GET /api/v1/segments/export", a.exportSegments)           // ?fp=<fingerprint>&format=mcf|edl
+	mux.HandleFunc("GET /api/v1/segments/hash/{prefix}", a.getSegmentsByHash) // k-anonymity (R08)
+	mux.HandleFunc("GET /api/v1/calibrations", a.getCalibrations)             // ?fp=<sourceFingerprint>[&includePending=true] (R04)
+	mux.HandleFunc("GET /api/v1/calibrations/hash/{prefix}", a.getCalibrationsByHash)
+	mux.HandleFunc("GET /api/v1/calibrations/dump", a.dumpCalibrations)
+	mux.HandleFunc("POST /api/v1/segments", a.writeGuard(a.postSegment))            // signed: submit (lands pending; idempotent)
 	mux.HandleFunc("POST /api/v1/segments/{id}/vote", a.writeGuard(a.postVote))     // signed: up/down vote
 	mux.HandleFunc("POST /api/v1/segments/{id}/status", a.writeGuard(a.postStatus)) // signed, moderator: pending|approved|hidden
+	mux.HandleFunc("POST /api/v1/calibrations", a.writeGuard(a.postCalibration))    // signed: release offset link (R04)
+	mux.HandleFunc("POST /api/v1/calibrations/{id}/status", a.writeGuard(a.postCalibrationStatus))
 	mux.HandleFunc("POST /api/v1/submitters/{id}/trust", a.writeGuard(a.postTrust)) // signed, moderator: new|verified|banned
 	mux.HandleFunc("GET /api/v1/dump", a.dump)                                      // paged public dump for mirrors (R03)
 	return a.corsMiddleware(a.logMiddleware(mux))
@@ -238,11 +243,53 @@ func (a *API) getSegments(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "includePending must be true or false")
 		return
 	}
+	applyCal := false
+	if v := r.URL.Query().Get("applyCalibration"); v != "" {
+		applyCal, err = strconv.ParseBool(v)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "applyCalibration must be true or false")
+			return
+		}
+	}
 	segs, err := a.st.SegmentsByFingerprint(r.Context(), fp, pending)
 	if err != nil {
 		a.log.Error("query segments", "err", err)
 		writeErr(w, http.StatusInternalServerError, "query failed")
 		return
+	}
+	if len(segs) == 0 && applyCal {
+		// Fail-safe single-hop R04 calibration: apply only when approved links
+		// agree on one unique (target, offset); never guess on conflicts.
+		cals, err := a.st.CalibrationsBySource(r.Context(), fp, false)
+		if err != nil {
+			a.log.Error("query calibrations", "err", err)
+			writeErr(w, http.StatusInternalServerError, "query failed")
+			return
+		}
+		chosen, ok, conflict := store.ResolveUniqueCalibration(cals)
+		if conflict {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"fingerprint":         fp,
+				"segments":            segs,
+				"calibrationConflict": true,
+			})
+			return
+		}
+		if ok {
+			targetSegs, err := a.st.SegmentsByFingerprint(r.Context(), chosen.TargetFingerprint, pending)
+			if err != nil {
+				a.log.Error("query calibrated target segments", "err", err)
+				writeErr(w, http.StatusInternalServerError, "query failed")
+				return
+			}
+			shifted := store.ApplyCalibrationOffset(targetSegs, chosen)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"fingerprint": fp,
+				"segments":    shifted,
+				"calibration": chosen,
+			})
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"fingerprint": fp, "segments": segs})
 }
@@ -492,13 +539,18 @@ func (a *API) postSegment(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
-	seg, err := a.st.InsertSegment(r.Context(), store.Segment{
+	seg, created, err := a.st.InsertSegmentIdempotent(r.Context(), store.Segment{
 		Fingerprint: req.Fingerprint, DurationMs: req.DurationMs,
 		StartMs: req.StartMs, EndMs: req.EndMs, Category: req.Category,
 		Severity: req.Severity, Action: req.Action, SubmitterID: c.id,
 	})
 	if err != nil {
 		a.writeStoreErr(w, "insert segment", err)
+		return
+	}
+	if !created {
+		w.Header().Set("X-Cleanyfin-Deduplicated", "true")
+		writeJSON(w, http.StatusOK, seg)
 		return
 	}
 	writeJSON(w, http.StatusCreated, seg)

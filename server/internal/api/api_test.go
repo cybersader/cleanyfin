@@ -492,7 +492,7 @@ func TestDefaultFeedServesOnlyApproved(t *testing.T) {
 	if len(byHash(false)) != 1 {
 		t.Fatal("approved segment not served by the hash lookup")
 	}
-	rejected := e.submit(k, fp)
+	rejected := e.submit(newKey(t), fp)
 	expect(t, e.setStatus(rejected.ID, "hidden"), http.StatusOK, "reject pending")
 	if got := e.lookup(fp, true); len(got) != 1 || got[0].ID != seg.ID {
 		t.Fatalf("includePending served a hidden segment: %+v", got)

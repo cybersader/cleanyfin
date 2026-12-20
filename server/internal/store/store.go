@@ -226,6 +226,13 @@ func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_segment_fp_hash ON segment(fingerprint_hash)`); err != nil {
 		return err
 	}
+	if _, err := s.db.ExecContext(ctx,
+		`CREATE INDEX IF NOT EXISTS idx_segment_natural_key_v2 ON segment(fingerprint, duration_ms, start_ms, end_ms, category, severity, action, submitter_id)`); err != nil {
+		return err
+	}
+	if err := s.migrateCalibrations(ctx); err != nil {
+		return err
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, fingerprint FROM segment WHERE fingerprint_hash = ''`)
 	if err != nil {
 		return err
@@ -307,32 +314,60 @@ func (s *Store) checkSize(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// InsertSegment stores a new pending segment and returns it with its assigned id.
-// Fails with ErrStorageFull when the size guard is reached.
+// InsertSegment stores a new pending segment (or returns an existing segment
+// matching the same natural key) and returns it with its assigned id.
+// Fails with ErrStorageFull when the size guard is reached on a new insert.
 func (s *Store) InsertSegment(ctx context.Context, seg Segment) (Segment, error) {
+	out, _, err := s.InsertSegmentIdempotent(ctx, seg)
+	return out, err
+}
+
+// InsertSegmentIdempotent stores a new pending segment or, if the same
+// submitter already submitted the exact natural key
+// (fingerprint, startMs, endMs, category, severity, action, submitterId),
+// returns the existing segment with created=false without growing the database.
+func (s *Store) InsertSegmentIdempotent(ctx context.Context, seg Segment) (Segment, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Segment{}, false, err
+	}
+	defer tx.Rollback()
+
+	var existing Segment
+	err = tx.QueryRowContext(ctx,
+		`SELECT `+segmentColumns+` FROM segment
+		 WHERE fingerprint = ? AND duration_ms = ? AND start_ms = ? AND end_ms = ? AND category = ? AND severity = ? AND action = ? AND submitter_id = ?
+		 ORDER BY created_at ASC LIMIT 1`,
+		seg.Fingerprint, seg.DurationMs, seg.StartMs, seg.EndMs, seg.Category, seg.Severity, seg.Action, seg.SubmitterID).Scan(
+		&existing.ID, &existing.Fingerprint, &existing.DurationMs, &existing.StartMs, &existing.EndMs,
+		&existing.Category, &existing.Severity, &existing.Action, &existing.SubmitterID, &existing.Votes,
+		&existing.VerifiedUpvotes, &existing.VerifiedDownvotes, &existing.Status, &existing.CreatedAt,
+	)
+	if err == nil {
+		return existing, false, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return Segment{}, false, err
+	}
+
+	if err := s.checkSize(ctx, tx); err != nil {
+		return Segment{}, false, err
+	}
 	seg.ID = newID()
 	seg.Votes, seg.VerifiedUpvotes, seg.VerifiedDownvotes = 0, 0, 0
 	seg.Status = StatusPending
 	seg.CreatedAt = s.now().Unix()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Segment{}, err
-	}
-	defer tx.Rollback()
-	if err := s.checkSize(ctx, tx); err != nil {
-		return Segment{}, err
-	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO segment (id,fingerprint,fingerprint_hash,duration_ms,start_ms,end_ms,category,severity,action,submitter_id,votes,status,created_at)
 		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		seg.ID, seg.Fingerprint, HashFingerprint(seg.Fingerprint), seg.DurationMs, seg.StartMs, seg.EndMs,
 		seg.Category, seg.Severity, seg.Action, seg.SubmitterID, seg.Votes, seg.Status, seg.CreatedAt); err != nil {
-		return Segment{}, err
+		return Segment{}, false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return Segment{}, err
+		return Segment{}, false, err
 	}
-	return seg, nil
+	return seg, true, nil
 }
 
 const segmentColumns = `id,fingerprint,duration_ms,start_ms,end_ms,category,severity,action,submitter_id,votes,verified_up,verified_down,status,created_at`

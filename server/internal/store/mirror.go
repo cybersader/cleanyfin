@@ -101,10 +101,17 @@ func ValidateMirrorSegment(seg Segment) error {
 }
 
 // ReplaceMirrorSegments validates every segment from an upstream dump and
-// atomically swaps the mirror's segment table inside a single SQLite
+// atomically swaps the mirror's segment table (and clears calibrations) inside
+// a single SQLite transaction.
+func (s *Store) ReplaceMirrorSegments(ctx context.Context, sourceURL string, segs []Segment, opts MirrorReplaceOptions) error {
+	return s.ReplaceMirrorSnapshot(ctx, sourceURL, segs, nil, opts)
+}
+
+// ReplaceMirrorSnapshot validates every segment and release calibration from
+// an upstream dump and atomically swaps both tables inside a single SQLite
 // transaction. Refuses to overwrite a non-mirror hub DB (unless Force) or wipe
 // a non-empty mirror to 0 rows (unless AllowEmpty).
-func (s *Store) ReplaceMirrorSegments(ctx context.Context, sourceURL string, segs []Segment, opts MirrorReplaceOptions) error {
+func (s *Store) ReplaceMirrorSnapshot(ctx context.Context, sourceURL string, segs []Segment, cals []Calibration, opts MirrorReplaceOptions) error {
 	seen := make(map[string]struct{}, len(segs))
 	for _, seg := range segs {
 		if err := ValidateMirrorSegment(seg); err != nil {
@@ -114,6 +121,22 @@ func (s *Store) ReplaceMirrorSegments(ctx context.Context, sourceURL string, seg
 			return fmt.Errorf("%w: duplicate segment id %q", ErrInvalidMirrorSegment, seg.ID)
 		}
 		seen[seg.ID] = struct{}{}
+	}
+	seenCal := make(map[string]struct{}, len(cals))
+	for _, cal := range cals {
+		if !ValidSegmentID(cal.ID) {
+			return fmt.Errorf("%w: bad calibration id %q", ErrInvalidCalibration, cal.ID)
+		}
+		if cal.SubmitterID == "" || cal.Status == "" {
+			return fmt.Errorf("%w: missing submitterId or status", ErrInvalidCalibration)
+		}
+		if err := ValidateCalibration(cal); err != nil {
+			return err
+		}
+		if _, dup := seenCal[cal.ID]; dup {
+			return fmt.Errorf("%w: duplicate calibration id %q", ErrInvalidCalibration, cal.ID)
+		}
+		seenCal[cal.ID] = struct{}{}
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -128,8 +151,11 @@ func (s *Store) ReplaceMirrorSegments(ctx context.Context, sourceURL string, seg
 		`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='mirror_meta'`).Scan(&hasMirrorMeta); err != nil {
 		return err
 	}
-	var existingSegs, existingVotes, existingSubmitters int
+	var existingSegs, existingVotes, existingSubmitters, existingCals int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM segment`).Scan(&existingSegs); err != nil {
+		return err
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM calibration`).Scan(&existingCals); err != nil {
 		return err
 	}
 	if hasMirrorMeta == 0 && !opts.Force {
@@ -139,7 +165,7 @@ func (s *Store) ReplaceMirrorSegments(ctx context.Context, sourceURL string, seg
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM submitter`).Scan(&existingSubmitters); err != nil {
 			return err
 		}
-		if existingSegs > 0 || existingVotes > 0 || existingSubmitters > 0 {
+		if existingSegs > 0 || existingVotes > 0 || existingSubmitters > 0 || existingCals > 0 {
 			return ErrNotAMirrorDB
 		}
 	}
@@ -157,6 +183,9 @@ func (s *Store) ReplaceMirrorSegments(ctx context.Context, sourceURL string, seg
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM segment`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM calibration`); err != nil {
 		return err
 	}
 
@@ -179,6 +208,27 @@ func (s *Store) ReplaceMirrorSegments(ctx context.Context, sourceURL string, seg
 			seg.Votes, seg.VerifiedUpvotes, seg.VerifiedDownvotes, seg.Status, seg.CreatedAt,
 		); err != nil {
 			return err
+		}
+	}
+
+	if len(cals) > 0 {
+		cstmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO calibration
+				(id, source_fingerprint, source_fingerprint_hash, target_fingerprint,
+				 offset_ms, source_duration_ms, target_duration_ms, anchor_count, submitter_id, status, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		defer cstmt.Close()
+		for _, cal := range cals {
+			if _, err := cstmt.ExecContext(ctx,
+				cal.ID, cal.SourceFingerprint, HashFingerprint(cal.SourceFingerprint), cal.TargetFingerprint,
+				cal.OffsetMs, cal.SourceDurationMs, cal.TargetDurationMs, cal.AnchorCount,
+				cal.SubmitterID, cal.Status, cal.CreatedAt,
+			); err != nil {
+				return err
+			}
 		}
 	}
 
