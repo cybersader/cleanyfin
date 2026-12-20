@@ -110,6 +110,9 @@ type Segment struct {
 	VerifiedDownvotes int    `json:"verifiedDownvotes"`
 	Status            string `json:"status"` // pending | approved | hidden
 	CreatedAt         int64  `json:"createdAt"`
+	// EndorsedBy and CuratorLocked are populated only when a lookup specifies ?curators=... (R09).
+	EndorsedBy    []string `json:"endorsedBy,omitempty"`
+	CuratorLocked bool     `json:"curatorLocked,omitempty"`
 }
 
 // Tally is the vote state of one segment after a vote.
@@ -231,6 +234,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		return err
 	}
 	if err := s.migrateCalibrations(ctx); err != nil {
+		return err
+	}
+	if err := s.migrateCurators(ctx); err != nil {
 		return err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, fingerprint FROM segment WHERE fingerprint_hash = ''`)

@@ -28,15 +28,20 @@ func TestSyncMirrorEndToEndMultiPage(t *testing.T) {
 
 	fp := "osh:fedcba9876543210"
 	altFP := "osh:1111222233334444"
+	curatorKey := "ed25519:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	var firstSegID string
 	for i := 0; i < 5; i++ {
 		seg, err := upStore.InsertSegment(context.Background(), store.Segment{
 			Fingerprint: fp, DurationMs: 600_000,
 			StartMs: int64(10_000 + i*5_000), EndMs: int64(12_000 + i*5_000),
 			Category: "profanity", Severity: 2, Action: "mute",
-			SubmitterID: "ed25519:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			SubmitterID: curatorKey,
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if i == 0 {
+			firstSegID = seg.ID
 		}
 		if i < 4 {
 			if _, err := upStore.SetStatus(context.Background(), seg.ID, "mod", store.StatusApproved, "ok", 0); err != nil {
@@ -44,10 +49,24 @@ func TestSyncMirrorEndToEndMultiPage(t *testing.T) {
 			}
 		}
 	}
+	if _, err := upStore.SetTrust(context.Background(), "mod", curatorKey, store.TrustVerified, "verified"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := upStore.UpsertCuratorProfile(context.Background(), store.CuratorProfile{
+		CuratorID:   curatorKey,
+		Handle:      "family-cur",
+		DisplayName: "Family Curator",
+		Description: "Mirror test curator",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := upStore.SetCuratorEndorsement(context.Background(), curatorKey, curatorKey, firstSegID, true, true); err != nil {
+		t.Fatal(err)
+	}
 	cal, _, err := upStore.InsertCalibrationIdempotent(context.Background(), store.Calibration{
 		SourceFingerprint: altFP, TargetFingerprint: fp, OffsetMs: 1_000,
 		SourceDurationMs: 601_000, TargetDurationMs: 600_000, AnchorCount: 3,
-		SubmitterID: "ed25519:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		SubmitterID: curatorKey,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +85,7 @@ func TestSyncMirrorEndToEndMultiPage(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("sync-mirror exit=%d stderr=%s", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), "synced 5 segments and 1 calibrations") || !strings.Contains(out.String(), "(3 pages)") {
+	if !strings.Contains(out.String(), "synced 5 segments, 1 calibrations, 1 curators (1 endorsements)") || !strings.Contains(out.String(), "(3 pages)") {
 		t.Fatalf("unexpected stdout: %q", out.String())
 	}
 
@@ -119,6 +138,27 @@ func TestSyncMirrorEndToEndMultiPage(t *testing.T) {
 	}
 	if len(calResp.Segments) != 4 || calResp.Calibration == nil || calResp.Segments[0].StartMs != 11_000 {
 		t.Fatalf("unexpected mirrored calibrated response: %+v", calResp)
+	}
+
+	// Verify mirrored curator profile (preserving trust=verified) and locked endorsement serve on the read-only mirror.
+	rec = httptest.NewRecorder()
+	mirrorHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/curators", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"handle":"family-cur"`) || !strings.Contains(rec.Body.String(), `"trust":"verified"`) {
+		t.Fatalf("unexpected mirror /api/v1/curators: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	mirrorHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/segments?fp="+fp+"&curators=family-cur&curatorsOnly=true", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mirror curator-filtered lookup status = %d", rec.Code)
+	}
+	var curSegResp struct {
+		Segments []store.Segment `json:"segments"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &curSegResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(curSegResp.Segments) != 1 || curSegResp.Segments[0].ID != firstSegID || !curSegResp.Segments[0].CuratorLocked {
+		t.Fatalf("unexpected mirrored curator-filtered segments: %+v", curSegResp.Segments)
 	}
 
 	rec = httptest.NewRecorder()

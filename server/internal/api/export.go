@@ -35,11 +35,24 @@ func (a *API) exportSegments(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "includePending must be true or false")
 		return
 	}
+	curators, curatorsOnly, curStatus, curErr := a.parseCuratorQuery(r)
+	if curStatus != 0 {
+		writeErr(w, curStatus, curErr)
+		return
+	}
 	segs, err := a.st.SegmentsByFingerprint(r.Context(), fp, pending)
 	if err != nil {
 		a.log.Error("export segments", "err", err)
 		writeErr(w, http.StatusInternalServerError, "export failed")
 		return
+	}
+	if len(curators) > 0 {
+		segs, err = a.st.AnnotateSegmentsWithCurators(r.Context(), segs, curators, curatorsOnly)
+		if err != nil {
+			a.log.Error("annotate exported segments with curators", "err", err)
+			writeErr(w, http.StatusInternalServerError, "export failed")
+			return
+		}
 	}
 
 	safeName := strings.ReplaceAll(fp, ":", "_")

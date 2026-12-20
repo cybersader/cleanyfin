@@ -124,11 +124,17 @@ func New(st *store.Store, log *slog.Logger, opts Options) http.Handler {
 	mux.HandleFunc("GET /api/v1/calibrations", a.getCalibrations)             // ?fp=<sourceFingerprint>[&includePending=true] (R04)
 	mux.HandleFunc("GET /api/v1/calibrations/hash/{prefix}", a.getCalibrationsByHash)
 	mux.HandleFunc("GET /api/v1/calibrations/dump", a.dumpCalibrations)
+	mux.HandleFunc("GET /api/v1/curators", a.listCurators)
+	mux.HandleFunc("GET /api/v1/curators/dump", a.dumpCurators)
+	mux.HandleFunc("GET /api/v1/curators/endorsements/dump", a.dumpCuratorEndorsements)
+	mux.HandleFunc("GET /api/v1/curators/{ref}", a.getCurator)
 	mux.HandleFunc("POST /api/v1/segments", a.writeGuard(a.postSegment))            // signed: submit (lands pending; idempotent)
 	mux.HandleFunc("POST /api/v1/segments/{id}/vote", a.writeGuard(a.postVote))     // signed: up/down vote
 	mux.HandleFunc("POST /api/v1/segments/{id}/status", a.writeGuard(a.postStatus)) // signed, moderator: pending|approved|hidden
 	mux.HandleFunc("POST /api/v1/calibrations", a.writeGuard(a.postCalibration))    // signed: release offset link (R04)
 	mux.HandleFunc("POST /api/v1/calibrations/{id}/status", a.writeGuard(a.postCalibrationStatus))
+	mux.HandleFunc("POST /api/v1/curators/profile", a.writeGuard(a.postCuratorProfile))
+	mux.HandleFunc("POST /api/v1/curators/endorsements", a.writeGuard(a.postCuratorEndorsement))
 	mux.HandleFunc("POST /api/v1/submitters/{id}/trust", a.writeGuard(a.postTrust)) // signed, moderator: new|verified|banned
 	mux.HandleFunc("GET /api/v1/dump", a.dump)                                      // paged public dump for mirrors (R03)
 	return a.corsMiddleware(a.logMiddleware(mux))
@@ -251,6 +257,11 @@ func (a *API) getSegments(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	curators, curatorsOnly, curStatus, curErr := a.parseCuratorQuery(r)
+	if curStatus != 0 {
+		writeErr(w, curStatus, curErr)
+		return
+	}
 	segs, err := a.st.SegmentsByFingerprint(r.Context(), fp, pending)
 	if err != nil {
 		a.log.Error("query segments", "err", err)
@@ -282,12 +293,28 @@ func (a *API) getSegments(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusInternalServerError, "query failed")
 				return
 			}
+			if len(curators) > 0 {
+				targetSegs, err = a.st.AnnotateSegmentsWithCurators(r.Context(), targetSegs, curators, curatorsOnly)
+				if err != nil {
+					a.log.Error("annotate calibrated segments with curators", "err", err)
+					writeErr(w, http.StatusInternalServerError, "query failed")
+					return
+				}
+			}
 			shifted := store.ApplyCalibrationOffset(targetSegs, chosen)
 			writeJSON(w, http.StatusOK, map[string]any{
 				"fingerprint": fp,
 				"segments":    shifted,
 				"calibration": chosen,
 			})
+			return
+		}
+	}
+	if len(curators) > 0 {
+		segs, err = a.st.AnnotateSegmentsWithCurators(r.Context(), segs, curators, curatorsOnly)
+		if err != nil {
+			a.log.Error("annotate segments with curators", "err", err)
+			writeErr(w, http.StatusInternalServerError, "query failed")
 			return
 		}
 	}
@@ -309,11 +336,24 @@ func (a *API) getSegmentsByHash(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "includePending must be true or false")
 		return
 	}
+	curators, curatorsOnly, curStatus, curErr := a.parseCuratorQuery(r)
+	if curStatus != 0 {
+		writeErr(w, curStatus, curErr)
+		return
+	}
 	segs, err := a.st.SegmentsByHashPrefix(r.Context(), prefix, pending)
 	if err != nil {
 		a.log.Error("hash-prefix query", "err", err)
 		writeErr(w, http.StatusInternalServerError, "query failed")
 		return
+	}
+	if len(curators) > 0 {
+		segs, err = a.st.AnnotateSegmentsWithCurators(r.Context(), segs, curators, curatorsOnly)
+		if err != nil {
+			a.log.Error("annotate hash segments with curators", "err", err)
+			writeErr(w, http.StatusInternalServerError, "query failed")
+			return
+		}
 	}
 	byFingerprint := make(map[string][]store.Segment)
 	for _, s := range segs {

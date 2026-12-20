@@ -29,14 +29,15 @@ curl "http://localhost:8080/api/v1/segments/export?fp=osh:0123456789abcdef&forma
 curl "http://localhost:8080/api/v1/segments/export?fp=osh:0123456789abcdef&format=edl" -o movie.edl
 ```
 
-Add `&includePending=true` to include unvetted `pending` rows for review. Note
-that mpv uses its own `# mpv EDL v0` format (rendered by `Cleanyfin.Delivery`),
-not 3-column Kodi/MPlayer EDL.
+Add `&includePending=true` to include unvetted `pending` rows for review, or
+`&curators=<h1,h2>&curatorsOnly=true` to export only segments endorsed by
+subscribed R09 curators. Note that mpv uses its own `# mpv EDL v0` format
+(rendered by `Cleanyfin.Delivery`), not 3-column Kodi/MPlayer EDL.
 
 ## Stand up a read-only mirror in 5 minutes (R03)
 
-A mirror pulls the paged public dumps (`/api/v1/dump` and
-`/api/v1/calibrations/dump`) into a local SQLite WAL database atomically via
+A mirror pulls the paged public dumps (`/api/v1/dump`,
+`/api/v1/calibrations/dump`, `/api/v1/curators/dump`, and `/api/v1/curators/endorsements/dump`) into a local SQLite WAL database atomically via
 `hubctl sync-mirror` and serves reads with `CLEANYFIN_READ_ONLY=true` (all
 `POST` write endpoints answer `405` pointing contributors to the upstream hub,
 and `/api/v1/stats` reports `mirror` sync freshness):
@@ -164,15 +165,21 @@ timeouts and a 64 KiB header limit.
 | `GET /healthz` | liveness (`ok`) |
 | `GET /readyz` | readiness (DB reachable) |
 | `GET /api/v1/stats` | segment counts: `segments`, `pending`, `approved`, `hidden`, `visible` (= approved); calibration counts are queried via `/api/v1/calibrations/dump` |
-| `GET /api/v1/segments?fp=<fingerprint>` | approved segments for a release fingerprint; add `&includePending=true` for unvetted rows and `&applyCalibration=true` to apply an unambiguous approved R04 offset link when exact segments are absent |
+| `GET /api/v1/segments?fp=<fingerprint>` | approved segments for a release fingerprint; add `&includePending=true` for unvetted rows, `&applyCalibration=true` for unambiguous R04 offset links, and `&curators=<h1,h2>[&curatorsOnly=true]` for R09 curator provenance/filtering |
 | `GET /api/v1/segments/export?fp=<fingerprint>&format=mcf\|edl` | download direct approved segments as MovieContentFilter 1.1.0 (`.mcf`) or Kodi/MPlayer `.edl`; supports `&includePending=true` (does not auto-apply calibrations) |
-| `GET /api/v1/segments/hash/{prefix}` | **k-anonymity** lookup (R08): approved segments for all fingerprints whose SHA-256 hex starts with a 4–16 char `{prefix}`, grouped by fingerprint, so the client filters locally and the server never learns the exact title; `?includePending=true` as above. An indexed range query. |
+| `GET /api/v1/segments/hash/{prefix}` | **k-anonymity** lookup (R08): approved segments for all fingerprints whose SHA-256 hex starts with a 4–16 char `{prefix}`, grouped by fingerprint, so the client filters locally and the server never learns the exact title; supports `?includePending=true` and `&curators=<h1,h2>[&curatorsOnly=true]`. An indexed range query. |
 | `GET /api/v1/calibrations?fp=<sourceFp>` | approved R04 release calibration offsets for `<sourceFp>`; supports `&includePending=true` |
 | `GET /api/v1/calibrations/hash/{prefix}` | **k-anonymity** lookup (R08) for R04 release calibrations by SHA-256 prefix of `sourceFingerprint` |
 | `GET /api/v1/calibrations/dump?cursor=&limit=` | paged public dump of release calibrations (all statuses) |
+| `GET /api/v1/curators` | list active (non-banned) R09 curator profiles with approved endorsement counts |
+| `GET /api/v1/curators/{ref}` | fetch one active (`verified` or `moderator`) curator profile by handle or `ed25519:` key id |
+| `GET /api/v1/curators/dump?cursor=&limit=` | paged public dump of active curator profiles (with trust level) for mirrors |
+| `GET /api/v1/curators/endorsements/dump?cursor=&limit=` | paged public dump of active curator endorsements on approved segments for mirrors |
 | `POST /api/v1/segments` | signed: submit a segment (stored `pending`, 201; idempotent natural-key retries return 200 with `X-Cleanyfin-Deduplicated: true`) |
 | `POST /api/v1/calibrations` | signed: submit a `pending` R04 release offset link (`+/-5m` max offset and runtime delta, `anchorCount >= 2`; idempotent) |
 | `POST /api/v1/calibrations/{id}/status` | signed, moderator: `{"status": "pending" \| "approved" \| "hidden", "reason": "..."}` |
+| `POST /api/v1/curators/profile` | signed, verified/moderator: register or update the caller's R09 curator profile (`handle` is immutable once set; updates `displayName` and `description`) |
+| `POST /api/v1/curators/endorsements` | signed: `{"segmentId":"...","action":"endorse"\|"remove","locked":true\|false}` on approved segments (`endorse` requires verified/moderator; any registered non-banned key can `remove` its own, and moderators can pass `curatorId` with `remove`) |
 | `POST /api/v1/segments/{id}/vote` | signed: `{"value": 1}` or `-1`; one vote per key, replaced on revote; returns `votes`, `verifiedUpvotes`, `verifiedDownvotes`, `status` |
 | `POST /api/v1/segments/{id}/status` | signed, moderator: `{"status": "pending" \| "approved" \| "hidden", "reason": "..."}`; 409 when quorum is missing |
 | `POST /api/v1/submitters/{id}/trust` | signed, moderator: `{"trust": "new" \| "verified" \| "banned", "reason": "..."}` |
@@ -241,7 +248,8 @@ Built: signed submit (with natural-key deduplication) and vote (Go hub, `hubctl`
 Jellyfin plugin, and standalone PWA), moderator status and trust, the
 verified-voter quorum, exact and hash-prefix lookups, R04 release calibration
 offset links (with k-anonymity lookup, opt-in fail-safe single-hop application,
-and moderation), upstream MovieContentFilter 1.1.0 `.mcf` and Kodi/MPlayer
-`.edl` export, the paged public dump, read-only mirror sync (`hubctl sync-mirror`
-and `CLEANYFIN_READ_ONLY=true`), rate limits, and a size guard. Not yet built:
-curator profiles (R09).
+and moderation), R09 curator profiles and locks (with k-anonymity subscription
+filtering, provenance annotations, and mirror sync), upstream MovieContentFilter
+1.1.0 `.mcf` and Kodi/MPlayer `.edl` export, the paged public dumps, read-only
+mirror sync (`hubctl sync-mirror` and `CLEANYFIN_READ_ONLY=true`), rate limits,
+and a size guard.
