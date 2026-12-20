@@ -151,30 +151,33 @@ public static partial class ProfanityScanner
 
     private sealed record Rule(string Label, int Severity, Regex Pattern);
 
-    // Whole-word boundaries using ASCII/Unicode letter lookarounds so hyphens, quotes, and punctuation delimit cleanly
-    // while substrings like "classic", "assassin", "cockpit", "scunthorpe", "shell", "scrap", "dickens" never match.
+    // Whole-word boundaries using ASCII/Unicode letter/digit/asterisk lookarounds so hyphens, quotes, and punctuation
+    // delimit cleanly while substrings ("classic", "assassin", "cockpit", "scunthorpe", "shell", "scrap", "dickens")
+    // and benign markdown/math ("*fun*", "5*5") never falsely match.
     private static Rule Word(string label, int severity, string innerPattern) =>
-        new(label, severity, new Regex($@"(?<![\p{{L}}\p{{Nd}}])(?:{innerPattern})(?![\p{{L}}\p{{Nd}}])",
+        new(label, severity, new Regex($@"(?<![\p{{L}}\p{{Nd}}\*])(?:{innerPattern})(?![\p{{L}}\p{{Nd}}\*])",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled));
 
     private static readonly ImmutableArray<Rule> Rules =
     [
         // Severity 3: extreme
-        Word("motherfucker", 3, @"mother[\s-]*fuck(?:er|ers|ing|in'?|ed|s)?|m[\*\-]{2,6}f[\*\-]{2,5}(?:er|ers|ing)?"),
-        Word("fuck", 3, @"fuck(?:ing|in'?|ed|er|ers|s|head|heads|wad|wads|wit|wits|face|tard|off)?|clusterfuck(?:s)?|f[\*\-]{2,3}k(?:ing|in'?|ed|er|ers|s)?|f[\*\-]{3,5}(?:ing|in'?|ed|er|ers)?"),
-        Word("cunt", 3, @"cunt(?:s|y)?|c[\*\-]{2}t(?:s)?"),
-        Word("slur", 3, @"nigg(?:er|ers|a|as)|faggot(?:s)?|kike(?:s)?|chink(?:s)?|spic(?:s)?"),
+        Word("motherfucker", 3, @"m(?:o|u|a)(?:th|t)?(?:er|a)[\s-]*fuck(?:er|ers|ing|in'?|ed|s|a|as)?|mfer(?:s)?|m(?:o|u|a)?(?:th|t)?(?:er|a)?\*+f\*+[\p{L}\*]*|m\*+f\*+[\p{L}\*]*"),
+        Word("fuck", 3, @"fuck(?:ing|in'?|ed|er|ers|s|a|as|az|head|heads|wad|wads|wit|wits|face|tard|off)?|fuk(?:ing|in'?|ed|er|ers|s|ka|kas)?|clusterfuck(?:s)?|f[\*\-]+c?k(?:ing|in'?|ed|er|ers|s|a|as|az)?|f[\*\-]{2,5}(?:ing|in'?|ed|er|ers|a|as|s)?"),
+        Word("cunt", 3, @"cunt(?:s|y)?|c[\*\-]+t(?:s)?"),
+        Word("slur", 3, @"nigg(?:er|ers|a|as|az)|n\*+g+[\p{L}\*]*|faggot(?:s)?|fag(?:s)?|kike(?:s)?|chink(?:s)?|spic(?:s)?|trann(?:y|ies)"),
 
         // Severity 2: strong
-        Word("bullshit", 2, @"bullshit(?:ting|ted|ter|ters|s)?|horseshit|apeshit|batshit|dipshit(?:s)?|shithead(?:s)?|shitload(?:s)?|shitshow(?:s)?|shithole(?:s)?"),
-        Word("shit", 2, @"shit(?:ty|tier|tiest|ting|ted|s)?|sh[\*\-]t(?:ty|ting|s)?"),
+        Word("bullshit", 2, @"bullshit(?:ting|tin'?|ted|ter|ters|s)?|horseshit|apeshit|batshit|dipshit(?:s)?|shithead(?:s)?|shitload(?:s)?|shitshow(?:s)?|shithole(?:s)?"),
+        Word("shit", 2, @"shit(?:ty|tier|tiest|ting|tin'?|ted|s)?|shyt|s(?:h)?[\*\-]+t(?:ty|ting|tin'?|s)?"),
         Word("son of a bitch", 2, @"son\s+of\s+a\s+bitch(?:es)?"),
-        Word("bitch", 2, @"bitch(?:es|ing|ed|y|ier|iest)?|b[\*\-]tch(?:es|ing|y)?"),
-        Word("asshole", 2, @"asshole(?:s)?|a[\*\-]{2}hole(?:s)?"),
+        Word("bitch", 2, @"bitch(?:es|ing|ed|y|ier|iest)?|biatch(?:es)?|b(?:i)?[\*\-]+(?:ch|ches|ching|chy|h)"),
+        Word("asshole", 2, @"asshole(?:s)?|arsehole(?:s)?|a[\*\-]+h(?:ole|oles)"),
         Word("cocksucker", 2, @"cocksuck(?:er|ers|ing)"),
-        Word("dickhead", 2, @"dickhead(?:s)?|dickwad(?:s)?"),
-        Word("bastard", 2, @"bastard(?:s)?"),
-        Word("goddamn", 2, @"god[\s-]*damn(?:ed|it)?"),
+        Word("dickhead", 2, @"dickhead(?:s)?|dickwad(?:s)?|d[\*\-]+k(?:head|heads)"),
+        Word("pussy", 2, @"puss(?:y|ies)|p[\*\-]+s?y"),
+        Word("wanker", 2, @"wanker(?:s)?"),
+        Word("bastard", 2, @"bastard(?:s)?|b[\*\-]+stard(?:s)?"),
+        Word("goddamn", 2, @"god[\s-]*damn(?:ed|it)?|g[\*\-]+d+a[\*\-]+n(?:ed)?"),
         Word("whore", 2, @"whore(?:s|house|houses)?|manwhore(?:s)?"),
         Word("slut", 2, @"slut(?:s|ty)?"),
         Word("douchebag", 2, @"douchebag(?:s)?|douche(?:s)?"),
@@ -182,12 +185,12 @@ public static partial class ProfanityScanner
         Word("piss off", 2, @"piss(?:ed|ing)?\s+off"),
 
         // Severity 1: mild
-        Word("damn", 1, @"damn(?:ed|it|ing)?|dammit"),
+        Word("damn", 1, @"damn(?:ed|it|ing|s)?|dammit|d[\*\-]+n(?:s|ed|ing)?"),
         Word("hell", 1, @"hell"),
         Word("ass", 1, @"ass(?:es)?|badass(?:es)?|jackass(?:es)?|smartass(?:es)?|dumbass(?:es)?|half-?ass(?:ed)?"),
-        Word("crap", 1, @"crap(?:py|pier|piest)?"),
+        Word("crap", 1, @"crap(?:py|pier|piest|s)?"),
         Word("piss", 1, @"piss(?:ed|ing|es)?"),
-        Word("dick", 1, @"dick(?:s)?"),
+        Word("dick", 1, @"dick(?:s)?|d[\*\-]+k(?:s)?"),
         Word("cock", 1, @"cock(?:s)?"),
     ];
 
@@ -224,7 +227,7 @@ public static partial class ProfanityScanner
                 continue;
 
             long start = Math.Max(0, cue.StartMs - pad);
-            long end = cue.EndMs + pad;
+            long end = Math.Max(cue.EndMs, cue.StartMs + 150) + pad;
             if (durationMs is { } dur && dur > 0)
                 end = Math.Min(dur, end);
             if (end <= start)

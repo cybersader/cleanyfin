@@ -78,11 +78,34 @@ public sealed class SubtitleProfanityTests
             new SubtitleCue(1, 1_000, 3_000, "A classic assassin sat in the cockpit watching a peacock near Scunthorpe."),
             new SubtitleCue(2, 4_000, 6_000, "Hello, assume you pass the scrap shell across the grass in class."),
             new SubtitleCue(3, 7_000, 9_000, "Charles Dickens described a prickly therapist with a bloody nose and a mishit."),
+            new SubtitleCue(4, 10_000, 12_000, "Markdown *fun* and math 5*5 = 25 and *bass* notes should never trigger."),
         };
 
         var report = ProfanityScanner.Scan(cues, minSeverity: 1, padMs: 0);
-        Assert.Equal(3, report.CueCount);
+        Assert.Equal(4, report.CueCount);
         Assert.Empty(report.Suggestions);
+    }
+
+    [Fact]
+    public void CatchesWhisperMaskedTokensSlangAndSanitizesTinyCues()
+    {
+        var cues = new[]
+        {
+            new SubtitleCue(1, 1_000, 1_010, "That is s**t, b***h!"),
+            new SubtitleCue(2, 2_000, 3_000, "Don't f*ck around, mfer."),
+            new SubtitleCue(3, 4_000, 5_000, "Oh d**n, what a wanker and arsehole!"),
+        };
+
+        var report = ProfanityScanner.Scan(cues, minSeverity: 1, padMs: 0);
+        Assert.Equal(3, report.Suggestions.Length);
+        Assert.True(report.Suggestions[0].EndMs - report.Suggestions[0].StartMs >= 150);
+        Assert.Contains("shit", report.Suggestions[0].MatchedTerms);
+        Assert.Contains("bitch", report.Suggestions[0].MatchedTerms);
+        Assert.Contains("fuck", report.Suggestions[1].MatchedTerms);
+        Assert.Contains("motherfucker", report.Suggestions[1].MatchedTerms);
+        Assert.Contains("damn", report.Suggestions[2].MatchedTerms);
+        Assert.Contains("wanker", report.Suggestions[2].MatchedTerms);
+        Assert.Contains("asshole", report.Suggestions[2].MatchedTerms);
     }
 
     [Fact]
