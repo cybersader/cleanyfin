@@ -81,6 +81,9 @@ type Options struct {
 	SignatureMaxSkew time.Duration
 	// MaxTrackedClients bounds each limiter and the replay cache. 0 means 100000.
 	MaxTrackedClients int
+	// ReadOnly refuses every write endpoint (POST) with 405 so the binary can
+	// serve a public read-only mirror populated by `hubctl sync-mirror`.
+	ReadOnly bool
 	// Now overrides the clock (tests). nil means time.Now.
 	Now func() time.Time
 }
@@ -134,13 +137,24 @@ func New(st *store.Store, log *slog.Logger, opts Options) http.Handler {
 	mux.HandleFunc("GET /readyz", a.ready)                                    // readiness (DB reachable)
 	mux.HandleFunc("GET /api/v1/stats", a.stats)                              //
 	mux.HandleFunc("GET /api/v1/segments", a.getSegments)                     // ?fp=<fingerprint>[&includePending=true]
+	mux.HandleFunc("GET /api/v1/segments/export", a.exportSegments)           // ?fp=<fingerprint>&format=mcf|edl
 	mux.HandleFunc("GET /api/v1/segments/hash/{prefix}", a.getSegmentsByHash) // k-anonymity (R08)
-	mux.HandleFunc("POST /api/v1/segments", a.postSegment)                    // signed: submit (lands pending)
-	mux.HandleFunc("POST /api/v1/segments/{id}/vote", a.postVote)             // signed: up/down vote
-	mux.HandleFunc("POST /api/v1/segments/{id}/status", a.postStatus)         // signed, moderator: pending|approved|hidden
-	mux.HandleFunc("POST /api/v1/submitters/{id}/trust", a.postTrust)         // signed, moderator: new|verified|banned
+	mux.HandleFunc("POST /api/v1/segments", a.writeGuard(a.postSegment))      // signed: submit (lands pending)
+	mux.HandleFunc("POST /api/v1/segments/{id}/vote", a.writeGuard(a.postVote))     // signed: up/down vote
+	mux.HandleFunc("POST /api/v1/segments/{id}/status", a.writeGuard(a.postStatus)) // signed, moderator: pending|approved|hidden
+	mux.HandleFunc("POST /api/v1/submitters/{id}/trust", a.writeGuard(a.postTrust)) // signed, moderator: new|verified|banned
 	mux.HandleFunc("GET /api/v1/dump", a.dump)                                // paged public dump for mirrors (R03)
 	return a.corsMiddleware(a.logMiddleware(mux))
+}
+
+func (a *API) writeGuard(next http.HandlerFunc) http.HandlerFunc {
+	if !a.opts.ReadOnly {
+		return next
+	}
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Allow", "GET, OPTIONS")
+		writeErr(w, http.StatusMethodNotAllowed, "read-only mirror: submit writes to the upstream hub")
+	}
 }
 
 // corsMiddleware allows the marking PWA (a separate origin) to call the API.

@@ -52,6 +52,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		return pubkey(args[1:], stdout, stderr)
 	case "send":
 		return send(args[1:], stdin, stdout, stderr, getenv)
+	case "sync-mirror":
+		return syncMirror(args[1:], stdout, stderr, getenv)
 	default:
 		usage(stderr)
 		return 2
@@ -62,7 +64,8 @@ func usage(w io.Writer) {
 	fmt.Fprintln(w, `usage:
   hubctl keygen -out FILE
   hubctl pubkey -key FILE
-  hubctl send -key FILE [-hub URL] METHOD PATH [BODY | @file | -]`)
+  hubctl send -key FILE [-hub URL] METHOD PATH [BODY | @file | -]
+  hubctl sync-mirror -source URL -db FILE [-limit N] [-max-pages N]`)
 }
 
 func keygen(args []string, stdout, stderr io.Writer) int {

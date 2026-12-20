@@ -19,6 +19,36 @@ docker compose down                   # data persists in the cleanyfin-data volu
 No local Go toolchain needed — the image builds the binaries. Backup = copy the
 SQLite file from the `cleanyfin-data` volume.
 
+## Export `.mcf` or Kodi/mpv `.edl`
+
+Any client or player can download approved segments for a release fingerprint as
+MovieContentFilter (`.mcf` / WebVTT) or Kodi/MPlayer/mpv `.edl`:
+
+```bash
+curl "http://localhost:8080/api/v1/segments/export?fp=osh:0123456789abcdef&format=mcf" -o movie.mcf
+curl "http://localhost:8080/api/v1/segments/export?fp=osh:0123456789abcdef&format=edl" -o movie.edl
+```
+
+Add `&includePending=true` to include unvetted `pending` rows for review.
+
+## Stand up a read-only mirror in 5 minutes (R03)
+
+A mirror pulls the paged public dump (`/api/v1/dump`) into a local SQLite WAL
+database atomically via `hubctl sync-mirror` and serves reads with
+`CLEANYFIN_READ_ONLY=true` (all `POST` write endpoints answer `405` pointing
+contributors to the upstream hub):
+
+```bash
+# 1. Sync the full dump atomically into ./mirror.db (safe to re-run on a cron/timer):
+hubctl sync-mirror -source https://hub.example.com -db ./mirror.db
+
+# 2. Serve the mirror read-only (exact lookups, k-anonymity hash-prefix, MCF/EDL export, and dump all work):
+CLEANYFIN_READ_ONLY=true CLEANYFIN_DB=./mirror.db cleanyfin-api
+```
+
+If an upstream page fails validation or disconnects mid-sync, `ReplaceMirrorSegments`
+rolls back cleanly and leaves the previous mirror snapshot untouched.
+
 ## How a segment gets served
 
 1. A contributor submits a **signed** segment. It is stored as `pending`.
