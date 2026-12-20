@@ -10,12 +10,16 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Shared in-process flag so MainActivity's "Bind remote button" wizard can receive
- * spare remote keys directly without QuickMarkAccessibilityService consuming them.
+ * Shared in-process bridge so MainActivity's "Pick remote button" wizard can receive
+ * system-intercepted remote keys (such as the onn. 4K Pro Star button) directly from
+ * QuickMarkAccessibilityService before Android TV's default shortcut handler steals them.
  */
 object BindingCaptureState {
     val isCapturing = AtomicBoolean(false)
     val isServiceConnected = AtomicBoolean(false)
+
+    @Volatile
+    var onCapturedKey: ((keyCode: Int, scanCode: Int) -> Unit)? = null
 }
 
 /**
@@ -68,10 +72,26 @@ class QuickMarkAccessibilityService : AccessibilityService() {
 
     override fun onKeyEvent(event: KeyEvent?): Boolean {
         if (event == null || !::store.isInitialized) return false
-        if (BindingCaptureState.isCapturing.get()) return false
+        if (BindingCaptureState.isCapturing.get()) {
+            val code = event.keyCode
+            val scan = event.scanCode
+            if (code == KeyEvent.KEYCODE_BACK) {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    mainHandler.post { BindingCaptureState.onCapturedKey?.invoke(code, scan) }
+                }
+                return true
+            }
+            // Intercept hardware shortcut keys (such as the Star button) before SystemUI steals them,
+            // while letting DPAD/Back/etc. report as reserved without launching external apps.
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                mainHandler.post { BindingCaptureState.onCapturedKey?.invoke(code, scan) }
+            }
+            return true
+        }
 
         val boundKey = store.triggerKeyCode
-        if (boundKey == KeyBindingPolicy.UNBOUND || event.keyCode != boundKey) {
+        val boundScan = store.triggerScanCode
+        if (!KeyBindingPolicy.matchesTrigger(event.keyCode, event.scanCode, boundKey, boundScan)) {
             return false
         }
         // Only hijack the spare button when configured and a token is stored (fast main-thread check, no Keystore IPC).
