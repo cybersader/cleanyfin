@@ -42,12 +42,21 @@ Recommended couch bindings:
 - **Single press** (spare remote key or HA button): call `rest_command.cleanyfin_quick_mark` with `mode: "mark"` (silent mark, keep watching).
 - **Long press**: call `rest_command.cleanyfin_quick_mark` with `mode: "both"` (marks the moment and arms the 3-minute **Edit on phone** banner; optionally push a Home Assistant mobile notification linking to `/cleanyfin/review`).
 
-## Phase B: Standalone Android TV Companion APK (planned)
+## Phase B: Standalone Android TV Companion APK (`tv-companion/`)
 
-For households without Home Assistant, the Phase B companion app will:
-- Authenticate via Jellyfin **Quick Connect** to obtain a revocable per-user access token stored in **Android Keystore** (never an API key).
-- Use a minimal Android TV `AccessibilityService` to intercept one user-chosen spare remote key without pausing Wholphin.
-- Show a discreet 1.5-second upper-corner checkmark only after server acknowledgement (no category labels or viewer names on screen).
-- Queue failed requests locally if Wi-Fi drops briefly.
+For households without Home Assistant (or anyone who wants one-button remote marking directly on Android TV / Google TV boxes like the onn. 4K Pro), the companion app in `tv-companion/`:
+- Authenticates via Jellyfin **Quick Connect** to obtain a revocable per-user access token encrypted in hardware-backed **Android Keystore (AES-256-GCM)** (never an API key; backup disabled).
+- Uses a minimal Android TV `AccessibilityService` (`canRetrieveWindowContent="false"`, never reading screen content) to intercept one user-chosen spare remote key without pausing Wholphin, while blocking essential navigation, power, and volume keys from being bound.
+- Maps **single press** to a quiet mark (`mode: "mark"`) and **long press (0.7s)** to mark plus the 3-minute phone handoff (`mode: "both"`).
+- Shows a discreet non-focusable `TYPE_ACCESSIBILITY_OVERLAY` upper-corner pill (`✓ Marked` or `✓ Open Cleanyfin on your phone`) only after server acknowledgement, with no category labels or viewer names on screen.
+- Performs one bounded transient retry (within 3 seconds) if Wi-Fi drops briefly, and never retries stale requests.
 
-Before building the Phase B APK, confirm on your specific Google TV box that an `AccessibilityService` receives the chosen spare key while Wholphin is playing without triggering a pause or overlay steal.
+Build and sideload from `tv-companion/` (Google TV 12+ uses Wireless debugging pairing, or `adb connect <android-tv-ip>:5555` over LAN):
+
+```bash
+cd tv-companion
+./gradlew testDebugUnitTest assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Then open **Cleanyfin TV** on your TV, save your Jellyfin URL, approve the 6-digit Quick Connect code, bind a spare remote button, enable **Cleanyfin Quick-Mark Button** in Android TV Accessibility Settings, and confirm your chosen spare key fires cleanly while Wholphin plays without pausing.
