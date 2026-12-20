@@ -16,7 +16,11 @@
 <body class="phone">
   <main>
     <header class="topbar">
-      <div class="brand"><img src="assets/icon.svg" alt="" width="28" height="28" /><h1>Cleanyfin</h1></div>
+      <div class="brand"><img src="assets/icon.svg" alt="" width="24" height="24" /><h1>Cleanyfin</h1></div>
+      <nav class="seg-nav" aria-label="Cleanyfin pages">
+        <a href="capture" aria-current="page">Mark</a>
+        <a href="review">Review</a>
+      </nav>
     </header>
 
     <aside id="handoffBanner" class="handoff" role="status" hidden>
@@ -31,8 +35,8 @@
     </aside>
 
     <aside id="install" class="install" hidden>
-      <p id="installTip">Add Cleanyfin to your home screen: Share, then Add to Home Screen.</p>
-      <button id="installBtn" class="small" hidden>Install</button>
+      <p id="installTip">Tip: Share -> Add to Home Screen for 1-tap marking.</p>
+      <button id="installBtn" class="ghost small" hidden>Install</button>
       <button id="installClose" class="ghost icon" aria-label="Dismiss">&times;</button>
     </aside>
 
@@ -49,30 +53,41 @@
 
     <section class="capture" data-needs-login hidden aria-labelledby="captureTitle">
       <h2 id="captureTitle" class="sr-only">Mark while watching</h2>
-      <label id="sessionPickLabel" class="pick-tv" hidden>Which TV are you watching?
+      <label id="sessionPickLabel" class="pick-tv" hidden>TV
         <select id="sessionPick"></select>
       </label>
-      <div id="nowBlock" class="now-playing" data-state="idle" role="status">
-        <span class="live-dot" aria-hidden="true"></span>
-        <span class="eyebrow">Now playing</span>
-        <p id="captureNow" class="now">Looking for what you are watching…</p>
+      <div id="nowBlock" class="now-strip" data-state="idle" role="status">
+        <p id="captureNow" class="now">Looking for playback…</p>
         <span id="offlineBadge" class="badge" hidden>Offline</span>
       </div>
-      <button id="markBtn" class="mark primary" disabled>Mark</button>
-      <div class="quick" role="group" aria-label="Mark with a category">
-        <button class="cat" data-cat="language" disabled>Language</button>
-        <button class="cat" data-cat="violence" disabled>Violence</button>
-        <button class="cat" data-cat="sex_nudity" disabled>Sex / Nudity</button>
-        <button class="cat" data-cat="other" disabled>Other</button>
+
+      <div class="capture-actions">
+        <button id="markBtn" class="mark primary" disabled>
+          <span class="action-title">Mark moment</span>
+          <span class="action-sub">Tap after something happens</span>
+        </button>
+        <button id="spanBtn" class="span" aria-pressed="false" disabled>
+          <span class="action-title">Start scene</span>
+          <span class="action-sub">Tap at start, tap again to stop</span>
+        </button>
       </div>
-      <button id="spanBtn" class="span" aria-pressed="false" disabled>Start span</button>
+
+      <div class="quick-wrap">
+        <p class="quick-label">Quick tag (marks a moment, or labels an open scene)</p>
+        <div class="quick" role="group" aria-label="Mark with a category">
+          <button class="cat" data-cat="language" disabled>Language</button>
+          <button class="cat" data-cat="violence" disabled>Violence</button>
+          <button class="cat" data-cat="sex_nudity" disabled>Sex / Nudity</button>
+          <button class="cat" data-cat="other" disabled>Other</button>
+        </div>
+      </div>
+
       <p id="captureStatus" class="status" aria-live="polite"></p>
-      <p class="hint">Rough is fine. Exact times are set later at review.</p>
       <ol id="captureList" class="captures" aria-label="Recent marks"></ol>
       <p id="queueStatus" class="queue" aria-live="polite"></p>
       <button id="exportBtn" class="block" hidden>Export unsent (<span id="queueCount">0</span>)</button>
       <footer class="foot">
-        <a href="review">Review marks</a>
+        <span class="hint">Exact start/stop times can always be tightened in Review.</span>
         <button id="signOutBtn" class="link">Sign out <span id="whoami"></span></button>
       </footer>
     </section>
