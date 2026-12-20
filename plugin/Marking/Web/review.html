@@ -35,6 +35,11 @@
   <div class="review" data-needs-login hidden>
     <aside class="side panel" aria-label="Captures and marks">
       <label>Title <select id="itemSelect"><option value="">Choose a title…</option></select></label>
+      <details id="libraryPanel" hidden><summary>Open any library title</summary>
+        <input id="librarySearch" type="search" placeholder="Search movies or episodes…" autocomplete="off" spellcheck="false" />
+        <p id="libraryStatus" class="hint"></p>
+        <ol id="libraryResults" class="list"></ol>
+      </details>
       <details id="testPanel" hidden><summary>Test playback</summary>
         <p>Only measured layouts can play. Test filtering may have sound or picture seams.</p>
         <label id="testControl" hidden><input type="checkbox" id="testPlayback" /> Allow test playback</label>
@@ -43,6 +48,7 @@
       <h2>Captures <span id="captureCount" class="count"></span></h2>
       <ol id="captures" class="list"></ol>
       <h2>Marks <span id="markCount" class="count"></span></h2>
+      <button id="acceptAllBtn" class="small block" hidden>Accept all proposed</button>
       <ol id="marks" class="list"></ol>
     </aside>
 
@@ -89,6 +95,47 @@
           </dl>
         </details>
       </div>
+
+      <section id="subPanel" class="sub-panel panel" hidden aria-label="Subtitle profanity scan">
+        <details id="subDetails">
+          <summary>Subtitle profanity scan <span id="subSummaryCount" class="count"></span></summary>
+          <div class="sub-body">
+            <div class="sub-controls">
+              <label class="wide">Subtitle track <select id="subTrack"><option value="">No text subtitle tracks</option></select></label>
+              <label>Minimum severity <select id="subSeverity">
+                <option value="2" selected>2, strong+</option>
+                <option value="1">1, mild+</option>
+                <option value="3">3, extreme</option>
+              </select></label>
+              <label>Action <select id="subAction">
+                <option value="skip" selected>skip</option>
+                <option value="mute">mute</option>
+              </select></label>
+              <label>Pad <select id="subPad">
+                <option value="150" selected>150 ms</option>
+                <option value="0">0 ms</option>
+                <option value="300">300 ms</option>
+              </select></label>
+            </div>
+            <div class="sub-bar">
+              <button id="subScanBtn" type="button">Scan track</button>
+              <label class="file-btn">Load .srt / .vtt<input id="subFile" type="file" accept=".srt,.vtt,text/vtt,application/x-subrip,text/plain" class="sr-only" /></label>
+            </div>
+            <p id="subStatus" class="status" aria-live="polite"></p>
+            <div id="subResults" class="sub-results" hidden>
+              <div class="sub-toolbar">
+                <div class="sub-pick-actions">
+                  <button id="subSelectNew" type="button" class="small ghost">Select new</button>
+                  <button id="subSelectNone" type="button" class="small ghost">Clear</button>
+                </div>
+                <button id="subAddBtn" type="button" class="primary small">Add proposed marks</button>
+              </div>
+              <ol id="subList" class="sub-list"></ol>
+              <p class="hint">Subtitle text is shown for review only and is never stored in marks or snapshots.</p>
+            </div>
+          </div>
+        </details>
+      </section>
     </section>
 
     <section class="editor panel" aria-labelledby="editorTitle">

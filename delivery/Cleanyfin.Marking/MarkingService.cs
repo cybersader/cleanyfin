@@ -84,6 +84,20 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
     });
 
     /// <summary>
+    /// Creates a proposed mark from a human-reviewed subtitle suggestion. Subtitle cues are not frame-qualified, so
+    /// zero-leak <c>cut</c> is refused here (use <c>skip</c>, <c>mute</c>, or <c>mark</c>). The mark starts in
+    /// <c>proposed</c> and never enters a snapshot until a reviewer explicitly accepts and publishes it.
+    /// </summary>
+    public MarkingResult<Mark> ProposeFromSubtitle(string markRef, string bindingRev, MarkEdit exact, string actor) => Run(() =>
+    {
+        Require(governance.MayMark(actor), MarkingRefusal.NotPermitted);
+        Require(exact.Action != "cut", MarkingRefusal.InvalidValue);
+        var (category, subcategory) = Classify(exact, previousSubcategory: null);
+        return Create(WithDigest(new Mark(markRef, 1, bindingRev, exact.StartMs, exact.EndMs, Mark.ReviewerBounds, category,
+            subcategory, exact.Severity, exact.Action, Proposed, new([], "auto:subtitle", actor, HouseholdLicense), actor, null)));
+    });
+
+    /// <summary>
     /// Sets exact bounds and classification as a new revision in <c>proposed</c>. Editing an accepted mark therefore
     /// drops it from the next snapshot until that new revision is accepted. Markers may edit only their own proposed marks.
     /// </summary>

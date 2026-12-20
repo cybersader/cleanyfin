@@ -12,7 +12,9 @@ using Cleanyfin.Delivery;
 using Cleanyfin.Marking;
 using Jellyfin.Plugin.Cleanyfin.AuthRange;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.MediaSegments;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Model.Entities;
@@ -32,7 +34,8 @@ namespace Jellyfin.Plugin.Cleanyfin.Marking;
 [Authorize]
 [Route("Cleanyfin/marking")]
 public sealed class MarkingController(IAuthorizationContext auth, ILibraryManager? library = null,
-    IMediaSegmentManager? segments = null, ILogger<MarkingController>? logger = null) : ControllerBase
+    IMediaSegmentManager? segments = null, ILogger<MarkingController>? logger = null,
+    ISubtitleEncoder? subtitleEncoder = null) : ControllerBase
 {
     private const int MaxBody = 64 * 1024;
     private static readonly Dictionary<string, string> Assets = new(StringComparer.Ordinal)
@@ -182,6 +185,199 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         }
         return Json(new JsonObject { ["items"] = list });
     }));
+
+    /// <summary>Searches visible movies and episodes so markers can open any library title for subtitle scanning.</summary>
+    [HttpGet("library")]
+    public async Task<IActionResult> Library([FromQuery] string? q = null, [FromQuery] int limit = 25) =>
+        await Act(null, (h, user) => h.Use(user, s =>
+        {
+            if (!s.Governance.MayMark(s.Actor))
+                return Refuse(MarkingRefusal.NotPermitted);
+            var list = new JsonArray();
+            foreach (var v in h.SearchLibrary(user, q, limit))
+            {
+                var ep = v as Episode;
+                list.Add(new JsonObject
+                {
+                    ["itemId"] = v.Id.ToString("N"),
+                    ["name"] = v.Name,
+                    ["year"] = v.ProductionYear,
+                    ["seriesName"] = ep?.SeriesName,
+                    ["season"] = ep?.ParentIndexNumber,
+                    ["episode"] = ep?.IndexNumber,
+                    ["kind"] = ep is not null ? "episode" : "movie",
+                    ["hasTextSubtitles"] = SubtitleLoader.HasTextSubtitles(v),
+                });
+            }
+            return Json(new JsonObject { ["items"] = list });
+        }));
+
+    /// <summary>Lists subtitle tracks on one visible item so the reviewer can pick a text track to scan.</summary>
+    [HttpGet("items/{itemId}/subtitles")]
+    public async Task<IActionResult> Subtitles(string itemId) => await Act(null, (h, user) =>
+    {
+        if (h.Visible(itemId, user) is not { } video)
+            return Refuse("UnknownItem", 404);
+        return h.Use(user, s =>
+        {
+            if (!s.Governance.MayMark(s.Actor))
+                return Refuse(MarkingRefusal.NotPermitted);
+            var tracks = new JsonArray();
+            foreach (var t in SubtitleLoader.ListTracks(video))
+            {
+                tracks.Add(new JsonObject
+                {
+                    ["index"] = t.Index,
+                    ["language"] = t.Language,
+                    ["displayTitle"] = t.DisplayTitle,
+                    ["codec"] = t.Codec,
+                    ["isExternal"] = t.IsExternal,
+                    ["isText"] = t.IsText,
+                    ["isDefault"] = t.IsDefault,
+                    ["isForced"] = t.IsForced,
+                });
+            }
+            return Json(new JsonObject { ["tracks"] = tracks });
+        });
+    });
+
+    /// <summary>
+    /// Read-only profanity scan of one text subtitle track or uploaded .srt/.vtt payload. Returns ephemeral cue
+    /// previews for human vetting and writes nothing to disk or the audit log.
+    /// </summary>
+    [HttpPost("items/{itemId}/subtitle-scan")]
+    public async Task<IActionResult> SubtitleScan(string itemId) =>
+        await ActAsync(await Body(SubtitleParser.MaxBytes + 4096), async (h, user, body) =>
+        {
+            var parsed = MarkingRequests.ParseSubtitleScan(body);
+            if (!parsed.Accepted)
+                return Refuse(parsed.Reason!.Value);
+            if (h.Visible(itemId, user) is not { } video)
+                return Refuse("UnknownItem", 404);
+            var allowed = h.Use(user, s => s.Governance.MayMark(s.Actor));
+            if (!allowed)
+                return Refuse(MarkingRefusal.NotPermitted);
+
+            var req = parsed.Value!;
+            string text;
+            string source;
+            if (req.SubtitleText is not null)
+            {
+                text = req.SubtitleText;
+                source = "upload";
+            }
+            else
+            {
+                var loaded = await SubtitleLoader.LoadTextAsync(video, req.StreamIndex!.Value, subtitleEncoder,
+                    HttpContext.RequestAborted).ConfigureAwait(false);
+                if (loaded.Text is null)
+                    return Refuse(loaded.Refusal ?? "SubtitleReadFailed", loaded.StatusCode);
+                text = loaded.Text;
+                source = loaded.Source ?? "track";
+            }
+
+            var existing = h.Use(user, s => s.Store.LatestMarks()
+                .Where(m => ItemOf(m.BindingRev) == itemId && m.State is MarkingService.Proposed or MarkingService.Accepted)
+                .Select(m => (m.StartMs, m.EndMs))
+                .ToArray());
+
+            var cues = SubtitleParser.Parse(text);
+            long? durationMs = video.RunTimeTicks is { } ticks && ticks > 0 ? ticks / 10_000 : null;
+            var report = ProfanityScanner.Scan(cues, req.MinSeverity, req.PadMs, durationMs, existing);
+
+            var suggestions = new JsonArray();
+            foreach (var sug in report.Suggestions)
+            {
+                suggestions.Add(new JsonObject
+                {
+                    ["cueIndex"] = sug.CueIndex,
+                    ["startMs"] = sug.StartMs,
+                    ["endMs"] = sug.EndMs,
+                    ["severity"] = sug.Severity,
+                    ["matchedTerms"] = new JsonArray(sug.MatchedTerms.Select(t => (JsonNode)t!).ToArray()),
+                    ["previewText"] = sug.PreviewText,
+                    ["alreadyCovered"] = sug.AlreadyCovered,
+                });
+            }
+            return Json(new JsonObject
+            {
+                ["cueCount"] = report.CueCount,
+                ["matchCount"] = report.Suggestions.Length,
+                ["source"] = source,
+                ["suggestions"] = suggestions,
+            });
+        });
+
+    /// <summary>Creates proposed auto:subtitle marks for human-vetted subtitle suggestions on the verified edition.</summary>
+    [HttpPost("items/{itemId}/subtitle-marks")]
+    public async Task<IActionResult> CreateSubtitleMarks(string itemId) =>
+        await Act(await Body(256 * 1024), (h, user, body) =>
+        {
+            var parsed = MarkingRequests.ParseSubtitleMarks(body);
+            if (!parsed.Accepted)
+                return Refuse(parsed.Reason!.Value);
+            if (h.Visible(itemId, user) is not { } video)
+                return Refuse("UnknownItem", 404);
+            var binding = h.Bind(video);
+            return h.Use(user, s =>
+            {
+                if (!s.Governance.MayMark(s.Actor))
+                    return Refuse(MarkingRefusal.NotPermitted);
+                var created = new JsonArray();
+                foreach (var edit in parsed.Value!.Marks)
+                {
+                    var markRef = "mark:" + Guid.NewGuid().ToString("N");
+                    var made = s.Service.ProposeFromSubtitle(markRef, binding.BindingRev, edit, s.Actor);
+                    if (!made.Accepted)
+                        return Refuse(made.Reason!.Value);
+                    var node = JsonNode.Parse(MarkingDocuments.WriteMark(made.Value!))!.AsObject();
+                    node["fileChanged"] = false;
+                    created.Add(node);
+                }
+                return Json(new JsonObject { ["count"] = created.Count, ["marks"] = created }, 201);
+            });
+        });
+
+    /// <summary>Accepts an explicit list of reviewed mark revisions on one item, preserving per-mark audit events.</summary>
+    [HttpPost("items/{itemId}/accept-proposed")]
+    public async Task<IActionResult> AcceptProposed(string itemId) =>
+        await Act(await Body(64 * 1024), (h, user, body) =>
+        {
+            var parsed = MarkingRequests.ParseAcceptBatch(body);
+            if (!parsed.Accepted)
+                return Refuse(parsed.Reason!.Value);
+            if (h.Visible(itemId, user) is not { } video)
+                return Refuse("UnknownItem", 404);
+            return h.Use(user, s =>
+            {
+                if (!s.Governance.MayReview(s.Actor))
+                    return Refuse(MarkingRefusal.NotPermitted);
+                int accepted = 0, failed = 0;
+                var results = new JsonArray();
+                foreach (var item in parsed.Value!.Marks)
+                {
+                    var mark = s.Store.FindMark(item.Ref);
+                    if (mark is null || ItemOf(mark.BindingRev) != itemId)
+                    {
+                        failed++;
+                        results.Add(new JsonObject { ["ref"] = item.Ref, ["rev"] = item.Rev, ["status"] = "refused", ["refusal"] = MarkingRefusal.UnknownMark.ToString() });
+                        continue;
+                    }
+                    var decided = s.Service.Accept(item.Ref, item.Rev, s.Actor);
+                    if (decided.Accepted)
+                    {
+                        accepted++;
+                        results.Add(new JsonObject { ["ref"] = item.Ref, ["rev"] = item.Rev, ["status"] = "accepted", ["seq"] = decided.Value!.Seq });
+                    }
+                    else
+                    {
+                        failed++;
+                        results.Add(new JsonObject { ["ref"] = item.Ref, ["rev"] = item.Rev, ["status"] = "refused", ["refusal"] = decided.Reason!.Value.ToString() });
+                    }
+                }
+                return Json(new JsonObject { ["accepted"] = accepted, ["failed"] = failed, ["results"] = results });
+            });
+        });
 
     /// <summary>
     /// Captures and current marks for one item, its verified binding and frame rate. Markers and reviewers see the whole
@@ -375,14 +571,14 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
 
     // ---------------- plumbing ----------------
 
-    private async Task<byte[]?> Body()
+    private async Task<byte[]?> Body(int maxBytes = MaxBody)
     {
         using var m = new MemoryStream();
         var buffer = new byte[8192];
         int read;
         while ((read = await Request.Body.ReadAsync(buffer, HttpContext.RequestAborted)) > 0)
         {
-            if (m.Length + read > MaxBody)
+            if (m.Length + read > maxBytes)
                 return null;
             m.Write(buffer, 0, read);
         }
@@ -392,7 +588,10 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     private Task<IActionResult> Act(byte[]? body, Func<HouseholdMarking, Guid, IActionResult> run) =>
         Act(body ?? [], (h, u, _) => run(h, u));
 
-    private async Task<IActionResult> Act(byte[]? body, Func<HouseholdMarking, Guid, byte[], IActionResult> run)
+    private Task<IActionResult> Act(byte[]? body, Func<HouseholdMarking, Guid, byte[], IActionResult> run) =>
+        ActAsync(body, (h, u, b) => Task.FromResult(run(h, u, b)));
+
+    private async Task<IActionResult> ActAsync(byte[]? body, Func<HouseholdMarking, Guid, byte[], Task<IActionResult>> run)
     {
         GrantPipeline.Private(HttpContext);
         var a = await auth.GetAuthorizationInfo(HttpContext);
@@ -402,7 +601,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             return Refuse(MarkingRefusal.LimitExceeded);
         try
         {
-            return run(Household, a.UserId, body);
+            return await run(Household, a.UserId, body).ConfigureAwait(false);
         }
         catch (StoreUnreadable e)
         {

@@ -11,6 +11,8 @@ const state = {
   fps: null, clock: null, timingRow: null, timingFault: null, chain: Promise.resolve(),
   // Standard browser timing: the capture a new mark is placed from, and why the preview cannot play here.
   captureRef: null, videoError: null,
+  // Subtitle profanity scan state (ephemeral preview text never leaves the browser).
+  subTracks: [], subSuggestions: [], subChecked: new Set(), subUploadText: null, libTimer: null,
 };
 // ?measure=1 keeps frame stepping on an unmeasured browser, so the timing harness can measure it.
 const MEASURING = new URLSearchParams(location.search).get('measure') === '1';
@@ -267,6 +269,8 @@ function render() {
   $('markTitle').textContent = m ? `${m.ref.slice(0, 13)}… rev ${m.rev}, ${m.state}${m.boundsSource === 'capture-window' ? ', rough' : ''}` : '(choose a mark)';
   if (!m && state.captureRef) $('markTitle').textContent = '(new mark from a phone capture)';
   document.body.dataset.refine = refine ? '1' : '0';
+  updateSubtitleActions();
+  updateAcceptAllButton();
 }
 
 const piece = (tag, cls, text, dataState) => {
@@ -370,9 +374,11 @@ async function loadItem(itemId, keepMark) {
     });
     if (frameNav()) await showFrame(0);
     document.body.dataset.ready = '1';
+    if (state.me?.mayMark) void loadSubtitles(itemId);
   }
   else if (frameNav() && state.frame == null) await showFrame(0);
   state.mark = keepMark ? state.detail.marks.find((m) => m.ref === keepMark) ?? null : null;
+  ensureItemOption(itemId, res.body.item.name, res.body.captures.length, res.body.marks.length);
   renderLists();
   render();
   // The file check runs in the background on the server; look again until it settles.
@@ -471,6 +477,225 @@ async function publish() {
   status(publishMessage(res.body), 'published');
 }
 
+// ---------------- library search, subtitle profanity scan & batch accept ----------------
+
+function ensureItemOption(itemId, name, captures, marks) {
+  const sel = $('itemSelect');
+  const label = `${name} (${captures} captures, ${marks} marks)`;
+  const existing = [...sel.options].find((o) => o.value === itemId);
+  if (existing) { existing.textContent = label; }
+  else { sel.append(new Option(label, itemId)); }
+  sel.value = itemId;
+}
+
+async function searchLibrary(query) {
+  const q = (query ?? '').trim();
+  $('libraryStatus').textContent = 'Searching library…';
+  const res = await marking(`library?q=${encodeURIComponent(q)}&limit=20`);
+  if (res.status !== 200) {
+    $('libraryStatus').textContent = `Could not search library (${res.refusal ?? res.status}).`;
+    $('libraryResults').replaceChildren();
+    return;
+  }
+  const items = res.body?.items ?? [];
+  $('libraryStatus').textContent = items.length ? '' : (q ? `No movies or episodes matching "${q}".` : 'No titles found.');
+  $('libraryResults').replaceChildren(...items.map((it) => {
+    const title = it.seriesName
+      ? `${it.seriesName} S${String(it.season ?? 0).padStart(2, '0')}E${String(it.episode ?? 0).padStart(2, '0')}: ${it.name}`
+      : `${it.name}${it.year ? ` (${it.year})` : ''}`;
+    return li([
+      piece('span', '', title),
+      it.hasTextSubtitles ? piece('span', 'pill', 'subtitles', 'accepted') : null,
+    ], [], () => {
+      $('libraryPanel').open = false;
+      void loadItem(it.itemId);
+    });
+  }));
+}
+
+async function loadSubtitles(itemId) {
+  state.subTracks = [];
+  state.subSuggestions = [];
+  state.subChecked.clear();
+  state.subUploadText = null;
+  $('subPanel').hidden = !state.me?.mayMark;
+  $('subResults').hidden = true;
+  $('subStatus').textContent = '';
+  $('subList').replaceChildren();
+  const res = await marking(`items/${itemId}/subtitles`);
+  if (state.itemId !== itemId) return;
+  const tracks = res.status === 200 ? (res.body?.tracks ?? []) : [];
+  state.subTracks = tracks;
+  const sel = $('subTrack');
+  const textTracks = tracks.filter((t) => t.isText);
+  if (!tracks.length) {
+    sel.replaceChildren(new Option('No subtitle tracks on this file (load .srt / .vtt below)', ''));
+    $('subSummaryCount').textContent = 'load .srt / .vtt';
+  } else {
+    sel.replaceChildren(...tracks.map((t) => {
+      const suffix = !t.isText ? ' (image track, load .srt/.vtt)' : t.isExternal ? ' (external)' : '';
+      const opt = new Option(`${t.displayTitle}${suffix}`, String(t.index));
+      opt.disabled = !t.isText;
+      return opt;
+    }));
+    const preferred = textTracks.find((t) => /^en/i.test(t.language) && t.isDefault)
+      ?? textTracks.find((t) => /^en/i.test(t.language))
+      ?? textTracks[0];
+    if (preferred) sel.value = String(preferred.index);
+    else sel.selectedIndex = -1;
+    $('subSummaryCount').textContent = textTracks.length
+      ? `${textTracks.length} text track${textTracks.length === 1 ? '' : 's'}`
+      : 'image tracks only';
+  }
+  updateSubtitleActions();
+}
+
+function updateSubtitleActions() {
+  const hasTrack = Boolean($('subTrack')?.value);
+  if ($('subScanBtn')) $('subScanBtn').disabled = !state.itemId || !hasTrack;
+  const count = state.subChecked.size;
+  const btn = $('subAddBtn');
+  if (!btn) return;
+  const bound = Boolean(state.detail?.binding);
+  btn.textContent = count > 0 ? `Add ${count} proposed mark${count === 1 ? '' : 's'}` : 'Add proposed marks';
+  btn.disabled = !bound || count === 0 || !state.me?.mayMark;
+}
+
+const SEV_LABEL = { 1: 'mild', 2: 'strong', 3: 'extreme' };
+
+function renderSubtitleSuggestions() {
+  const list = $('subList');
+  const sugs = state.subSuggestions;
+  $('subResults').hidden = sugs.length === 0;
+  list.replaceChildren(...sugs.map((s, idx) => {
+    const row = document.createElement('li');
+    if (s.alreadyCovered) row.classList.add('covered');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = state.subChecked.has(idx);
+    cb.setAttribute('aria-label', `Include ${fmt(s.startMs, true)} to ${fmt(s.endMs, true)}`);
+    cb.addEventListener('change', () => {
+      if (cb.checked) state.subChecked.add(idx); else state.subChecked.delete(idx);
+      updateSubtitleActions();
+    });
+    const meta = document.createElement('div');
+    meta.className = 'sub-meta';
+    meta.append(piece('time', '', `${fmt(s.startMs, true)}–${fmt(s.endMs, true)}`));
+    const sev = piece('span', 'pill', SEV_LABEL[s.severity] ?? `sev ${s.severity}`);
+    sev.dataset.sev = String(s.severity);
+    meta.append(sev);
+    for (const term of s.matchedTerms ?? []) meta.append(piece('span', 'sub-term', term));
+    if (s.alreadyCovered) meta.append(piece('span', 'pill', 'already marked', 'accepted'));
+    row.append(cb, meta);
+    if (!state.videoError && state.detail?.binding) {
+      const jump = document.createElement('button');
+      jump.type = 'button';
+      jump.className = 'small ghost';
+      jump.textContent = 'Jump';
+      jump.addEventListener('click', () => seekMs(s.startMs));
+      row.append(jump);
+    }
+    row.append(piece('p', 'sub-quote', s.previewText));
+    return row;
+  }));
+  updateSubtitleActions();
+}
+
+async function runSubtitleScan(uploadText = null) {
+  if (!state.itemId) return;
+  const minSeverity = Number($('subSeverity').value);
+  const padMs = Number($('subPad').value);
+  const body = uploadText != null
+    ? { subtitleText: uploadText, minSeverity, padMs }
+    : { streamIndex: Number($('subTrack').value), minSeverity, padMs };
+  if (uploadText == null && !Number.isFinite(body.streamIndex)) return;
+  $('subStatus').textContent = 'Scanning subtitles…';
+  $('subScanBtn').disabled = true;
+  try {
+    const res = await marking(`items/${state.itemId}/subtitle-scan`, { method: 'POST', body });
+    if (res.status !== 200) {
+      $('subStatus').textContent = `Subtitle scan failed: ${res.refusal ?? res.status}.`;
+      state.subSuggestions = [];
+      state.subChecked.clear();
+      renderSubtitleSuggestions();
+      return;
+    }
+    const { cueCount, matchCount, suggestions } = res.body;
+    state.subSuggestions = suggestions ?? [];
+    state.subChecked = new Set();
+    state.subSuggestions.forEach((s, i) => { if (!s.alreadyCovered) state.subChecked.add(i); });
+    const fresh = state.subChecked.size;
+    $('subStatus').textContent = matchCount === 0
+      ? `Scanned ${cueCount} cues: no profanity matches at this severity.`
+      : `Scanned ${cueCount} cues: ${matchCount} match${matchCount === 1 ? '' : 'es'} (${fresh} new).${!state.detail?.binding ? ' Waiting for file verification before adding marks.' : ''}`;
+    renderSubtitleSuggestions();
+  } finally {
+    updateSubtitleActions();
+  }
+}
+
+async function addSubtitleMarks() {
+  if (!state.itemId || !state.detail?.binding || state.subChecked.size === 0) return;
+  const action = $('subAction').value;
+  const marks = [...state.subChecked].sort((a, b) => a - b).map((idx) => {
+    const s = state.subSuggestions[idx];
+    return { startMs: s.startMs, endMs: s.endMs, category: 'profanity', severity: s.severity, action };
+  });
+  $('subAddBtn').disabled = true;
+  $('subStatus').textContent = `Adding ${marks.length} proposed mark${marks.length === 1 ? '' : 's'}…`;
+  const res = await marking(`items/${state.itemId}/subtitle-marks`, { method: 'POST', body: { marks } });
+  if (res.status !== 201) {
+    $('subStatus').textContent = `Could not add marks: ${res.refusal ?? res.status}.`;
+    updateSubtitleActions();
+    return;
+  }
+  const n = res.body.count;
+  // Mark added items as covered in the current preview so clicking again will not duplicate them.
+  for (const idx of state.subChecked) state.subSuggestions[idx].alreadyCovered = true;
+  state.subChecked.clear();
+  renderSubtitleSuggestions();
+  $('subStatus').textContent = `Added ${n} proposed mark${n === 1 ? '' : 's'}. Review or accept them, then Publish.`;
+  status(`Added ${n} proposed mark${n === 1 ? '' : 's'} from subtitles.`, 'proposed');
+  await loadItem(state.itemId, res.body.marks?.[0]?.ref);
+}
+
+function eligibleBatchMarks() {
+  if (!state.me?.mayReview || !state.detail?.marks) return [];
+  return state.detail.marks.filter((m) =>
+    m.state === 'proposed' && !m.fileChanged && m.boundsSource === 'reviewer' &&
+    m.category && m.action && m.severity != null &&
+    (state.me.selfApproval || (m.provenance?.by !== state.me.user && m.editedBy !== state.me.user)));
+}
+
+function updateAcceptAllButton() {
+  const btn = $('acceptAllBtn');
+  if (!btn) return;
+  const eligible = eligibleBatchMarks();
+  btn.hidden = eligible.length < 2;
+  btn.textContent = `Accept ${eligible.length} proposed marks`;
+  btn.disabled = false;
+}
+
+async function acceptAllProposed() {
+  const eligible = eligibleBatchMarks();
+  if (!state.itemId || eligible.length === 0) return;
+  $('acceptAllBtn').disabled = true;
+  const res = await marking(`items/${state.itemId}/accept-proposed`, {
+    method: 'POST',
+    body: { marks: eligible.map((m) => ({ ref: m.ref, rev: m.rev })) },
+  });
+  if (res.status !== 200) {
+    status(`Not accepted: ${res.refusal ?? res.status}.`, 'refused');
+    updateAcceptAllButton();
+    return;
+  }
+  const { accepted, failed } = res.body;
+  status(failed > 0
+    ? `Accepted ${accepted} mark(s); ${failed} could not be accepted.`
+    : `Accepted ${accepted} proposed mark(s). Click Publish accepted marks to update TV skips.`, 'accepted');
+  await loadItem(state.itemId, state.mark?.ref);
+}
+
 // ---------------- wiring ----------------
 
 $('category').replaceChildren(new Option('(choose)', ''), ...CORE.map((c, i) => new Option(`${i + 1}. ${c.replace('_', ' ')}`, c)));
@@ -491,6 +716,36 @@ $('proposeBtn').addEventListener('click', () => void propose());
 $('acceptBtn').addEventListener('click', () => void decide('accept'));
 $('rejectBtn').addEventListener('click', () => void decide('reject'));
 $('publishBtn').addEventListener('click', () => void publish());
+$('acceptAllBtn').addEventListener('click', () => void acceptAllProposed());
+$('subScanBtn').addEventListener('click', () => { state.subUploadText = null; void runSubtitleScan(); });
+$('subFile').addEventListener('change', async (e) => {
+  const file = e.currentTarget.files?.[0];
+  e.currentTarget.value = '';
+  if (!file) return;
+  if (file.size > 2 * 1024 * 1024) { $('subStatus').textContent = 'Subtitle file is larger than 2 MB.'; return; }
+  state.subUploadText = await file.text();
+  void runSubtitleScan(state.subUploadText);
+});
+for (const id of ['subSeverity', 'subPad']) {
+  $(id).addEventListener('change', () => {
+    if (state.subSuggestions.length || state.subUploadText != null) void runSubtitleScan(state.subUploadText);
+  });
+}
+$('subSelectNew').addEventListener('click', () => {
+  state.subChecked = new Set();
+  state.subSuggestions.forEach((s, i) => { if (!s.alreadyCovered) state.subChecked.add(i); });
+  renderSubtitleSuggestions();
+});
+$('subSelectNone').addEventListener('click', () => { state.subChecked.clear(); renderSubtitleSuggestions(); });
+$('subAddBtn').addEventListener('click', () => void addSubtitleMarks());
+$('libraryPanel').addEventListener('toggle', () => {
+  if ($('libraryPanel').open && !$('libraryResults').children.length) void searchLibrary($('librarySearch').value);
+});
+$('librarySearch').addEventListener('input', (e) => {
+  clearTimeout(state.libTimer);
+  const q = e.currentTarget.value;
+  state.libTimer = setTimeout(() => void searchLibrary(q), 220);
+});
 $('itemSelect').addEventListener('change', (e) => { if (e.target.value) void loadItem(e.target.value); });
 $('signOutBtn').addEventListener('click', async () => { await signOut(); location.reload(); });
 video.addEventListener('play', () => { $('playBtn').textContent = 'Pause'; });
@@ -573,8 +828,11 @@ loginForm('Browser', async () => {
   await showTestPlayback();
   await loadTiming();
   const items = await marking('items');
-  for (const it of items.body?.items ?? []) $('itemSelect').append(new Option(`${it.name} (${it.captures} captures, ${it.marks} marks)`, it.itemId));
+  const list = items.body?.items ?? [];
+  for (const it of list) $('itemSelect').append(new Option(`${it.name} (${it.captures} captures, ${it.marks} marks)`, it.itemId));
+  $('libraryPanel').hidden = !state.me.mayMark;
   const wanted = new URLSearchParams(location.search).get('item');
   if (wanted) { $('itemSelect').value = wanted; await loadItem(wanted); }
+  else if (state.me.mayMark && list.length === 0) { $('libraryPanel').open = true; void searchLibrary(''); }
   render();
 });
