@@ -35,9 +35,12 @@ class MainActivity : Activity() {
     private val client = JellyfinClient()
     private val ioExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
 
+    private lateinit var httpButton: Button
+    private lateinit var httpsButton: Button
     private lateinit var serverUrlInput: EditText
     private lateinit var deviceFilterInput: EditText
     private lateinit var serverStatusText: TextView
+    private var useHttps: Boolean = false
 
     private lateinit var authStatusText: TextView
     private lateinit var quickConnectCodeText: TextView
@@ -135,10 +138,30 @@ class MainActivity : Activity() {
 
         // Step 1: Server & optional TV device filter
         val serverCard = makeCard("1. Jellyfin Server")
-        serverUrlInput = makeInput("http://jellyfin.local:8096", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI).apply {
-            setText(store.serverUrl)
+        val (savedHttps, savedHost) = ServerUrl.splitScheme(store.serverUrl)
+        useHttps = savedHttps
+
+        val schemeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(10)
+            }
+        }
+        httpButton = makeButton("HTTP") { setScheme(false) }
+        httpsButton = makeButton("HTTPS") { setScheme(true) }
+        schemeRow.addView(httpButton)
+        schemeRow.addView(spaceX(10))
+        schemeRow.addView(httpsButton)
+        serverCard.addView(schemeRow)
+
+        serverUrlInput = makeInput("jellyfin.local:8096 or media.example.com", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI).apply {
+            setText(savedHost)
         }
         serverCard.addView(serverUrlInput)
+        updateSchemeButtons()
 
         serverCard.addView(makeHint("Optional TV device name filter (only needed if two TVs play under your account at once):"))
         deviceFilterInput = makeInput("e.g. Living Room TV (optional)", InputType.TYPE_CLASS_TEXT).apply {
@@ -346,8 +369,24 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun setScheme(https: Boolean) {
+        useHttps = https
+        updateSchemeButtons()
+    }
+
+    private fun updateSchemeButtons() {
+        httpButton.setBackgroundResource(if (!useHttps) R.drawable.btn_active_bg else R.drawable.btn_bg)
+        httpButton.setTextColor(Color.parseColor(if (!useHttps) "#1A1408" else "#F3EFEA"))
+        httpButton.text = if (!useHttps) "\u2713 HTTP" else "HTTP"
+
+        httpsButton.setBackgroundResource(if (useHttps) R.drawable.btn_active_bg else R.drawable.btn_bg)
+        httpsButton.setTextColor(Color.parseColor(if (useHttps) "#1A1408" else "#F3EFEA"))
+        httpsButton.text = if (useHttps) "\u2713 HTTPS" else "HTTPS"
+    }
+
     private fun saveServerSettings(): Boolean {
-        val normalized = ServerUrl.normalize(serverUrlInput.text?.toString())
+        val defaultScheme = if (useHttps) "https" else "http"
+        val normalized = ServerUrl.normalize(serverUrlInput.text?.toString(), defaultScheme)
         return when (normalized) {
             is ServerUrl.Result.Invalid -> {
                 serverStatusText.text = normalized.reason
@@ -356,6 +395,13 @@ class MainActivity : Activity() {
             }
 
             is ServerUrl.Result.Valid -> {
+                val (parsedHttps, parsedHost) = ServerUrl.splitScheme(normalized.normalized)
+                useHttps = parsedHttps
+                updateSchemeButtons()
+                if (serverUrlInput.text?.toString()?.trim() != parsedHost) {
+                    serverUrlInput.setText(parsedHost)
+                }
+
                 val previous = store.serverUrl
                 val changedServer = previous.isNotBlank() && !previous.equals(normalized.normalized, ignoreCase = true)
                 val oldToken = if (changedServer) store.loadToken(previous) else null
