@@ -121,6 +121,18 @@ providers for that one video with `forceOverwrite: false`, so other providers' s
 (Intro Skipper) are never wiped. The reply adds `emittedSkipSegments`, `segmentType` and
 `segmentsRefreshed`; a failed refresh leaves the publish in place.
 
+**Subtitle profanity scan & MCF/EDL interop.** Inside `/cleanyfin/review`, markers can search
+any visible movie or episode in the Jellyfin library (`GET /Cleanyfin/marking/library`), scan
+external or embedded text subtitle tracks via Jellyfin's `ISubtitleEncoder` (or load a local
+`.srt`/`.vtt` for bitmap PGS rips) with `POST /Cleanyfin/marking/items/{itemId}/subtitle-scan`,
+and import or export standard `.mcf` (WebVTT) and Kodi/mpv `.edl` filter lists
+(`import-preview`, `import-marks`, `export`). Subtitle dialogue text stays strictly ephemeral
+in the browser preview and is never written to marks or snapshots (R01); every imported or
+subtitle-derived mark starts in `proposed`, refuses `cut`, and requires explicit human
+acceptance and publish before emitting native segments. For tighter word-level profanity
+bounds, run `tools/word-tightener/tighten.py` (`faster-whisper` `large-v3-turbo` on `+/-2.5s`
+audio slices around flagged cues) and import its `.mcf` or `.edl` output into Review.
+
 The plugin also exposes `GET /Cleanyfin/Fingerprint?itemId=...` so the marking
 PWA can resolve the same fingerprint (the browser can't read file bytes).
 

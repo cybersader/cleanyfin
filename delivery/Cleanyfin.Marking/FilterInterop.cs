@@ -106,7 +106,8 @@ public static partial class FilterInterop
 
             if (!double.TryParse(m.Groups["start"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var sSec) ||
                 !double.TryParse(m.Groups["end"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var eSec) ||
-                !int.TryParse(m.Groups["act"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var code))
+                !int.TryParse(m.Groups["act"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var code) ||
+                code is < 0 or > 3)
             {
                 skipped++;
                 continue;
@@ -115,7 +116,14 @@ public static partial class FilterInterop
             long startMs = Math.Max(0, (long)Math.Round(sSec * 1000.0, MidpointRounding.AwayFromZero));
             long endMs = (long)Math.Round(eSec * 1000.0, MidpointRounding.AwayFromZero);
             if (durationMs is { } dur && dur > 0)
+            {
+                if (startMs >= dur)
+                {
+                    skipped++;
+                    continue;
+                }
                 endMs = Math.Min(dur, endMs);
+            }
             if (endMs <= startMs)
             {
                 skipped++;
@@ -132,10 +140,10 @@ public static partial class FilterInterop
             string defaultCategory = code == 1 ? "profanity" : "disturbing";
             var (category, severity, action, subcategory) = ParseMetadata(rest, defaultCategory, 2, defaultAction);
             bool covered = existingIntervals is not null && existingIntervals.Any(e => e.StartMs < endMs && e.EndMs > startMs);
-            string label = rest.Length > 0 ? Truncate(rest, 120) : $"EDL action {code} ({action})";
+            string label = rest.Length > 0 ? Truncate(rest, 120) : $"EDL action {code} ({action}; default category, review before accepting)";
 
             entries.Add(new ImportedFilterEntry(
-                entries.Count + 1, startMs, endMs, category, severity, action, subcategory, label, covered));
+                entries.Count + 1, startMs, endMs, category!, severity, action, subcategory, label, covered));
         }
 
         return new("edl", entries.Count, skipped, entries.ToImmutable());
@@ -152,7 +160,7 @@ public static partial class FilterInterop
         int skipped = 0;
 
         int i = 0;
-        while (i < lines.Length && entries.Count < MaxEntries)
+        while (i < lines.Length)
         {
             var line = lines[i].Trim();
             if (line.Length == 0 ||
@@ -192,8 +200,21 @@ public static partial class FilterInterop
                 i++;
             }
 
+            if (entries.Count >= MaxEntries)
+            {
+                skipped++;
+                continue;
+            }
+
             if (durationMs is { } dur && dur > 0)
+            {
+                if (startMs >= dur)
+                {
+                    skipped++;
+                    continue;
+                }
                 endMs = Math.Min(dur, endMs);
+            }
             if (endMs <= startMs)
             {
                 skipped++;
@@ -201,7 +222,13 @@ public static partial class FilterInterop
             }
 
             var raw = body.ToString().Trim();
-            var (category, severity, action, subcategory) = ParseMetadata(raw, "profanity", 2, "skip");
+            // Do not silently coerce unrecognized MCF categories into profanity; count them as skipped instead.
+            var (category, severity, action, subcategory) = ParseMetadata(raw, null, 2, "skip");
+            if (category is null)
+            {
+                skipped++;
+                continue;
+            }
             bool covered = existingIntervals is not null && existingIntervals.Any(e => e.StartMs < endMs && e.EndMs > startMs);
 
             entries.Add(new ImportedFilterEntry(
@@ -235,7 +262,8 @@ public static partial class FilterInterop
 
     /// <summary>
     /// Exports marks to WebVTT-based MovieContentFilter (.mcf) format with metadata-only category/severity/action cues.
-    /// Round-trips losslessly back through <see cref="ParseMcf"/>.
+    /// Round-trips <c>skip</c>, <c>mute</c>, and <c>mark</c> losslessly through <see cref="ParseMcf"/> (<c>cut</c> imports
+    /// back as <c>skip</c> because imported files are not frame-qualified zero-leak cuts).
     /// </summary>
     public static string ExportMcf(IEnumerable<Mark> marks, string? title = null)
     {
@@ -261,8 +289,8 @@ public static partial class FilterInterop
         return sb.ToString();
     }
 
-    private static (string Category, int Severity, string Action, string? Subcategory) ParseMetadata(
-        string text, string defaultCategory, int defaultSeverity, string defaultAction)
+    private static (string? Category, int Severity, string Action, string? Subcategory) ParseMetadata(
+        string text, string? defaultCategory, int defaultSeverity, string defaultAction)
     {
         string? category = null;
         int? severity = null;
@@ -306,7 +334,7 @@ public static partial class FilterInterop
         }
 
         // Default action when MCF names a category without an explicit action: mute for profanity, skip otherwise.
-        string finalCategory = category ?? defaultCategory;
+        string? finalCategory = category ?? defaultCategory;
         string finalAction = action ?? (category == "profanity" ? "mute" : defaultAction);
         if (finalAction == "cut")
             finalAction = "skip";

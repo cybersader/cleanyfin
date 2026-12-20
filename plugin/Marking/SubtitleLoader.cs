@@ -73,19 +73,30 @@ internal static class SubtitleLoader
 
         if (encoder is not null)
         {
-            await using var raw = await encoder.GetSubtitles(
-                video,
-                source.Id,
-                stream.Index,
-                "vtt",
-                0,
-                0,
-                preserveOriginalTimestamps: true,
-                ct).ConfigureAwait(false);
-            var text = await ReadBoundedUtf8Async(raw, ct).ConfigureAwait(false);
-            return text is null
-                ? new(null, null, "LimitExceeded", 413)
-                : new(text, stream.IsExternal ? "external-track" : "embedded-track", null);
+            try
+            {
+                await using var raw = await encoder.GetSubtitles(
+                    video,
+                    source.Id,
+                    stream.Index,
+                    "vtt",
+                    0,
+                    0,
+                    preserveOriginalTimestamps: true,
+                    ct).ConfigureAwait(false);
+                var text = await ReadBoundedUtf8Async(raw, ct).ConfigureAwait(false);
+                return text is null
+                    ? new(null, null, "LimitExceeded", 413)
+                    : new(text, stream.IsExternal ? "external-track" : "embedded-track", null);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                return new(null, null, "SubtitleReadFailed", 502);
+            }
         }
 
         if (stream.IsExternal && !string.IsNullOrWhiteSpace(stream.Path) && File.Exists(stream.Path))

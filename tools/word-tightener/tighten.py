@@ -41,13 +41,13 @@ def _word(label: str, severity: int, inner: str) -> tuple[str, int, re.Pattern[s
 
 
 RULES: tuple[tuple[str, int, re.Pattern[str]], ...] = (
-    # Severity 3: extreme
-    _word("motherfucker", 3, r"m(?:o|u|a)(?:th|t)?(?:er|a)[\s-]*fuck(?:er|ers|ing|in'?|ed|s|a|as)?|mfer(?:s)?|m(?:o|u|a)?(?:th|t)?(?:er|a)?\*+f\*+[\w*]*|m\*+f\*+[\w*]*"),
+    # Severity 3: extreme (atomic trailing groups prevent quadratic ReDoS backtracking)
+    _word("motherfucker", 3, r"m(?:o|u|a)(?:th|t)?(?:er|a)[\s-]*f(?:uck(?:er|ers|ing|in'?|ed|s|a|as)?|(?>\*+)(?:er|ers|ing|in'?|ed|s|a|as)?)|mfer(?:s)?|m(?:o|u|a)?(?:th|t)?(?:er|a)?\*+f(?>\*+[\w*]*)|m\*+f(?>\*+[\w*]*)"),
     _word("fuck", 3, r"fuck(?:ing|in'?|ed|er|ers|s|a|as|az|head|heads|wad|wads|wit|wits|face|tard|off)?|fuk(?:ing|in'?|ed|er|ers|s|ka|kas)?|clusterfuck(?:s)?|f[\*\-]+c?k(?:ing|in'?|ed|er|ers|s|a|as|az)?|f[\*\-]{2,5}(?:ing|in'?|ed|er|ers|a|as|s)?"),
     _word("cunt", 3, r"cunt(?:s|y)?|c[\*\-]+t(?:s)?"),
-    _word("slur", 3, r"nigg(?:er|ers|a|as|az)|n\*+g+[\w*]*|faggot(?:s)?|fag(?:s)?|kike(?:s)?|chink(?:s)?|spic(?:s)?|trann(?:y|ies)"),
+    _word("slur", 3, r"nigg(?:er|ers|a|as|az)|n\*+(?>g+[\w*]*)|faggot(?:s)?|fag(?:s)?|kike(?:s)?|chink(?:s)?|spic(?:s)?|trann(?:y|ies)"),
     # Severity 2: strong
-    _word("bullshit", 2, r"bullshit(?:ting|tin'?|ted|ter|ters|s)?|horseshit|apeshit|batshit|dipshit(?:s)?|shithead(?:s)?|shitload(?:s)?|shitshow(?:s)?|shithole(?:s)?"),
+    _word("bullshit", 2, r"bulls(?:hit(?:ting|tin'?|ted|ter|ters|s)?|(?>[\*\-]+)t(?:ting|tin'?|ted|s)?)|horseshit|apeshit|batshit|dipshit(?:s)?|shithead(?:s)?|shitload(?:s)?|shitshow(?:s)?|shithole(?:s)?"),
     _word("shit", 2, r"shit(?:ty|tier|tiest|ting|tin'?|ted|s)?|shyt|s(?:h)?[\*\-]+t(?:ty|ting|tin'?|s)?"),
     _word("son of a bitch", 2, r"son\s+of\s+a\s+bitch(?:es)?"),
     _word("bitch", 2, r"bitch(?:es|ing|ed|y|ier|iest)?|biatch(?:es)?|b(?:i)?[\*\-]+(?:ch|ches|ching|chy|h)"),
@@ -57,7 +57,7 @@ RULES: tuple[tuple[str, int, re.Pattern[str]], ...] = (
     _word("pussy", 2, r"puss(?:y|ies)|p[\*\-]+s?y"),
     _word("wanker", 2, r"wanker(?:s)?"),
     _word("bastard", 2, r"bastard(?:s)?|b[\*\-]+stard(?:s)?"),
-    _word("goddamn", 2, r"god[\s-]*damn(?:ed|it)?|g[\*\-]+d+a[\*\-]+n(?:ed)?"),
+    _word("goddamn", 2, r"god[\s-]*damn(?:ed|it)?|goddammit|g[\*\-]+d+a[\*\-]+n(?:ed)?"),
     _word("whore", 2, r"whore(?:s|house|houses)?|manwhore(?:s)?"),
     _word("slut", 2, r"slut(?:s|ty)?"),
     _word("douchebag", 2, r"douchebag(?:s)?|douche(?:s)?"),
@@ -296,7 +296,9 @@ def export_mcf(spans: Sequence[TightenedSpan], title: str | None = None) -> str:
     lines = ["WEBVTT", ""]
     note = "NOTE Cleanyfin metadata-only filter export (timestamps and taxonomy only)"
     if title:
-        note += f": {title.strip()}"
+        clean_title = WS_RE.sub(" ", title.replace("\r", " ").replace("\n", " ")).strip()
+        if clean_title:
+            note += f": {clean_title}"
     lines.extend([note, ""])
     for idx, sp in enumerate(spans, 1):
         lines.append(str(idx))
@@ -320,7 +322,7 @@ def extract_embedded_subtitle(media_path: Path, stream_index: int = 0) -> str:
         "ffmpeg", "-v", "error", "-i", str(media_path),
         "-map", f"0:s:{stream_index}", "-f", "webvtt", "-",
     ]
-    res = subprocess.run(cmd, check=True, capture_output=True, text=True)
+    res = subprocess.run(cmd, check=True, capture_output=True, encoding="utf-8", errors="replace")
     return res.stdout
 
 

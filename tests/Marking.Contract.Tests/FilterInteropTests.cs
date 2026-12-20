@@ -88,18 +88,25 @@ public sealed class FilterInteropTests
         Assert.Equal("skip", mcf.Entries[1].Action);
         Assert.False(mcf.Entries[1].AlreadyCovered);
 
+        // Unrecognized MCF categories must be skipped rather than silently coerced into profanity.
+        const string unknownMcf = "WEBVTT\n\n00:00:10.000 --> 00:00:15.000\ngambling=medium=video\n";
+        var skippedUnknown = FilterInterop.ParseMcf(unknownMcf);
+        Assert.Equal(0, skippedUnknown.TotalEntries);
+        Assert.Equal(1, skippedUnknown.SkippedLines);
+
         const string edl = """
             # Kodi/mpv EDL
             12.345 15.000 1
             120.500 135.250 0
             200.000 205.000 2
+            210.000 215.000 9
             bad line ignored
             """;
 
         var parsedEdl = FilterInterop.Parse(edl, "auto");
         Assert.Equal("edl", parsedEdl.Format);
         Assert.Equal(3, parsedEdl.TotalEntries);
-        Assert.Equal(1, parsedEdl.SkippedLines);
+        Assert.Equal(2, parsedEdl.SkippedLines);
         Assert.Equal((12_345L, 15_000L, "mute", "profanity"),
             (parsedEdl.Entries[0].StartMs, parsedEdl.Entries[0].EndMs, parsedEdl.Entries[0].Action, parsedEdl.Entries[0].Category));
         Assert.Equal((120_500L, 135_250L, "skip"),

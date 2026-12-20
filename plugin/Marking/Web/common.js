@@ -60,7 +60,7 @@ export async function jf(path, { method = 'GET', body } = {}) {
   let parsed = null;
   try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }
   if (res.status === 401) localStorage.removeItem(AUTH_KEY);
-  return { status: res.status, body: parsed, refusal: res.headers.get('X-Cleanyfin-Refusal') ?? parsed?.refusal ?? null };
+  return { status: res.status, body: parsed, text, refusal: res.headers.get('X-Cleanyfin-Refusal') ?? parsed?.refusal ?? null };
 }
 
 export const marking = (path, options) => jf(`/Cleanyfin/marking/${path}`, options);

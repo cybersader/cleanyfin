@@ -28,6 +28,7 @@ public static partial class SubtitleParser
 {
     public const int MaxBytes = 2 * 1024 * 1024;
     public const int MaxCues = 20_000;
+    public const int MaxCueTextChars = 1024;
 
     [GeneratedRegex(@"^\s*(?:(?<h>\d{1,3}):)?(?<m>\d{2}):(?<s>\d{2})[.,](?<ms>\d{1,3})\s*-->\s*(?:(?<eh>\d{1,3}):)?(?<em>\d{2}):(?<es>\d{2})[.,](?<ems>\d{1,3})(?:\s.*)?$", RegexOptions.CultureInvariant)]
     private static partial Regex TimingLineRegex();
@@ -101,6 +102,8 @@ public static partial class SubtitleParser
             if (endMs > startMs)
             {
                 var cleaned = CleanText(body.ToString());
+                if (cleaned.Length > MaxCueTextChars)
+                    cleaned = cleaned[..MaxCueTextChars];
                 if (cleaned.Length > 0)
                     cues.Add(new SubtitleCue(cues.Count + 1, startMs, endMs, cleaned));
             }
@@ -153,21 +156,23 @@ public static partial class ProfanityScanner
 
     // Whole-word boundaries using ASCII/Unicode letter/digit/asterisk lookarounds so hyphens, quotes, and punctuation
     // delimit cleanly while substrings ("classic", "assassin", "cockpit", "scunthorpe", "shell", "scrap", "dickens")
-    // and benign markdown/math ("*fun*", "5*5") never falsely match.
+    // and benign markdown/math ("*fun*", "5*5") never falsely match. Atomic trailing groups prevent ReDoS backtracking.
+    private static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(250);
+
     private static Rule Word(string label, int severity, string innerPattern) =>
         new(label, severity, new Regex($@"(?<![\p{{L}}\p{{Nd}}\*])(?:{innerPattern})(?![\p{{L}}\p{{Nd}}\*])",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled));
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled, MatchTimeout));
 
     private static readonly ImmutableArray<Rule> Rules =
     [
         // Severity 3: extreme
-        Word("motherfucker", 3, @"m(?:o|u|a)(?:th|t)?(?:er|a)[\s-]*fuck(?:er|ers|ing|in'?|ed|s|a|as)?|mfer(?:s)?|m(?:o|u|a)?(?:th|t)?(?:er|a)?\*+f\*+[\p{L}\*]*|m\*+f\*+[\p{L}\*]*"),
+        Word("motherfucker", 3, @"m(?:o|u|a)(?:th|t)?(?:er|a)[\s-]*f(?:uck(?:er|ers|ing|in'?|ed|s|a|as)?|(?>\*+)(?:er|ers|ing|in'?|ed|s|a|as)?)|mfer(?:s)?|m(?:o|u|a)?(?:th|t)?(?:er|a)?\*+f(?>\*+[\p{L}\*]*)|m\*+f(?>\*+[\p{L}\*]*)"),
         Word("fuck", 3, @"fuck(?:ing|in'?|ed|er|ers|s|a|as|az|head|heads|wad|wads|wit|wits|face|tard|off)?|fuk(?:ing|in'?|ed|er|ers|s|ka|kas)?|clusterfuck(?:s)?|f[\*\-]+c?k(?:ing|in'?|ed|er|ers|s|a|as|az)?|f[\*\-]{2,5}(?:ing|in'?|ed|er|ers|a|as|s)?"),
         Word("cunt", 3, @"cunt(?:s|y)?|c[\*\-]+t(?:s)?"),
-        Word("slur", 3, @"nigg(?:er|ers|a|as|az)|n\*+g+[\p{L}\*]*|faggot(?:s)?|fag(?:s)?|kike(?:s)?|chink(?:s)?|spic(?:s)?|trann(?:y|ies)"),
+        Word("slur", 3, @"nigg(?:er|ers|a|as|az)|n\*+(?>g+[\p{L}\*]*)|faggot(?:s)?|fag(?:s)?|kike(?:s)?|chink(?:s)?|spic(?:s)?|trann(?:y|ies)"),
 
         // Severity 2: strong
-        Word("bullshit", 2, @"bullshit(?:ting|tin'?|ted|ter|ters|s)?|horseshit|apeshit|batshit|dipshit(?:s)?|shithead(?:s)?|shitload(?:s)?|shitshow(?:s)?|shithole(?:s)?"),
+        Word("bullshit", 2, @"bulls(?:hit(?:ting|tin'?|ted|ter|ters|s)?|(?>[\*\-]+)t(?:ting|tin'?|ted|s)?)|horseshit|apeshit|batshit|dipshit(?:s)?|shithead(?:s)?|shitload(?:s)?|shitshow(?:s)?|shithole(?:s)?"),
         Word("shit", 2, @"shit(?:ty|tier|tiest|ting|tin'?|ted|s)?|shyt|s(?:h)?[\*\-]+t(?:ty|ting|tin'?|s)?"),
         Word("son of a bitch", 2, @"son\s+of\s+a\s+bitch(?:es)?"),
         Word("bitch", 2, @"bitch(?:es|ing|ed|y|ier|iest)?|biatch(?:es)?|b(?:i)?[\*\-]+(?:ch|ches|ching|chy|h)"),
@@ -177,7 +182,7 @@ public static partial class ProfanityScanner
         Word("pussy", 2, @"puss(?:y|ies)|p[\*\-]+s?y"),
         Word("wanker", 2, @"wanker(?:s)?"),
         Word("bastard", 2, @"bastard(?:s)?|b[\*\-]+stard(?:s)?"),
-        Word("goddamn", 2, @"god[\s-]*damn(?:ed|it)?|g[\*\-]+d+a[\*\-]+n(?:ed)?"),
+        Word("goddamn", 2, @"god[\s-]*damn(?:ed|it)?|goddammit|g[\*\-]+d+a[\*\-]+n(?:ed)?"),
         Word("whore", 2, @"whore(?:s|house|houses)?|manwhore(?:s)?"),
         Word("slut", 2, @"slut(?:s|ty)?"),
         Word("douchebag", 2, @"douchebag(?:s)?|douche(?:s)?"),
@@ -227,11 +232,13 @@ public static partial class ProfanityScanner
                 continue;
 
             long start = Math.Max(0, cue.StartMs - pad);
+            if (durationMs is { } d0 && d0 > 0 && start >= d0)
+                continue;
             long end = Math.Max(cue.EndMs, cue.StartMs + 150) + pad;
             if (durationMs is { } dur && dur > 0)
                 end = Math.Min(dur, end);
             if (end <= start)
-                end = start + 1;
+                continue;
 
             bool covered = existingIntervals is not null && existingIntervals.Any(e => e.StartMs < cue.EndMs && e.EndMs > cue.StartMs);
             string preview = cue.Text.Length <= MaxPreviewLength

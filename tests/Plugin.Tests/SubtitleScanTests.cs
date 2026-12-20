@@ -115,6 +115,22 @@ public sealed class SubtitleScanTests : IDisposable
         Assert.Single(embReport.Suggestions);
         Assert.Equal(11_900, embReport.Suggestions[0].StartMs);
         Assert.Equal(14_100, embReport.Suggestions[0].EndMs);
+
+        // Encoder exception maps cleanly to 502 SubtitleReadFailed instead of crashing with 500.
+        var (broken, _) = FakeSubtitleEncoder.Create((_, _) => throw new InvalidOperationException("ffmpeg exited 1"));
+        var failed = await SubtitleLoader.LoadTextAsync(video, 4, broken, CancellationToken.None);
+        Assert.Null(failed.Text);
+        Assert.Equal(502, failed.StatusCode);
+        Assert.Equal("SubtitleReadFailed", failed.Refusal);
+    }
+
+    [Fact]
+    public void SafeAsciiFilenameStripsNonAsciiForContentDisposition()
+    {
+        Assert.Equal("Amlie", MarkingController.SafeAsciiFilename("Amélie", "abc123"));
+        Assert.Equal("Pokmon_The_Movie", MarkingController.SafeAsciiFilename("Pokémon: The Movie", "abc123"));
+        Assert.Equal("abc123", MarkingController.SafeAsciiFilename("千と千尋の神隠し", "abc123"));
+        Assert.All(MarkingController.SafeAsciiFilename("Amélie \r\n \"test\"", "abc"), ch => Assert.True(char.IsAscii(ch)));
     }
 
     [Theory]

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -189,10 +190,11 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     /// <summary>Searches visible movies and episodes so markers can open any library title for subtitle scanning.</summary>
     [HttpGet("library")]
     public async Task<IActionResult> Library([FromQuery] string? q = null, [FromQuery] int limit = 25) =>
-        await Act(null, (h, user) => h.Use(user, s =>
+        await Act(null, (h, user) =>
         {
-            if (!s.Governance.MayMark(s.Actor))
+            if (!h.Use(user, s => s.Governance.MayMark(s.Actor)))
                 return Refuse(MarkingRefusal.NotPermitted);
+            // Run library query and media-source inspection outside the global marking lock.
             var list = new JsonArray();
             foreach (var v in h.SearchLibrary(user, q, limit))
             {
@@ -210,7 +212,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                 });
             }
             return Json(new JsonObject { ["items"] = list });
-        }));
+        });
 
     /// <summary>Lists subtitle tracks on one visible item so the reviewer can pick a text track to scan.</summary>
     [HttpGet("items/{itemId}/subtitles")]
@@ -281,7 +283,15 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                 .Select(m => (m.StartMs, m.EndMs))
                 .ToArray());
 
-            var cues = SubtitleParser.Parse(text);
+            ImmutableArray<SubtitleCue> cues;
+            try
+            {
+                cues = SubtitleParser.Parse(text);
+            }
+            catch (ArgumentException)
+            {
+                return Refuse(MarkingRefusal.LimitExceeded);
+            }
             long? durationMs = video.RunTimeTicks is { } ticks && ticks > 0 ? ticks / 10_000 : null;
             var report = ProfanityScanner.Scan(cues, req.MinSeverity, req.PadMs, durationMs, existing);
 
@@ -323,8 +333,15 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             {
                 if (!s.Governance.MayMark(s.Actor))
                     return Refuse(MarkingRefusal.NotPermitted);
-                var created = new JsonArray();
+                // Validate every mark before saving anything so a bad entry never leaves a half-committed batch.
                 foreach (var edit in parsed.Value!.Marks)
+                {
+                    var check = s.Service.ValidateDerived(edit, "auto:subtitle", s.Actor);
+                    if (!check.Accepted)
+                        return Refuse(check.Reason!.Value);
+                }
+                var created = new JsonArray();
+                foreach (var edit in parsed.Value.Marks)
                 {
                     var markRef = "mark:" + Guid.NewGuid().ToString("N");
                     var made = s.Service.ProposeFromSubtitle(markRef, binding.BindingRev, edit, s.Actor);
@@ -398,10 +415,22 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                     .Select(m => (m.StartMs, m.EndMs))
                     .ToArray();
                 long? durationMs = video.RunTimeTicks is { } ticks && ticks > 0 ? ticks / 10_000 : null;
-                var report = FilterInterop.Parse(parsed.Value!.Content, parsed.Value.Format, durationMs, existing);
+                FilterImportReport report;
+                try
+                {
+                    report = FilterInterop.Parse(parsed.Value!.Content, parsed.Value.Format, durationMs, existing);
+                }
+                catch (ArgumentException)
+                {
+                    return Refuse(MarkingRefusal.LimitExceeded);
+                }
                 var entries = new JsonArray();
                 foreach (var e in report.Entries)
                 {
+                    // Drop subcategories unknown to this household's taxonomy so import-marks never fails on previewed rows.
+                    var sub = e.Subcategory is { } sc &&
+                        s.Service.ValidateDerived(new(e.StartMs, e.EndMs, e.Category, sc, e.Severity, e.Action), "import:" + report.Format, s.Actor).Accepted
+                        ? sc : null;
                     entries.Add(new JsonObject
                     {
                         ["index"] = e.Index,
@@ -410,7 +439,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                         ["category"] = e.Category,
                         ["severity"] = e.Severity,
                         ["action"] = e.Action,
-                        ["subcategory"] = e.Subcategory,
+                        ["subcategory"] = sub,
                         ["rawLabel"] = e.RawLabel,
                         ["alreadyCovered"] = e.AlreadyCovered,
                     });
@@ -441,6 +470,13 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             {
                 if (!s.Governance.MayMark(s.Actor))
                     return Refuse(MarkingRefusal.NotPermitted);
+                // Validate every entry up front so a refusal never half-commits earlier marks.
+                foreach (var edit in parsed.Value.Marks)
+                {
+                    var check = s.Service.ValidateDerived(edit, method, s.Actor);
+                    if (!check.Accepted)
+                        return Refuse(check.Reason!.Value);
+                }
                 var created = new JsonArray();
                 foreach (var edit in parsed.Value.Marks)
                 {
@@ -478,14 +514,19 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                         (sc == "all" ? m.State is MarkingService.Accepted or MarkingService.Proposed : m.State == MarkingService.Accepted))
                     .ToArray();
                 var payload = fmt == "mcf" ? FilterInterop.ExportMcf(marks, video.Name) : FilterInterop.ExportEdl(marks);
-                var safeName = new string((video.Name ?? itemId).Where(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_' or ' ').ToArray()).Trim();
-                if (string.IsNullOrWhiteSpace(safeName))
-                    safeName = itemId;
-                safeName = safeName.Replace(' ', '_');
+                var safeName = SafeAsciiFilename(video.Name, itemId);
                 Response.Headers["Content-Disposition"] = $"attachment; filename=\"{safeName}.{fmt}\"";
                 return Content(payload, fmt == "mcf" ? "text/vtt; charset=utf-8" : "text/plain; charset=utf-8");
             });
         });
+
+    internal static string SafeAsciiFilename(string? name, string fallback)
+    {
+        var safe = new string((name ?? string.Empty).Where(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_' or ' ').ToArray()).Trim();
+        if (string.IsNullOrWhiteSpace(safe))
+            safe = new string(fallback.Where(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_').ToArray());
+        return (string.IsNullOrWhiteSpace(safe) ? "cleanyfin" : safe).Replace(' ', '_');
+    }
 
     /// <summary>
     /// Captures and current marks for one item, its verified binding and frame rate. Markers and reviewers see the whole

@@ -12,9 +12,9 @@ const state = {
   // Standard browser timing: the capture a new mark is placed from, and why the preview cannot play here.
   captureRef: null, videoError: null,
   // Subtitle profanity scan state (ephemeral preview text never leaves the browser).
-  subTracks: [], subSuggestions: [], subChecked: new Set(), subUploadText: null, libTimer: null,
+  subTracks: [], subSuggestions: [], subChecked: new Set(), subUploadText: null, subItemId: null, libTimer: null,
   // MCF/EDL import preview state.
-  importFormat: null, importEntries: [], importChecked: new Set(),
+  importFormat: null, importEntries: [], importChecked: new Set(), importItemId: null,
 };
 // ?measure=1 keeps frame stepping on an unmeasured browser, so the timing harness can measure it.
 const MEASURING = new URLSearchParams(location.search).get('measure') === '1';
@@ -521,9 +521,11 @@ async function loadSubtitles(itemId) {
   state.subSuggestions = [];
   state.subChecked.clear();
   state.subUploadText = null;
+  state.subItemId = null;
   state.importFormat = null;
   state.importEntries = [];
   state.importChecked.clear();
+  state.importItemId = null;
   $('subPanel').hidden = !state.me?.mayMark;
   $('interopPanel').hidden = !state.me?.mayMark;
   $('importResults').hidden = true;
@@ -566,7 +568,7 @@ function updateSubtitleActions() {
   const count = state.subChecked.size;
   const btn = $('subAddBtn');
   if (!btn) return;
-  const bound = Boolean(state.detail?.binding);
+  const bound = Boolean(state.detail?.binding) && state.subItemId === state.itemId;
   btn.textContent = count > 0 ? `Add ${count} proposed mark${count === 1 ? '' : 's'}` : 'Add proposed marks';
   btn.disabled = !bound || count === 0 || !state.me?.mayMark;
 }
@@ -612,7 +614,8 @@ function renderSubtitleSuggestions() {
 }
 
 async function runSubtitleScan(uploadText = null) {
-  if (!state.itemId) return;
+  const itemId = state.itemId;
+  if (!itemId) return;
   const minSeverity = Number($('subSeverity').value);
   const padMs = Number($('subPad').value);
   const body = uploadText != null
@@ -622,15 +625,18 @@ async function runSubtitleScan(uploadText = null) {
   $('subStatus').textContent = 'Scanning subtitles…';
   $('subScanBtn').disabled = true;
   try {
-    const res = await marking(`items/${state.itemId}/subtitle-scan`, { method: 'POST', body });
+    const res = await marking(`items/${itemId}/subtitle-scan`, { method: 'POST', body });
+    if (state.itemId !== itemId) return;
     if (res.status !== 200) {
       $('subStatus').textContent = `Subtitle scan failed: ${res.refusal ?? res.status}.`;
       state.subSuggestions = [];
       state.subChecked.clear();
+      state.subItemId = null;
       renderSubtitleSuggestions();
       return;
     }
     const { cueCount, matchCount, suggestions } = res.body;
+    state.subItemId = itemId;
     state.subSuggestions = suggestions ?? [];
     state.subChecked = new Set();
     state.subSuggestions.forEach((s, i) => { if (!s.alreadyCovered) state.subChecked.add(i); });
@@ -640,33 +646,44 @@ async function runSubtitleScan(uploadText = null) {
       : `Scanned ${cueCount} cues: ${matchCount} match${matchCount === 1 ? '' : 'es'} (${fresh} new).${!state.detail?.binding ? ' Waiting for file verification before adding marks.' : ''}`;
     renderSubtitleSuggestions();
   } finally {
-    updateSubtitleActions();
+    if (state.itemId === itemId) updateSubtitleActions();
   }
 }
 
 async function addSubtitleMarks() {
-  if (!state.itemId || !state.detail?.binding || state.subChecked.size === 0) return;
+  const itemId = state.itemId;
+  if (!itemId || state.subItemId !== itemId || !state.detail?.binding || state.subChecked.size === 0) return;
   const action = $('subAction').value;
-  const marks = [...state.subChecked].sort((a, b) => a - b).map((idx) => {
+  const indices = [...state.subChecked].sort((a, b) => a - b);
+  const marks = indices.map((idx) => {
     const s = state.subSuggestions[idx];
     return { startMs: s.startMs, endMs: s.endMs, category: 'profanity', severity: s.severity, action };
   });
   $('subAddBtn').disabled = true;
   $('subStatus').textContent = `Adding ${marks.length} proposed mark${marks.length === 1 ? '' : 's'}…`;
-  const res = await marking(`items/${state.itemId}/subtitle-marks`, { method: 'POST', body: { marks } });
-  if (res.status !== 201) {
-    $('subStatus').textContent = `Could not add marks: ${res.refusal ?? res.status}.`;
-    updateSubtitleActions();
-    return;
+  let added = 0;
+  let firstRef = null;
+  for (let i = 0; i < marks.length; i += 250) {
+    const chunk = marks.slice(i, i + 250);
+    const chunkIdx = indices.slice(i, i + 250);
+    const res = await marking(`items/${itemId}/subtitle-marks`, { method: 'POST', body: { marks: chunk } });
+    if (state.itemId !== itemId) return;
+    if (res.status !== 201) {
+      $('subStatus').textContent = `Could not add marks: ${res.refusal ?? res.status}.`;
+      renderSubtitleSuggestions();
+      return;
+    }
+    added += res.body.count;
+    firstRef ??= res.body.marks?.[0]?.ref ?? null;
+    for (const idx of chunkIdx) {
+      state.subSuggestions[idx].alreadyCovered = true;
+      state.subChecked.delete(idx);
+    }
   }
-  const n = res.body.count;
-  // Mark added items as covered in the current preview so clicking again will not duplicate them.
-  for (const idx of state.subChecked) state.subSuggestions[idx].alreadyCovered = true;
-  state.subChecked.clear();
   renderSubtitleSuggestions();
-  $('subStatus').textContent = `Added ${n} proposed mark${n === 1 ? '' : 's'}. Review or accept them, then Publish.`;
-  status(`Added ${n} proposed mark${n === 1 ? '' : 's'} from subtitles.`, 'proposed');
-  await loadItem(state.itemId, res.body.marks?.[0]?.ref);
+  $('subStatus').textContent = `Added ${added} proposed mark${added === 1 ? '' : 's'}. Review or accept them, then Publish.`;
+  status(`Added ${added} proposed mark${added === 1 ? '' : 's'} from subtitles.`, 'proposed');
+  await loadItem(itemId, firstRef);
 }
 
 function eligibleBatchMarks() {
@@ -687,23 +704,29 @@ function updateAcceptAllButton() {
 }
 
 async function acceptAllProposed() {
+  const itemId = state.itemId;
   const eligible = eligibleBatchMarks();
-  if (!state.itemId || eligible.length === 0) return;
+  if (!itemId || eligible.length === 0) return;
+  if (!window.confirm(`Accept all ${eligible.length} proposed marks on "${state.detail?.item?.name ?? 'this title'}"?`)) return;
   $('acceptAllBtn').disabled = true;
-  const res = await marking(`items/${state.itemId}/accept-proposed`, {
-    method: 'POST',
-    body: { marks: eligible.map((m) => ({ ref: m.ref, rev: m.rev })) },
-  });
-  if (res.status !== 200) {
-    status(`Not accepted: ${res.refusal ?? res.status}.`, 'refused');
-    updateAcceptAllButton();
-    return;
+  let accepted = 0;
+  let failed = 0;
+  for (let i = 0; i < eligible.length; i += 250) {
+    const chunk = eligible.slice(i, i + 250).map((m) => ({ ref: m.ref, rev: m.rev }));
+    const res = await marking(`items/${itemId}/accept-proposed`, { method: 'POST', body: { marks: chunk } });
+    if (state.itemId !== itemId) return;
+    if (res.status !== 200) {
+      status(`Not accepted: ${res.refusal ?? res.status}.`, 'refused');
+      updateAcceptAllButton();
+      return;
+    }
+    accepted += res.body.accepted ?? 0;
+    failed += res.body.failed ?? 0;
   }
-  const { accepted, failed } = res.body;
   status(failed > 0
     ? `Accepted ${accepted} mark(s); ${failed} could not be accepted.`
     : `Accepted ${accepted} proposed mark(s). Click Publish accepted marks to update TV skips.`, 'accepted');
-  await loadItem(state.itemId, state.mark?.ref);
+  await loadItem(itemId, state.mark?.ref);
 }
 
 // ---------------- MCF / EDL import and export ----------------
@@ -718,7 +741,7 @@ function updateInteropActions() {
   if (!btn) return;
   const count = state.importChecked.size;
   btn.textContent = count > 0 ? `Add ${count} imported mark${count === 1 ? '' : 's'}` : 'Add imported marks';
-  btn.disabled = !state.detail?.binding || count === 0 || !state.me?.mayMark;
+  btn.disabled = !state.detail?.binding || state.importItemId !== state.itemId || count === 0 || !state.me?.mayMark;
 }
 
 function renderImportEntries() {
@@ -749,20 +772,25 @@ function renderImportEntries() {
 }
 
 async function previewImportFile(file) {
-  if (!state.itemId) return;
+  const itemId = state.itemId;
+  if (!itemId) return;
   if (file.size > 1024 * 1024) { $('interopStatus').textContent = 'Filter file is larger than 1 MB.'; return; }
   const lower = (file.name || '').toLowerCase();
   const format = lower.endsWith('.mcf') || lower.endsWith('.vtt') ? 'mcf' : lower.endsWith('.edl') ? 'edl' : 'auto';
   const content = await file.text();
+  if (state.itemId !== itemId) return;
   $('interopStatus').textContent = 'Reading filter file…';
-  const res = await marking(`items/${state.itemId}/import-preview`, { method: 'POST', body: { content, format } });
+  const res = await marking(`items/${itemId}/import-preview`, { method: 'POST', body: { content, format } });
+  if (state.itemId !== itemId) return;
   if (res.status !== 200) {
     $('interopStatus').textContent = `Could not read filter file: ${res.refusal ?? res.status}.`;
     state.importEntries = [];
     state.importChecked.clear();
+    state.importItemId = null;
     renderImportEntries();
     return;
   }
+  state.importItemId = itemId;
   state.importFormat = res.body.format;
   state.importEntries = res.body.entries ?? [];
   state.importChecked = new Set();
@@ -776,8 +804,10 @@ async function previewImportFile(file) {
 }
 
 async function addImportedMarks() {
-  if (!state.itemId || !state.detail?.binding || state.importChecked.size === 0 || !state.importFormat) return;
-  const marks = [...state.importChecked].sort((a, b) => a - b).map((idx) => {
+  const itemId = state.itemId;
+  if (!itemId || state.importItemId !== itemId || !state.detail?.binding || state.importChecked.size === 0 || !state.importFormat) return;
+  const indices = [...state.importChecked].sort((a, b) => a - b);
+  const marks = indices.map((idx) => {
     const e = state.importEntries[idx];
     const m = { startMs: e.startMs, endMs: e.endMs, category: e.category, severity: e.severity, action: e.action };
     if (e.subcategory) m.subcategory = e.subcategory;
@@ -785,37 +815,45 @@ async function addImportedMarks() {
   });
   $('importAddBtn').disabled = true;
   $('interopStatus').textContent = `Adding ${marks.length} imported mark${marks.length === 1 ? '' : 's'}…`;
-  const res = await marking(`items/${state.itemId}/import-marks`, { method: 'POST', body: { format: state.importFormat, marks } });
-  if (res.status !== 201) {
-    $('interopStatus').textContent = `Import refused: ${res.refusal ?? res.status}.`;
-    updateInteropActions();
-    return;
+  let added = 0;
+  let firstRef = null;
+  for (let i = 0; i < marks.length; i += 250) {
+    const chunk = marks.slice(i, i + 250);
+    const chunkIdx = indices.slice(i, i + 250);
+    const res = await marking(`items/${itemId}/import-marks`, { method: 'POST', body: { format: state.importFormat, marks: chunk } });
+    if (state.itemId !== itemId) return;
+    if (res.status !== 201) {
+      $('interopStatus').textContent = `Import refused: ${res.refusal ?? res.status}.`;
+      renderImportEntries();
+      return;
+    }
+    added += res.body.count;
+    firstRef ??= res.body.marks?.[0]?.ref ?? null;
+    for (const idx of chunkIdx) {
+      state.importEntries[idx].alreadyCovered = true;
+      state.importChecked.delete(idx);
+    }
   }
-  for (const idx of state.importChecked) state.importEntries[idx].alreadyCovered = true;
-  state.importChecked.clear();
   renderImportEntries();
-  $('interopStatus').textContent = `Added ${res.body.count} proposed mark${res.body.count === 1 ? '' : 's'} from ${state.importFormat.toUpperCase()}.`;
-  status(`Imported ${res.body.count} proposed mark${res.body.count === 1 ? '' : 's'}.`, 'proposed');
-  await loadItem(state.itemId, res.body.marks?.[0]?.ref);
+  $('interopStatus').textContent = `Added ${added} proposed mark${added === 1 ? '' : 's'} from ${state.importFormat.toUpperCase()}.`;
+  status(`Imported ${added} proposed mark${added === 1 ? '' : 's'}.`, 'proposed');
+  await loadItem(itemId, firstRef);
 }
 
 async function exportFilter(format) {
-  if (!state.itemId) return;
-  const s = session();
-  if (!s?.token) return;
+  const itemId = state.itemId;
+  if (!itemId) return;
   const hasAccepted = (state.detail?.marks ?? []).some((m) => m.state === 'accepted' && m.category && m.action);
   const scope = hasAccepted ? 'accepted' : 'all';
   $('interopStatus').textContent = `Exporting ${scope} marks as .${format}…`;
-  const res = await fetch(`items/${state.itemId}/export?format=${encodeURIComponent(format)}&scope=${scope}`, {
-    headers: { Authorization: `MediaBrowser Token="${s.token}"` },
-  });
-  if (!res.ok) {
-    $('interopStatus').textContent = `Export failed (HTTP ${res.status}).`;
+  const res = await marking(`items/${itemId}/export?format=${encodeURIComponent(format)}&scope=${scope}`);
+  if (state.itemId !== itemId) return;
+  if (res.status !== 200) {
+    $('interopStatus').textContent = `Export failed (${res.refusal ?? `HTTP ${res.status}`}).`;
     return;
   }
-  const text = await res.text();
-  const base = (state.detail?.item?.name ?? state.itemId).replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || state.itemId;
-  const blob = new Blob([text], { type: format === 'mcf' ? 'text/vtt;charset=utf-8' : 'text/plain;charset=utf-8' });
+  const base = (state.detail?.item?.name ?? itemId).replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || itemId;
+  const blob = new Blob([res.text ?? ''], { type: format === 'mcf' ? 'text/vtt;charset=utf-8' : 'text/plain;charset=utf-8' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = `${base}.${format}`;

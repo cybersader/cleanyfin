@@ -109,6 +109,30 @@ public sealed class SubtitleProfanityTests
     }
 
     [Fact]
+    public void HandlesAdversarialBacktrackingInputInLinearTimeAndDropsPastRuntime()
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var adversarial = new[]
+        {
+            new SubtitleCue(1, 1_000, 2_000, "m*f" + new string('*', 50_000) + "1"),
+            new SubtitleCue(2, 3_000, 4_000, "n*" + new string('g', 50_000) + "1"),
+            new SubtitleCue(3, 50_000, 52_000, "motherf***er and bulls**t and goddammit"),
+        };
+        var report = ProfanityScanner.Scan(adversarial, minSeverity: 1, padMs: 0, durationMs: 10_000);
+        sw.Stop();
+        Assert.True(sw.ElapsedMilliseconds < 1_000, $"Expected linear-time scan, took {sw.ElapsedMilliseconds} ms");
+        // Cue 3 starts past durationMs (10s) so it is dropped; cues 1 & 2 do not match and finish fast.
+        Assert.Empty(report.Suggestions);
+
+        // Verify cue 3 matches when inside durationMs.
+        var inRange = ProfanityScanner.Scan([adversarial[2]], minSeverity: 2, padMs: 0, durationMs: 60_000);
+        Assert.Single(inRange.Suggestions);
+        Assert.Contains("motherfucker", inRange.Suggestions[0].MatchedTerms);
+        Assert.Contains("bullshit", inRange.Suggestions[0].MatchedTerms);
+        Assert.Contains("goddamn", inRange.Suggestions[0].MatchedTerms);
+    }
+
+    [Fact]
     public void MatchesSeverityTiersCensoredSpellingsPaddingAndOverlaps()
     {
         var cues = new[]

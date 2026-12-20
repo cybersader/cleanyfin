@@ -104,6 +104,16 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
         return inner.Value!;
     });
 
+    /// <summary>Pure pre-flight check for a derived mark (subtitle or import) so batch callers never half-commit.</summary>
+    public MarkingResult<MarkEdit> ValidateDerived(MarkEdit exact, string method, string actor) => Run(() =>
+    {
+        Require(governance.MayMark(actor), MarkingRefusal.NotPermitted);
+        Require(method is "auto:subtitle" or "import:mcf" or "import:edl", MarkingRefusal.InvalidValue);
+        Require(exact.Action != "cut", MarkingRefusal.InvalidValue);
+        var (category, subcategory) = Classify(exact, previousSubcategory: null);
+        return exact with { Category = category, Subcategory = subcategory };
+    });
+
     private MarkingResult<Mark> ProposeDerived(string markRef, string bindingRev, MarkEdit exact, string method, string actor) => Run(() =>
     {
         Require(governance.MayMark(actor), MarkingRefusal.NotPermitted);
