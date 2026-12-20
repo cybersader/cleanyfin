@@ -74,12 +74,12 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
-        BindingCaptureState.isCapturing.set(false)
+        stopButtonCapture()
         super.onPause()
     }
 
     override fun onDestroy() {
-        BindingCaptureState.isCapturing.set(false)
+        stopButtonCapture()
         cancelQuickConnectPoll()
         ioExecutor.shutdownNow()
         super.onDestroy()
@@ -88,26 +88,36 @@ class MainActivity : Activity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (BindingCaptureState.isCapturing.get()) {
             if (event.action == KeyEvent.ACTION_DOWN) {
-                if (event.keyCode == KeyEvent.KEYCODE_BACK) {
-                    BindingCaptureState.isCapturing.set(false)
-                    keyStatusText.text = "Cancelled. Current button: ${currentBoundKeyLabel()}"
-                    bindKeyButton.text = "Bind Remote Button"
-                    return true
-                }
-                if (!KeyBindingPolicy.isBindable(event.keyCode)) {
-                    val label = KeyBindingPolicy.labelFor(event.keyCode, KeyEvent.keyCodeToString(event.keyCode))
-                    keyStatusText.text = "$label is reserved for TV navigation or volume. Press a spare remote button (or Back to cancel)."
-                    return true
-                }
-                store.triggerKeyCode = event.keyCode
-                BindingCaptureState.isCapturing.set(false)
-                bindKeyButton.text = "Bind Remote Button"
-                refreshUi()
-                return true
+                handleCapturedButton(event.keyCode, event.scanCode)
             }
             return true
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    private fun handleCapturedButton(keyCode: Int, scanCode: Int) {
+        if (!BindingCaptureState.isCapturing.get()) return
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            stopButtonCapture()
+            keyStatusText.text = "Cancelled. Current button: ${currentBoundKeyLabel()}"
+            return
+        }
+        if (!KeyBindingPolicy.isBindable(keyCode, scanCode)) {
+            val label = KeyBindingPolicy.labelFor(keyCode, if (keyCode > 0) KeyEvent.keyCodeToString(keyCode) else null, scanCode)
+            keyStatusText.text = "$label is reserved for TV navigation or volume. Press an unused remote button (or Back to cancel)."
+            return
+        }
+        store.setTriggerButton(keyCode, scanCode)
+        stopButtonCapture()
+        refreshUi()
+    }
+
+    private fun stopButtonCapture() {
+        BindingCaptureState.isCapturing.set(false)
+        BindingCaptureState.onCapturedKey = null
+        if (::bindKeyButton.isInitialized) {
+            bindKeyButton.text = "Pick Button"
+        }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -124,20 +134,20 @@ class MainActivity : Activity() {
         scroll.addView(root)
 
         root.addView(TextView(this).apply {
-            text = "Cleanyfin TV Companion"
+            text = "Cleanyfin TV"
             setTextColor(Color.parseColor("#F3EFEA"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
             setTypeface(typeface, Typeface.BOLD)
         })
         root.addView(TextView(this).apply {
-            text = "Single press on your spare remote button marks quietly while watching. Long press (0.7s) marks and opens Edit on your phone."
+            text = "Use one unused button on your TV remote to mark scenes while watching. Tap it to mark quietly. Hold it to edit the scene on your phone."
             setTextColor(Color.parseColor("#B7AEA4"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setPadding(0, dp(4), 0, dp(18))
         })
 
         // Step 1: Server & optional TV device filter
-        val serverCard = makeCard("1. Jellyfin Server")
+        val serverCard = makeCard("1. Connect to Jellyfin")
         val (savedHttps, savedHost) = ServerUrl.splitScheme(store.serverUrl)
         useHttps = savedHttps
 
@@ -163,20 +173,20 @@ class MainActivity : Activity() {
         serverCard.addView(serverUrlInput)
         updateSchemeButtons()
 
-        serverCard.addView(makeHint("Optional TV device name filter (only needed if two TVs play under your account at once):"))
+        serverCard.addView(makeHint("Optional: this TV's name (only needed if two TVs play on your account at the same time):"))
         deviceFilterInput = makeInput("e.g. Living Room TV (optional)", InputType.TYPE_CLASS_TEXT).apply {
             setText(store.targetDeviceName)
         }
         serverCard.addView(deviceFilterInput)
 
-        val saveServerBtn = makeButton("Save Server Settings") { saveServerSettings() }
+        val saveServerBtn = makeButton("Save Server") { saveServerSettings() }
         serverCard.addView(saveServerBtn)
         serverStatusText = makeStatusText()
         serverCard.addView(serverStatusText)
         root.addView(serverCard)
 
         // Step 2: Quick Connect
-        val authCard = makeCard("2. Sign In (Quick Connect)")
+        val authCard = makeCard("2. Sign In")
         authStatusText = makeStatusText()
         authCard.addView(authStatusText)
 
@@ -191,7 +201,7 @@ class MainActivity : Activity() {
         authCard.addView(quickConnectCodeText)
 
         val authRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        signInButton = makeButton("Sign In with Quick Connect") { startQuickConnect() }
+        signInButton = makeButton("Get Sign-In Code") { startQuickConnect() }
         signOutButton = makeButton("Sign Out") { signOut() }
         authRow.addView(signInButton)
         authRow.addView(spaceX(12))
@@ -199,41 +209,42 @@ class MainActivity : Activity() {
         authCard.addView(authRow)
         root.addView(authCard)
 
-        // Step 3: Spare remote key binding
-        val keyCard = makeCard("3. Spare Remote Button")
-        keyStatusText = makeStatusText()
-        keyCard.addView(keyStatusText)
-
-        val keyRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        bindKeyButton = makeButton("Bind Remote Button") { toggleBindCapture() }
-        clearKeyButton = makeButton("Clear") {
-            BindingCaptureState.isCapturing.set(false)
-            store.triggerKeyCode = KeyBindingPolicy.UNBOUND
-            bindKeyButton.text = "Bind Remote Button"
-            refreshUi()
-        }
-        keyRow.addView(bindKeyButton)
-        keyRow.addView(spaceX(12))
-        keyRow.addView(clearKeyButton)
-        keyCard.addView(keyRow)
-        root.addView(keyCard)
-
-        // Step 4: Accessibility service & test
-        val svcCard = makeCard("4. Remote Listener Service")
+        // Step 3: Turn on Accessibility permission FIRST so system shortcut buttons like Star can be captured!
+        val svcCard = makeCard("3. Allow Remote Button Access")
+        svcCard.addView(makeHint("Android TV needs permission so Cleanyfin can hear your remote button while you watch movies in Wholphin. It never reads your screen."))
         serviceStatusText = makeStatusText()
         svcCard.addView(serviceStatusText)
 
         val svcRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        openAccessibilityButton = makeButton("Open Accessibility Settings") { openAccessibilitySettings() }
-        testMarkButton = makeButton("Test Mark + Phone Handoff") { runTestQuickMark() }
+        openAccessibilityButton = makeButton("Open TV Settings") { openAccessibilitySettings() }
         svcRow.addView(openAccessibilityButton)
-        svcRow.addView(spaceX(12))
-        svcRow.addView(testMarkButton)
         svcCard.addView(svcRow)
+        root.addView(svcCard)
+
+        // Step 4: Choose remote button to mark scenes + test
+        val keyCard = makeCard("4. Pick Your \"Mark Scene\" Button")
+        keyCard.addView(makeHint("Choose an unused button on your remote (like the Star button, Guide, Info, or a color button). Tap it while watching to mark quietly; hold it to edit on your phone."))
+        keyStatusText = makeStatusText()
+        keyCard.addView(keyStatusText)
+
+        val keyRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        bindKeyButton = makeButton("Pick Button") { toggleBindCapture() }
+        clearKeyButton = makeButton("Clear") {
+            stopButtonCapture()
+            store.clearTriggerButton()
+            refreshUi()
+        }
+        testMarkButton = makeButton("Send Test Mark") { runTestQuickMark() }
+        keyRow.addView(bindKeyButton)
+        keyRow.addView(spaceX(12))
+        keyRow.addView(clearKeyButton)
+        keyRow.addView(spaceX(12))
+        keyRow.addView(testMarkButton)
+        keyCard.addView(keyRow)
 
         testResultText = makeStatusText()
-        svcCard.addView(testResultText)
-        root.addView(svcCard)
+        keyCard.addView(testResultText)
+        root.addView(keyCard)
 
         return scroll
     }
@@ -308,7 +319,8 @@ class MainActivity : Activity() {
 
     private fun currentBoundKeyLabel(): String {
         val code = store.triggerKeyCode
-        return KeyBindingPolicy.labelFor(code, if (code > 0) KeyEvent.keyCodeToString(code) else null)
+        val scan = store.triggerScanCode
+        return KeyBindingPolicy.labelFor(code, if (code > 0) KeyEvent.keyCodeToString(code) else null, scan)
     }
 
     private fun refreshUi() {
@@ -322,32 +334,32 @@ class MainActivity : Activity() {
         val signedIn = store.hasStoredTokenFor(url)
         if (signedIn) {
             val who = store.userName.ifBlank { "Jellyfin User" }
-            authStatusText.text = "Signed in as $who (token stored in Android Keystore, revocable under Jellyfin Dashboard -> Devices)."
+            authStatusText.text = "Signed in as $who."
             authStatusText.setTextColor(Color.parseColor("#A7D19B"))
             signOutButton.isEnabled = true
             quickConnectCodeText.visibility = View.GONE
         } else {
             authStatusText.text = if (pollFuture != null) {
-                "Approve the code below in your Jellyfin app (Settings -> Quick Connect)."
+                "Enter the code below in Jellyfin on your phone or computer (Settings -> Quick Connect)."
             } else {
-                "Not signed in. Uses a revocable per-user Quick Connect token, never an API key."
+                "Not signed in yet."
             }
             authStatusText.setTextColor(Color.parseColor("#B7AEA4"))
             signOutButton.isEnabled = false
         }
 
         if (!BindingCaptureState.isCapturing.get()) {
-            keyStatusText.text = "Bound button: ${currentBoundKeyLabel()}"
-            bindKeyButton.text = "Bind Remote Button"
+            keyStatusText.text = "Chosen button: ${currentBoundKeyLabel()}"
+            bindKeyButton.text = "Pick Button"
         }
-        clearKeyButton.isEnabled = store.triggerKeyCode != KeyBindingPolicy.UNBOUND
+        clearKeyButton.isEnabled = store.hasTriggerButton()
 
         val svcActive = isAccessibilityServiceEnabled()
         if (svcActive) {
-            serviceStatusText.text = "Listener status: Active (listening only for your bound button, never reads screen content)."
+            serviceStatusText.text = "Status: On and ready. You can pick any button (including Star) below."
             serviceStatusText.setTextColor(Color.parseColor("#A7D19B"))
         } else {
-            serviceStatusText.text = "Listener status: Off. Open Accessibility Settings and turn on Cleanyfin Quick-Mark Button."
+            serviceStatusText.text = "Status: Off. Open TV Settings -> Accessibility and turn on Cleanyfin Quick-Mark Button first."
             serviceStatusText.setTextColor(Color.parseColor("#E3B76B"))
         }
 
@@ -557,13 +569,18 @@ class MainActivity : Activity() {
 
     private fun toggleBindCapture() {
         if (BindingCaptureState.isCapturing.get()) {
-            BindingCaptureState.isCapturing.set(false)
+            stopButtonCapture()
             refreshUi()
             return
         }
+        BindingCaptureState.onCapturedKey = { code, scan -> handleCapturedButton(code, scan) }
         BindingCaptureState.isCapturing.set(true)
-        bindKeyButton.text = "Waiting for remote button... (Back to cancel)"
-        keyStatusText.text = "Press the spare button on your TV remote now (such as Bookmark, Guide, Info, Star, or a color key)."
+        bindKeyButton.text = "Press a remote button... (Back to cancel)"
+        keyStatusText.text = if (isAccessibilityServiceEnabled()) {
+            "Waiting for your button press (Star, Guide, Info, or any unused key)..."
+        } else {
+            "Waiting for your button press... Tip: turn on Step 3 first if you want to use the Star button."
+        }
     }
 
     private fun openAccessibilitySettings() {
@@ -611,7 +628,7 @@ class MainActivity : Activity() {
                     }
 
                     is JellyfinClient.QuickCaptureOutcome.HandoffArmed -> {
-                        testResultText.text = "Success: marked and armed 3-minute Edit on phone banner."
+                        testResultText.text = "Success! Marked the scene — open Cleanyfin on your phone to edit it."
                         testResultText.setTextColor(Color.parseColor("#A7D19B"))
                     }
 

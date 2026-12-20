@@ -3,6 +3,7 @@ package com.cleanyfin.tvcompanion
 /**
  * Prevents binding essential Android TV navigation, power, or volume keys so the
  * companion accessibility service can never lock the user out of their TV remote.
+ * Supports both standard Android keyCodes and OEM-only buttons (keyCode == 0 with scanCode > 0).
  * Uses literal Android KeyEvent constants so unit tests run directly on the JVM.
  */
 object KeyBindingPolicy {
@@ -10,7 +11,6 @@ object KeyBindingPolicy {
 
     // Android KeyEvent keyCode constants for essential keys that must never be hijacked.
     private val RESERVED_KEY_CODES = setOf(
-        0,   // KEYCODE_UNKNOWN
         3,   // KEYCODE_HOME
         4,   // KEYCODE_BACK
         19,  // KEYCODE_DPAD_UP
@@ -55,10 +55,11 @@ object KeyBindingPolicy {
     )
 
     private val FRIENDLY_NAMES = mapOf(
+        17 to "STAR",
         82 to "MENU",
         165 to "INFO",
         172 to "GUIDE",
-        174 to "BOOKMARK",
+        174 to "BOOKMARK / STAR",
         175 to "CAPTIONS",
         183 to "RED",
         184 to "GREEN",
@@ -70,12 +71,33 @@ object KeyBindingPolicy {
         191 to "BUTTON 4",
         228 to "LAST CHANNEL",
         258 to "STAR / CUSTOM",
+        265 to "STAR / CUSTOM",
     )
 
-    fun isBindable(keyCode: Int): Boolean = keyCode > 0 && keyCode !in RESERVED_KEY_CODES
+    fun isBindable(keyCode: Int, scanCode: Int = 0): Boolean {
+        if (keyCode > 0) return keyCode !in RESERVED_KEY_CODES
+        return keyCode == 0 && scanCode > 0
+    }
 
-    fun labelFor(keyCode: Int, androidKeyName: String? = null): String {
-        if (keyCode <= 0) return "Not bound"
+    fun matchesTrigger(
+        eventKeyCode: Int,
+        eventScanCode: Int,
+        boundKeyCode: Int,
+        boundScanCode: Int,
+    ): Boolean {
+        if (boundKeyCode > 0) {
+            return eventKeyCode == boundKeyCode
+        }
+        if (boundScanCode > 0) {
+            return eventKeyCode == 0 && eventScanCode == boundScanCode
+        }
+        return false
+    }
+
+    fun labelFor(keyCode: Int, androidKeyName: String? = null, scanCode: Int = 0): String {
+        if (keyCode <= 0) {
+            return if (scanCode > 0) "Custom remote button (scan $scanCode)" else "Not set yet"
+        }
         val friendly = FRIENDLY_NAMES[keyCode]
         if (friendly != null) return "$friendly (code $keyCode)"
         val cleaned = androidKeyName?.removePrefix("KEYCODE_")?.replace('_', ' ')

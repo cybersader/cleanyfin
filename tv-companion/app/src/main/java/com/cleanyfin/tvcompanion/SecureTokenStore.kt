@@ -38,6 +38,7 @@ class SecureTokenStore(context: Context) {
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_TARGET_DEVICE_NAME = "target_device_name"
         private const val KEY_TRIGGER_KEY_CODE = "trigger_key_code"
+        private const val KEY_TRIGGER_SCAN_CODE = "trigger_scan_code"
     }
 
     private val securePrefs = context.applicationContext.getSharedPreferences(SECURE_PREFS, Context.MODE_PRIVATE)
@@ -129,6 +130,27 @@ class SecureTokenStore(context: Context) {
     var triggerKeyCode: Int
         get() = configPrefs.getInt(KEY_TRIGGER_KEY_CODE, KeyBindingPolicy.UNBOUND)
         set(value) = configPrefs.edit().putInt(KEY_TRIGGER_KEY_CODE, value).apply()
+
+    var triggerScanCode: Int
+        get() = configPrefs.getInt(KEY_TRIGGER_SCAN_CODE, KeyBindingPolicy.UNBOUND)
+        set(value) = configPrefs.edit().putInt(KEY_TRIGGER_SCAN_CODE, value).apply()
+
+    fun hasTriggerButton(): Boolean =
+        triggerKeyCode != KeyBindingPolicy.UNBOUND || triggerScanCode != KeyBindingPolicy.UNBOUND
+
+    fun setTriggerButton(keyCode: Int, scanCode: Int) {
+        configPrefs.edit()
+            .putInt(KEY_TRIGGER_KEY_CODE, keyCode)
+            .putInt(KEY_TRIGGER_SCAN_CODE, if (keyCode > 0) 0 else scanCode)
+            .apply()
+    }
+
+    fun clearTriggerButton() {
+        configPrefs.edit()
+            .putInt(KEY_TRIGGER_KEY_CODE, KeyBindingPolicy.UNBOUND)
+            .putInt(KEY_TRIGGER_SCAN_CODE, KeyBindingPolicy.UNBOUND)
+            .apply()
+    }
 
     fun getOrCreateDeviceId(): String {
         val existing = configPrefs.getString(KEY_DEVICE_ID, null)
