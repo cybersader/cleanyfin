@@ -113,6 +113,18 @@
                         </label>
                         <div class="fieldDescription">When the hub has no exact match for your copy, check for a moderator-approved offset from another rip using k-anonymity hash prefixes and verify runtime locally. Fails safe on conflicts.</div>
                     </div>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="SubscribedCurators">Subscribed hub curators (optional, R09)</label>
+                        <input id="SubscribedCurators" name="SubscribedCurators" type="text" is="emby-input" />
+                        <div class="fieldDescription">Comma-separated lowercase curator handles or ed25519 key ids (up to 10). Subscribed curator locked skips take priority over conflicting community skips. Titles stay k-anonymous via hash prefixes, while the curator list itself is sent to the hub.</div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label>
+                            <input id="CuratorsOnly" name="CuratorsOnly" type="checkbox" is="emby-checkbox" />
+                            <span>Only use hub segments endorsed by subscribed curators</span>
+                        </label>
+                        <div class="fieldDescription">Ignore unendorsed community segments from the hub. Your household's own published marks still apply first.</div>
+                    </div>
                 </details>
                 <button is="emby-button" type="submit" id="CleanyfinSave" class="raised button-submit block">
                     <span>Save</span>
@@ -385,6 +397,8 @@
                 document.querySelector('#SegmentCategories').value = config.SegmentCategories || '';
                 document.querySelector('#SegmentType').value = config.SegmentType || 'Commercial';
                 document.querySelector('#UseCalibratedHubSegments').checked = Boolean(config.UseCalibratedHubSegments);
+                document.querySelector('#SubscribedCurators').value = config.SubscribedCurators || '';
+                document.querySelector('#CuratorsOnly').checked = Boolean(config.CuratorsOnly);
             }).catch(function (err) {
                 cleanyfinError('Could not load the Cleanyfin settings' + cleanyfinReason(err) + '. Check that the server is reachable, then reopen this page.');
             }).finally(function () {
@@ -392,10 +406,38 @@
                 Dashboard.hideLoadingMsg();
             });
         });
+        var cleanyfinCuratorRefRe = /^(?:[a-z0-9][a-z0-9_-]{1,31}|ed25519:[0-9a-f]{32})$/;
+        function cleanyfinValidateCurators(raw, curatorsOnly) {
+            var trimmed = (raw || '').trim();
+            if (!trimmed) {
+                if (curatorsOnly) return 'Add at least one subscribed curator handle or key id before turning on curators-only mode.';
+                return '';
+            }
+            if (/[\r\n\0]/.test(trimmed)) return 'Subscribed curators must be on a single line.';
+            var parts = trimmed.split(','), seen = Object.create(null), count = 0;
+            for (var i = 0; i < parts.length; i++) {
+                var tok = parts[i].trim();
+                if (!tok) continue;
+                if (!cleanyfinCuratorRefRe.test(tok)) {
+                    return 'Invalid curator "' + tok + '". Use lowercase handles (2-32 chars: a-z, 0-9, -, _) or ed25519:<32 lowercase hex>.';
+                }
+                if (!seen[tok]) { seen[tok] = true; count++; }
+            }
+            if (count > 10) return 'At most 10 subscribed curators are allowed.';
+            if (curatorsOnly && count === 0) return 'Add at least one subscribed curator handle or key id before turning on curators-only mode.';
+            return '';
+        }
         var cleanyfinSaving = false;
         document.querySelector('#CleanyfinConfigForm').addEventListener('submit', function (e) {
             e.preventDefault();
             if (cleanyfinSaving) return false;
+            var rawCurators = document.querySelector('#SubscribedCurators').value;
+            var curatorsOnly = Boolean(document.querySelector('#CuratorsOnly').checked);
+            var curErr = cleanyfinValidateCurators(rawCurators, curatorsOnly);
+            if (curErr) {
+                cleanyfinError(curErr);
+                return false;
+            }
             cleanyfinSaving = true;
             var save = document.querySelector('#CleanyfinSave');
             save.disabled = true;
@@ -406,6 +448,8 @@
                 config.SegmentCategories = document.querySelector('#SegmentCategories').value;
                 config.SegmentType = document.querySelector('#SegmentType').value;
                 config.UseCalibratedHubSegments = Boolean(document.querySelector('#UseCalibratedHubSegments').checked);
+                config.SubscribedCurators = rawCurators.trim();
+                config.CuratorsOnly = curatorsOnly;
                 return ApiClient.updatePluginConfiguration(CleanyfinPluginId, config);
             }).then(function (result) {
                 Dashboard.processPluginConfigurationUpdateResult(result);

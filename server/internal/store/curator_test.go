@@ -168,6 +168,9 @@ func TestCuratorEndorsementAnnotationDemotionAndBan(t *testing.T) {
 	if strings.Join(annotated[0].EndorsedBy, ",") != "a-curator,z-curator" || !annotated[0].CuratorLocked {
 		t.Fatalf("unexpected annotated[0]: %+v", annotated[0])
 	}
+	if strings.Join(annotated[0].EndorsedByIDs, ",") != c1+","+c2 {
+		t.Fatalf("unexpected annotated[0] EndorsedByIDs: %+v", annotated[0].EndorsedByIDs)
+	}
 	if len(annotated[1].EndorsedBy) != 0 || annotated[1].CuratorLocked {
 		t.Fatalf("unexpected annotated[1]: %+v", annotated[1])
 	}

@@ -422,6 +422,7 @@ func (s *Store) AnnotateSegmentsWithCurators(ctx context.Context, segs []Segment
 
 	type prov struct {
 		handles []string
+		ids     []string
 		locked  bool
 	}
 	bySeg := make(map[string]*prov)
@@ -468,6 +469,7 @@ func (s *Store) AnnotateSegmentsWithCurators(ctx context.Context, segs []Segment
 			}
 			if h, ok := handleByID[curID]; ok {
 				p.handles = append(p.handles, h)
+				p.ids = append(p.ids, curID)
 			}
 			if locked != 0 {
 				p.locked = true
@@ -482,6 +484,7 @@ func (s *Store) AnnotateSegmentsWithCurators(ctx context.Context, segs []Segment
 
 	for _, p := range bySeg {
 		sort.Strings(p.handles)
+		sort.Strings(p.ids)
 	}
 
 	out := make([]Segment, 0, len(segs))
@@ -502,6 +505,7 @@ func (s *Store) AnnotateSegmentsWithCurators(ctx context.Context, segs []Segment
 			continue
 		}
 		seg.EndorsedBy = p.handles
+		seg.EndorsedByIDs = p.ids
 		seg.CuratorLocked = p.locked
 		out = append(out, seg)
 	}

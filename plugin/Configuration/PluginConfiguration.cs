@@ -29,6 +29,21 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool UseCalibratedHubSegments { get; set; }
 
     /// <summary>
+    /// Optional comma-separated R09 curator handles (or <c>ed25519:</c> key ids, up to 10) to subscribe to on the
+    /// hub. Subscribed curator locked skips override overlapping unlocked hub skips of the same category, and endorsed
+    /// skips override overlapping unendorsed community skips. Household marks always apply first.
+    /// Note: the sorted subscription list is sent on hub lookups (titles remain k-anonymous via hash prefixes, while
+    /// the static curator list itself is visible to the hub).
+    /// </summary>
+    public string SubscribedCurators { get; set; } = string.Empty;
+
+    /// <summary>
+    /// When true (with <see cref="SubscribedCurators"/> configured), ignore unendorsed community hub segments and
+    /// only use hub segments endorsed by a subscribed curator. Household published marks still apply. Default false.
+    /// </summary>
+    public bool CuratorsOnly { get; set; }
+
+    /// <summary>
     /// Jellyfin Media Segment type the skips are emitted as: Commercial (default), Intro, Outro, Preview, Recap or
     /// Unknown. Anything else falls back to Commercial. Wholphin ignores Unknown segments, so Unknown is opt-in only.
     /// Native segments are best-effort cooperative skips (the client polls, roughly every 500 ms in Wholphin).

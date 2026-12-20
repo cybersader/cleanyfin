@@ -65,7 +65,14 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
     /// <summary>Maximum distinct target prefixes fetched for one calibration bucket so a hostile hub cannot cause unbounded fan-out.</summary>
     internal const int MaxCalibrationBucketTargetPrefixes = 8;
 
+    /// <summary>Maximum number of subscribed R09 curators per hub query (matches server store.MaxSubscribedCurators).</summary>
+    internal const int MaxSubscribedCurators = 10;
+
     private static readonly Regex FingerprintPattern = new(@"^(osh:[0-9a-f]{16}|jf:[0-9a-f]{32})\z", RegexOptions.CultureInvariant);
+
+    private static readonly Regex CuratorHandlePattern = new(@"^[a-z0-9][a-z0-9_-]{1,31}\z", RegexOptions.CultureInvariant);
+
+    private static readonly Regex CuratorKeyIdPattern = new(@"^ed25519:[0-9a-f]{32}\z", RegexOptions.CultureInvariant);
 
     /// <summary>
     /// The only hub action emitted. <c>mark</c> is annotation-only and <c>mute</c> has no Jellyfin segment form, so
@@ -149,7 +156,20 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         }
 
         var useCalibration = config?.UseCalibratedHubSegments == true;
-        foreach (var s in await HubSegments(request.ItemId, item, apiBase.TrimEnd('/'), type, categories, useCalibration, cancellationToken).ConfigureAwait(false))
+        var curatorsOnly = config?.CuratorsOnly == true;
+        if (!TryParseCurators(config?.SubscribedCurators, out var subscribedCurators, out var curatorConfigError))
+        {
+            _logger.LogWarning("cleanyfin: invalid SubscribedCurators setting ({Error}); skipping hub segments to fail safe", curatorConfigError);
+            return result;
+        }
+
+        if (curatorsOnly && subscribedCurators.Count == 0)
+        {
+            _logger.LogWarning("cleanyfin: CuratorsOnly is enabled without any SubscribedCurators; skipping hub segments to fail safe");
+            return result;
+        }
+
+        foreach (var s in await HubSegments(request.ItemId, item, apiBase.TrimEnd('/'), type, categories, useCalibration, subscribedCurators, curatorsOnly, cancellationToken).ConfigureAwait(false))
         {
             if (!result.Exists(r => r.StartTicks == s.StartTicks && r.EndTicks == s.EndTicks))
             {
@@ -201,6 +221,8 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         MediaSegmentType type,
         IReadOnlySet<string>? categories,
         bool useCalibration,
+        IReadOnlyList<string> subscribedCurators,
+        bool curatorsOnly,
         CancellationToken cancellationToken)
     {
         // Release fingerprint = moviehash of the file, "jf:" + ItemId fallback
@@ -208,7 +230,8 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         // so a mark submitted from the PWA lines up with what we query here.
         var fp = Moviehash.Fingerprint(item.Path, itemId);
         var fpPrefix = HashFingerprint(fp)[..HashPrefixLength];
-        var url = $"{apiBase}/api/v1/segments/hash/{fpPrefix}";
+        var curatorQuery = BuildCuratorQueryString(subscribedCurators, curatorsOnly);
+        var url = $"{apiBase}/api/v1/segments/hash/{fpPrefix}{curatorQuery}";
 
         try
         {
@@ -217,6 +240,12 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             cts.CancelAfter(TimeSpan.FromSeconds(10));
 
             using var resp = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+            if (resp.StatusCode == HttpStatusCode.BadRequest && subscribedCurators.Count > 0)
+            {
+                _logger.LogWarning("cleanyfin: hub rejected SubscribedCurators for {ItemId} (HTTP 400); check curator handles/keys in plugin settings", itemId);
+                return Array.Empty<MediaSegmentDto>();
+            }
+
             resp.EnsureSuccessStatusCode();
             var body = await ReadBoundedAsync(resp.Content, MaxResponseBytes, cts.Token).ConfigureAwait(false);
             var parsed = JsonSerializer.Deserialize<HashPrefixResponse>(body, JsonOptions);
@@ -226,7 +255,8 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             parsed?.ByFingerprint?.TryGetValue(fp, out mine);
             if (mine is { Count: > 0 })
             {
-                return Accept(itemId, mine, item.RunTimeTicks, categories, type);
+                var resolved = ResolveCuratorPrecedence(mine, item.RunTimeTicks, subscribedCurators, curatorsOnly);
+                return Accept(itemId, resolved, item.RunTimeTicks, categories, type);
             }
 
             if (!useCalibration)
@@ -271,8 +301,14 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
 
             foreach (var prefix in targetPrefixes)
             {
-                var targetUrl = $"{apiBase}/api/v1/segments/hash/{prefix}";
+                var targetUrl = $"{apiBase}/api/v1/segments/hash/{prefix}{curatorQuery}";
                 using var targetResp = await client.GetAsync(targetUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+                if (targetResp.StatusCode == HttpStatusCode.BadRequest && subscribedCurators.Count > 0)
+                {
+                    _logger.LogWarning("cleanyfin: hub rejected SubscribedCurators on calibrated target bucket for {ItemId} (HTTP 400)", itemId);
+                    return Array.Empty<MediaSegmentDto>();
+                }
+
                 targetResp.EnsureSuccessStatusCode();
                 var targetBody = await ReadBoundedAsync(targetResp.Content, MaxResponseBytes, cts.Token).ConfigureAwait(false);
                 var targetParsed = JsonSerializer.Deserialize<HashPrefixResponse>(targetBody, JsonOptions);
@@ -306,7 +342,8 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             }
 
             var shifted = ShiftSegments(targetSegs, chosen.OffsetMs);
-            return Accept(itemId, shifted, item.RunTimeTicks, categories, type);
+            var resolvedShifted = ResolveCuratorPrecedence(shifted, item.RunTimeTicks, subscribedCurators, curatorsOnly);
+            return Accept(itemId, resolvedShifted, item.RunTimeTicks, categories, type);
         }
         catch (Exception ex)
         {
@@ -439,10 +476,241 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                 EndMs = end,
                 Category = s.Category,
                 Action = s.Action,
+                EndorsedBy = s.EndorsedBy,
+                EndorsedByIds = s.EndorsedByIds,
+                CuratorLocked = s.CuratorLocked,
             });
         }
 
         return outList;
+    }
+
+    /// <summary>
+    /// Strictly parses and deduplicates comma-separated R09 curator handles or <c>ed25519:</c> key ids.
+    /// Returns false on any malformed entry or more than <see cref="MaxSubscribedCurators"/> entries so callers
+    /// fail safe instead of silently falling back to unfiltered community segments.
+    /// </summary>
+    internal static bool TryParseCurators(string? configured, out IReadOnlyList<string> curators, out string? error)
+    {
+        if (string.IsNullOrWhiteSpace(configured))
+        {
+            curators = Array.Empty<string>();
+            error = null;
+            return true;
+        }
+
+        if (configured.IndexOfAny(['\r', '\n', '\0']) >= 0)
+        {
+            curators = Array.Empty<string>();
+            error = "SubscribedCurators must be a single line";
+            return false;
+        }
+
+        var list = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var raw in configured.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (!CuratorHandlePattern.IsMatch(raw) && !CuratorKeyIdPattern.IsMatch(raw))
+            {
+                curators = Array.Empty<string>();
+                error = $"invalid curator reference '{raw}'";
+                return false;
+            }
+
+            if (seen.Add(raw))
+            {
+                list.Add(raw);
+            }
+        }
+
+        if (list.Count > MaxSubscribedCurators)
+        {
+            curators = Array.Empty<string>();
+            error = $"at most {MaxSubscribedCurators} subscribed curators are allowed";
+            return false;
+        }
+
+        // Canonical ordinal sort avoids leaking the user's typing order as an extra fingerprint.
+        list.Sort(StringComparer.Ordinal);
+        curators = list;
+        error = null;
+        return true;
+    }
+
+    /// <summary>Builds the deterministic R09 query suffix (<c>?curators=...[&amp;curatorsOnly=true]</c>) for hash-prefix requests.</summary>
+    internal static string BuildCuratorQueryString(IReadOnlyList<string> curators, bool curatorsOnly)
+    {
+        if (curators.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var query = "?curators=" + Uri.EscapeDataString(string.Join(",", curators));
+        if (curatorsOnly)
+        {
+            query += "&curatorsOnly=true";
+        }
+
+        return query;
+    }
+
+    /// <summary>
+    /// Client-side zero-trust R09 precedence filter: <c>subscribed-curator-locked &gt; subscribed-curator-endorsed &gt; community</c>.
+    /// Matches strictly on exact subscribed handle (<c>endorsedBy</c>) or exact subscribed key id (<c>endorsedByIds</c>).
+    /// Only structurally valid, in-bounds <c>skip</c> segments can claim curator precedence and suppress overlapping
+    /// lower-tier hub skips of the same category (so a <c>mute</c> or <c>mark</c> annotation, which Jellyfin cannot emit,
+    /// never silently removes a community skip). When <paramref name="curatorsOnly"/> is true, unendorsed community
+    /// segments are dropped even if an older hub ignored the query parameter.
+    /// </summary>
+    internal static IReadOnlyList<ApiSegment> ResolveCuratorPrecedence(
+        IEnumerable<ApiSegment>? segments,
+        long? runTimeTicks,
+        IReadOnlyList<string> subscribedCurators,
+        bool curatorsOnly)
+    {
+        if (segments is null)
+        {
+            return Array.Empty<ApiSegment>();
+        }
+
+        if (subscribedCurators.Count == 0)
+        {
+            return curatorsOnly ? Array.Empty<ApiSegment>() : segments.ToArray();
+        }
+
+        var subscribedHandles = new HashSet<string>(StringComparer.Ordinal);
+        var subscribedKeyIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var c in subscribedCurators)
+        {
+            if (CuratorKeyIdPattern.IsMatch(c))
+            {
+                subscribedKeyIds.Add(c);
+            }
+            else
+            {
+                subscribedHandles.Add(c);
+            }
+        }
+
+        long? runtimeMs = runTimeTicks is > 0 ? runTimeTicks.Value / TimeSpan.TicksPerMillisecond : null;
+        const long maxTickableMs = long.MaxValue / TimeSpan.TicksPerMillisecond;
+
+        var items = new List<(ApiSegment Segment, int Tier, bool ValidSkip)>();
+        foreach (var s in segments)
+        {
+            if (s is null)
+            {
+                continue;
+            }
+
+            bool validSkip = IsStructurallyValidSkipForPrecedence(s, runtimeMs, maxTickableMs);
+            bool endorsed = validSkip && IsEndorsedBySubscribedCurator(s.EndorsedBy, s.EndorsedByIds, subscribedHandles, subscribedKeyIds);
+            int tier = !endorsed ? 0 : (s.CuratorLocked ? 2 : 1);
+
+            if (curatorsOnly && tier == 0)
+            {
+                continue;
+            }
+
+            items.Add((s, tier, validSkip));
+        }
+
+        var result = new List<ApiSegment>(items.Count);
+        for (int i = 0; i < items.Count; i++)
+        {
+            var current = items[i];
+            if (current.ValidSkip && current.Tier < 2 && !string.IsNullOrEmpty(current.Segment.Category))
+            {
+                bool overridden = false;
+                for (int j = 0; j < items.Count; j++)
+                {
+                    if (i == j)
+                    {
+                        continue;
+                    }
+
+                    var other = items[j];
+                    if (!other.ValidSkip || other.Tier <= current.Tier)
+                    {
+                        continue;
+                    }
+
+                    if (string.Equals(other.Segment.Category, current.Segment.Category, StringComparison.OrdinalIgnoreCase)
+                        && other.Segment.StartMs < current.Segment.EndMs
+                        && current.Segment.StartMs < other.Segment.EndMs)
+                    {
+                        overridden = true;
+                        break;
+                    }
+                }
+
+                if (overridden)
+                {
+                    continue;
+                }
+            }
+
+            result.Add(current.Segment);
+        }
+
+        return result;
+    }
+
+    private static bool IsStructurallyValidSkipForPrecedence(ApiSegment s, long? runtimeMs, long maxTickableMs)
+    {
+        if (!string.Equals(s.Action, SkipAction, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (s.StartMs < 0 || s.EndMs <= s.StartMs || s.EndMs > maxTickableMs)
+        {
+            return false;
+        }
+
+        var spanMs = s.EndMs - s.StartMs;
+        if (spanMs > MaxSpanMs)
+        {
+            return false;
+        }
+
+        if (runtimeMs is { } rt && (s.EndMs > rt || spanMs * 100 > rt * MaxSpanRuntimePercent))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsEndorsedBySubscribedCurator(
+        List<string>? endorsedBy,
+        List<string>? endorsedByIds,
+        HashSet<string> subscribedHandles,
+        HashSet<string> subscribedKeyIds)
+    {
+        if (endorsedBy is not null && subscribedHandles.Count > 0)
+        {
+            foreach (var h in endorsedBy)
+            {
+                if (!string.IsNullOrEmpty(h) && subscribedHandles.Contains(h))
+                {
+                    return true;
+                }
+            }
+        }
+
+        if (endorsedByIds is not null && subscribedKeyIds.Count > 0)
+        {
+            foreach (var id in endorsedByIds)
+            {
+                if (!string.IsNullOrEmpty(id) && subscribedKeyIds.Contains(id))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -634,5 +902,14 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
 
         [JsonPropertyName("action")]
         public string? Action { get; set; }
+
+        [JsonPropertyName("endorsedBy")]
+        public List<string>? EndorsedBy { get; set; }
+
+        [JsonPropertyName("endorsedByIds")]
+        public List<string>? EndorsedByIds { get; set; }
+
+        [JsonPropertyName("curatorLocked")]
+        public bool CuratorLocked { get; set; }
     }
 }

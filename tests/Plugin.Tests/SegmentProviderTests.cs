@@ -430,4 +430,170 @@ public class SegmentProviderTests
             Assert.Equal(2, errHandler.Requests.Count);
         }
     }
+
+    private static object CurSeg(long start, long end, string? action = "skip", string? category = "nudity", string[]? endorsedBy = null, string[]? endorsedByIds = null, bool curatorLocked = false) =>
+        new { startMs = start, endMs = end, action, category, endorsedBy, endorsedByIds, curatorLocked };
+
+    [Fact]
+    public async Task SubscribedCuratorsQueryPreservesKAnonymitySortsRefsAndAppliesSkipLockPrecedence()
+    {
+        var hash = CleanyfinSegmentProvider.HashFingerprint(Fp);
+        var body = Bucket(
+            // Community skip [100s, 130s] overridden by locked curator skip [105s, 120s] (same category).
+            CurSeg(100_000, 130_000, category: "nudity"),
+            CurSeg(105_000, 120_000, category: "nudity", endorsedBy: ["family-clean"], curatorLocked: true),
+            // Community skip [200s, 220s] is NOT suppressed by a locked curator 'mark' or 'mute' (Jellyfin cannot emit mute/mark, so suppressing would leave content unfiltered).
+            CurSeg(200_000, 220_000, action: "skip", category: "profanity"),
+            CurSeg(205_000, 215_000, action: "mark", category: "profanity", endorsedBy: ["family-clean"], curatorLocked: true),
+            CurSeg(208_000, 218_000, action: "mute", category: "profanity", endorsedBy: ["family-clean"], curatorLocked: true),
+            // Community skip [300s, 330s] overridden by unlocked endorsed skip [305s, 320s] (same category).
+            CurSeg(300_000, 330_000, category: "violence"),
+            CurSeg(305_000, 320_000, category: "violence", endorsedBy: ["alpha-cur"], curatorLocked: false),
+            // Different category overlapping the locked nudity span [105s, 120s] is NOT suppressed.
+            CurSeg(110_000, 115_000, category: "gore"),
+            // Unrelated community segment [500s, 510s] stays when CuratorsOnly is false.
+            CurSeg(500_000, 510_000, category: "nudity"));
+
+        var (segments, handler) = await Run(body, config: new PluginConfiguration
+        {
+            ApiBaseUrl = "http://hub.test",
+            SubscribedCurators = "family-clean, alpha-cur, family-clean",
+            CuratorsOnly = false,
+        });
+
+        // Deduplicated and sorted canonically (alpha-cur,family-clean) so typing order is not leaked.
+        var req = Assert.Single(handler.Requests);
+        Assert.Equal($"http://hub.test/api/v1/segments/hash/{hash[..5]}?curators={Uri.EscapeDataString("alpha-cur,family-clean")}", req.Uri.AbsoluteUri);
+        Assert.DoesNotContain(Fp, req.Uri.OriginalString, StringComparison.OrdinalIgnoreCase);
+
+        var spans = segments.Select(s => (s.StartTicks / TimeSpan.TicksPerMillisecond, s.EndTicks / TimeSpan.TicksPerMillisecond)).ToArray();
+        Assert.Equal(new (long, long)[] { (105_000, 120_000), (200_000, 220_000), (305_000, 320_000), (110_000, 115_000), (500_000, 510_000) }, spans);
+    }
+
+    [Fact]
+    public async Task CuratorsOnlyEnforcedClientSideAndFailsSafeOnOlderHubsBadConfigAndHttp400()
+    {
+        var keyRef = "ed25519:0123456789abcdef0123456789abcdef";
+
+        // 1. Older/misbehaving hub returns unendorsed community + unsubscribed handle even with mixed handle + keyId subscription -> client drops both!
+        var body = Bucket(
+            CurSeg(60_000, 70_000, category: "nudity"),
+            CurSeg(80_000, 90_000, category: "nudity", endorsedBy: ["unsubscribed-handle"], endorsedByIds: ["ed25519:ffffffffffffffffffffffffffffffff"], curatorLocked: true),
+            CurSeg(100_000, 110_000, category: "nudity", endorsedBy: ["family-clean"], curatorLocked: false),
+            CurSeg(120_000, 130_000, category: "nudity", endorsedBy: ["key-holder"], endorsedByIds: [keyRef], curatorLocked: true));
+
+        var (segments, handler) = await Run(body, config: new PluginConfiguration
+        {
+            ApiBaseUrl = "http://hub.test",
+            SubscribedCurators = $"family-clean, {keyRef}",
+            CuratorsOnly = true,
+        });
+        var req = Assert.Single(handler.Requests);
+        Assert.Contains($"?curators={Uri.EscapeDataString(keyRef + ",family-clean")}&curatorsOnly=true", req.Uri.AbsoluteUri, StringComparison.Ordinal);
+        var spans = segments.Select(s => (s.StartTicks / TimeSpan.TicksPerMillisecond, s.EndTicks / TimeSpan.TicksPerMillisecond)).ToArray();
+        Assert.Equal(new (long, long)[] { (100_000, 110_000), (120_000, 130_000) }, spans);
+
+        // 2. CuratorsOnly=true without SubscribedCurators -> 0 requests, 0 segments (fail-safe).
+        var (emptyCurSegs, emptyCurHandler) = await Run(body, config: new PluginConfiguration
+        {
+            ApiBaseUrl = "http://hub.test",
+            SubscribedCurators = "   ",
+            CuratorsOnly = true,
+        });
+        Assert.Empty(emptyCurSegs);
+        Assert.Empty(emptyCurHandler.Requests);
+
+        // 3. Invalid curator refs (uppercase, newline, spaces, >10 valid handles) -> 0 requests, 0 segments (fail-safe).
+        foreach (var bad in new[] { "BadUpper", "ok-cur\n", "c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11", "ed25519:short" })
+        {
+            var (badSegs, badHandler) = await Run(body, config: new PluginConfiguration
+            {
+                ApiBaseUrl = "http://hub.test",
+                SubscribedCurators = bad,
+            });
+            Assert.Empty(badSegs);
+            Assert.Empty(badHandler.Requests);
+        }
+
+        // 4. Hub 400 (unknown/demoted curator) -> 0 segments, no crash, no unfiltered fallback.
+        var (errSegs, errHandler) = await Run("""{"error":"unknown or inactive curator"}""", config: new PluginConfiguration
+        {
+            ApiBaseUrl = "http://hub.test",
+            SubscribedCurators = "demoted-curator",
+        }, status: HttpStatusCode.BadRequest);
+        Assert.Empty(errSegs);
+        Assert.Single(errHandler.Requests);
+    }
+
+    [Fact]
+    public async Task MalformedOrUnsubscribedLockCannotSuppressValidSubscribedOrCommunitySegment()
+    {
+        var keyRef = "ed25519:0123456789abcdef0123456789abcdef";
+        var body = Bucket(
+            // Valid endorsed (unlocked, tier 1) skip [100s, 110s] from subscribed curator family-clean.
+            CurSeg(100_000, 110_000, category: "nudity", endorsedBy: ["family-clean"], curatorLocked: false),
+            // Oversized (>10 min) locked segment -> invalid, must NOT suppress tier 1 skip.
+            CurSeg(90_000, 800_000, category: "nudity", endorsedBy: ["family-clean"], curatorLocked: true),
+            // Unknown action locked segment -> invalid, must NOT suppress tier 1 skip.
+            CurSeg(95_000, 115_000, action: "bogus", category: "nudity", endorsedBy: ["family-clean"], curatorLocked: true),
+            // Locked skip by an unsubscribed handle + unsubscribed keyId (even when mixed handle+keyId is configured!) -> downgraded to tier 0 and overridden by tier 1!
+            CurSeg(98_000, 112_000, action: "skip", category: "nudity", endorsedBy: ["stranger"], endorsedByIds: ["ed25519:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"], curatorLocked: true));
+
+        var (segments, _) = await Run(body, config: new PluginConfiguration
+        {
+            ApiBaseUrl = "http://hub.test",
+            SubscribedCurators = $"family-clean, {keyRef}",
+        });
+
+        var only = Assert.Single(segments);
+        Assert.Equal(100_000 * TimeSpan.TicksPerMillisecond, only.StartTicks);
+        Assert.Equal(110_000 * TimeSpan.TicksPerMillisecond, only.EndTicks);
+    }
+
+    [Fact]
+    public async Task CuratorSubscriptionComposesWithCalibratedFallbackAndKeyIdSubscription()
+    {
+        var fpPrefix = CleanyfinSegmentProvider.HashFingerprint(Fp)[..5];
+        var targetPrefix = CleanyfinSegmentProvider.HashFingerprint(TargetFp)[..5];
+        var keyRef = "ed25519:0123456789abcdef0123456789abcdef";
+
+        var (segments, handler) = await RunRouted(req =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path == $"/api/v1/segments/hash/{fpPrefix}")
+                return RecordingHandler.Reply(HttpStatusCode.OK, Bucket());
+            if (path == $"/api/v1/calibrations/hash/{fpPrefix}")
+            {
+                var cal = new { targetFingerprint = TargetFp, offsetMs = 1_500L, sourceDurationMs = TwoHoursMs, targetDurationMs = TwoHoursMs, anchorCount = 3 };
+                return RecordingHandler.Reply(HttpStatusCode.OK, CalBucket(cal));
+            }
+            if (path == $"/api/v1/segments/hash/{targetPrefix}")
+            {
+                return RecordingHandler.Reply(HttpStatusCode.OK, TargetSegBucket(TargetFp,
+                    CurSeg(60_000, 90_000, category: "nudity"),
+                    CurSeg(62_000, 70_000, category: "nudity", endorsedBy: ["stranger"], curatorLocked: true),
+                    CurSeg(65_000, 80_000, category: "nudity", endorsedBy: ["key-holder"], endorsedByIds: [keyRef], curatorLocked: true)));
+            }
+            return RecordingHandler.Reply(HttpStatusCode.OK, TargetSegBucket(NeighbourTargetFp));
+        }, config: new PluginConfiguration
+        {
+            ApiBaseUrl = "http://hub.test",
+            UseCalibratedHubSegments = true,
+            SubscribedCurators = keyRef,
+            CuratorsOnly = true,
+        });
+
+        // Every /api/v1/segments/hash/* request carried the exact curator query string.
+        var segReqs = handler.Requests.Where(r => r.Uri.AbsolutePath.StartsWith("/api/v1/segments/hash/", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(3, segReqs.Length);
+        foreach (var r in segReqs)
+        {
+            Assert.Contains($"?curators={Uri.EscapeDataString(keyRef)}&curatorsOnly=true", r.Uri.AbsoluteUri, StringComparison.Ordinal);
+        }
+
+        // Only the shifted curator-locked segment matching keyRef via endorsedByIds survives (stranger is dropped!).
+        var only = Assert.Single(segments);
+        Assert.Equal(66_500 * TimeSpan.TicksPerMillisecond, only.StartTicks);
+        Assert.Equal(81_500 * TimeSpan.TicksPerMillisecond, only.EndTicks);
+    }
 }

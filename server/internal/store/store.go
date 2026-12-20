@@ -110,8 +110,9 @@ type Segment struct {
 	VerifiedDownvotes int    `json:"verifiedDownvotes"`
 	Status            string `json:"status"` // pending | approved | hidden
 	CreatedAt         int64  `json:"createdAt"`
-	// EndorsedBy and CuratorLocked are populated only when a lookup specifies ?curators=... (R09).
+	// EndorsedBy, EndorsedByIDs, and CuratorLocked are populated only when a lookup specifies ?curators=... (R09).
 	EndorsedBy    []string `json:"endorsedBy,omitempty"`
+	EndorsedByIDs []string `json:"endorsedByIds,omitempty"`
 	CuratorLocked bool     `json:"curatorLocked,omitempty"`
 }
 
