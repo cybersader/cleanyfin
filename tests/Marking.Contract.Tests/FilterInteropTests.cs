@@ -5,7 +5,7 @@ using Cleanyfin.Marking;
 
 namespace Marking.Contract.Tests;
 
-[Trait("Category", "MarkingContract")]
+[Trait("Category", "Marking")]
 public sealed class FilterInteropTests
 {
     private const string Reviewer = "jf:user:reviewer1";
