@@ -1,5 +1,6 @@
 // @ts-check
 import { defineConfig } from 'astro/config';
+import { unified } from '@astrojs/markdown-remark';
 import starlight from '@astrojs/starlight';
 import starlightImageZoom from 'starlight-image-zoom';
 import remarkObsidianCallout from 'remark-obsidian-callout';
@@ -18,10 +19,12 @@ export default defineConfig({
     },
   },
   markdown: {
-    remarkPlugins: [remarkObsidianCallout, [remarkWikiLink, { aliasDivider: '|' }]],
-    rehypePlugins: [
-      [rehypeExternalLinks, { target: '_blank', rel: ['noopener', 'noreferrer'] }],
-    ],
+    processor: unified({
+      remarkPlugins: [remarkObsidianCallout, [remarkWikiLink, { aliasDivider: '|' }]],
+      rehypePlugins: [
+        [rehypeExternalLinks, { target: '_blank', rel: ['noopener', 'noreferrer'] }],
+      ],
+    }),
   },
   integrations: [
     starlight({
@@ -41,10 +44,10 @@ export default defineConfig({
       plugins: [starlightImageZoom()],
       sidebar: [
         { label: 'Start here', link: '/start-here/' },
-        { label: 'Vision', autogenerate: { directory: 'vision' } },
-        { label: 'Design', autogenerate: { directory: 'design' } },
-        { label: 'Project', autogenerate: { directory: 'project' } },
-        { label: 'Research (deep dives)', autogenerate: { directory: 'research' }, collapsed: true },
+        { label: 'Vision', items: [{ autogenerate: { directory: 'vision' } }] },
+        { label: 'Design', items: [{ autogenerate: { directory: 'design' } }] },
+        { label: 'Project', items: [{ autogenerate: { directory: 'project' } }] },
+        { label: 'Research (deep dives)', items: [{ autogenerate: { directory: 'research' } }], collapsed: true },
       ],
     }),
   ],

@@ -220,8 +220,10 @@ limit reached.
 
 ## Upgrading from the unsigned API
 
-- Unsigned writes now get 401. Clients must sign (the plugin and the standalone
-  PWA do not yet; until they do, contribute through `hubctl`).
+- Unsigned writes now get 401. Both the Jellyfin plugin (`POST /Cleanyfin/Segments`
+  and Review's **Share accepted marks to hub**) and the standalone PWA sign writes
+  with `cleanyfin-request-v1` Ed25519 keys; operators can also contribute and
+  moderate through `hubctl`.
 - Existing segments keep their stored status, which is `pending`: nothing is
   served until a moderator reviews and approves it. Review them in the dump.
 - Old votes from free-form submitter strings still count in `votes` but never
@@ -230,7 +232,10 @@ limit reached.
 
 ## Scope
 
-Built: signed submit and vote, moderator status and trust, the verified-voter
-quorum, exact and hash-prefix lookups, the paged public dump, rate limits and a
-size guard. Not yet built: release/title tables and fingerprint calibration
-tiers (R04), curator profiles (R09), and request signing in the plugin and PWA.
+Built: signed submit and vote (Go hub, `hubctl`, Jellyfin plugin, and standalone
+PWA), moderator status and trust, the verified-voter quorum, exact and
+hash-prefix lookups, upstream MovieContentFilter 1.1.0 `.mcf` and Kodi/MPlayer
+`.edl` export, the paged public dump, read-only mirror sync (`hubctl sync-mirror`
+and `CLEANYFIN_READ_ONLY=true`), rate limits, and a size guard. Not yet built:
+release/title tables and fingerprint calibration tiers (R04), and curator
+profiles (R09).
