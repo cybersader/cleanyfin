@@ -1,5 +1,6 @@
 package com.cleanyfin.tvcompanion
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -8,10 +9,14 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
+import java.time.Instant
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
- * Minimal zero-dependency HTTP client for Jellyfin Quick Connect authentication
- * and Cleanyfin's server-side quick-capture endpoint.
+ * Minimal zero-dependency HTTP client for Jellyfin Quick Connect authentication,
+ * Cleanyfin's server-side quick-capture endpoint, and capture-v1 scene spans.
  *
  * Security invariants:
  * - Never follows HTTP redirects automatically (prevents leaking the user token
@@ -25,8 +30,27 @@ class JellyfinClient(
 ) {
     companion object {
         const val CLIENT_NAME = "Cleanyfin TV Companion"
-        const val CLIENT_VERSION = "0.1.0"
-        const val MAX_RESPONSE_BYTES = 64 * 1024
+        const val CLIENT_VERSION = "0.2.0"
+        const val MAX_RESPONSE_BYTES = 128 * 1024
+        const val TICKS_PER_MS = 10_000L
+        const val STALE_PLAYING_MS = 60_000L
+        const val STALE_PAUSED_MS = 5 * 60_000L
+        const val REACTION_MS = 5_000L
+        const val AFTER_MS = 1_500L
+        const val MAX_WINDOW_MS = 600_000L
+        private val secureRandom = SecureRandom()
+
+        fun formatTimestampMs(ms: Long): String {
+            val totalSeconds = maxOf(0L, ms) / 1000L
+            val h = totalSeconds / 3600L
+            val m = (totalSeconds % 3600L) / 60L
+            val s = totalSeconds % 60L
+            return if (h > 0) {
+                String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+            } else {
+                String.format(Locale.US, "%02d:%02d", m, s)
+            }
+        }
 
         fun buildAuthorizationHeader(
             deviceName: String,
@@ -57,6 +81,17 @@ class JellyfinClient(
             return sb.toString()
         }
 
+        internal fun toRef(text: String): String {
+            val cleaned = text.replace(Regex("[^A-Za-z0-9:._-]"), "")
+            val prefixed = if (cleaned.isNotEmpty() && cleaned[0].isLetterOrDigit()) cleaned else "x$cleaned"
+            return prefixed.take(256)
+        }
+
+        internal fun newCaptureRef(nowMs: Long): String {
+            val rand = (secureRandom.nextInt() and Int.MAX_VALUE).toString(36).padStart(6, '0').takeLast(6)
+            return "cap:${nowMs.toString(36)}$rand"
+        }
+
         internal fun parseQuickCaptureResponse(
             statusCode: Int,
             body: String,
@@ -72,7 +107,7 @@ class JellyfinClient(
                 if (body.isBlank()) JSONObject() else JSONObject(body)
             } catch (_: Exception) {
                 return when {
-                    statusCode == 403 -> QuickCaptureOutcome.AuthExpired
+                    statusCode == 403 -> QuickCaptureOutcome.Refused("Forbidden", "Not allowed to mark in this household")
                     statusCode in 200..299 -> QuickCaptureOutcome.TransientError("Invalid server reply")
                     else -> QuickCaptureOutcome.Refused("Http$statusCode", "Server error ($statusCode)")
                 }
@@ -80,36 +115,162 @@ class JellyfinClient(
             if (statusCode in 200..299) {
                 val status = json.optString("status", "")
                 val handoffActive = json.optBoolean("handoffActive", false)
+                val atMs = if (json.has("atMs") && !json.isNull("atMs")) json.optLong("atMs", -1L).takeIf { it >= 0L } else null
+                val itemName = json.optString("itemName", "").ifBlank { null }
                 if (handoffActive) {
-                    return QuickCaptureOutcome.HandoffArmed(alreadyStored = status == "already-stored")
+                    return QuickCaptureOutcome.HandoffArmed(
+                        alreadyStored = status == "already-stored",
+                        atMs = atMs,
+                        itemName = itemName,
+                    )
                 }
                 return if (status == "already-stored") {
-                    QuickCaptureOutcome.AlreadyMarked
+                    QuickCaptureOutcome.AlreadyMarked(atMs = atMs, itemName = itemName)
                 } else {
-                    QuickCaptureOutcome.Marked
+                    QuickCaptureOutcome.Marked(atMs = atMs, itemName = itemName)
                 }
             }
             val refusal = json.optString("refusal", json.optString("error", ""))
             if (statusCode == 403) {
-                if (refusal.isBlank() || refusal == "NotAPerson") {
+                if (refusal == "NotAPerson") {
                     return QuickCaptureOutcome.AuthExpired
                 }
-                return QuickCaptureOutcome.Refused(refusal, "Not allowed to mark in this household")
+                return QuickCaptureOutcome.Refused(refusal.ifBlank { "Forbidden" }, "Not allowed to mark in this household")
             }
             val code = refusal.ifBlank { "Http$statusCode" }
-            val friendly = when (code) {
-                "NoActiveSession" -> "No active TV playback"
-                "AmbiguousSession" -> "Two TVs playing: set Device filter"
-                "StaleSession" -> "Playback clock stale, try again"
-                "FilteredItemNotSupported" -> "Filtered edition cannot be marked"
-                "NotPermitted", "UnknownMember", "SecondReviewerRequired" -> "Not allowed to mark in this household"
-                else -> "Could not mark ($code)"
-            }
+            val friendly = friendlyRefusalMessage(code)
             return if (statusCode >= 500) {
                 QuickCaptureOutcome.TransientError(friendly)
             } else {
                 QuickCaptureOutcome.Refused(code, friendly)
             }
+        }
+
+        internal fun friendlyRefusalMessage(code: String): String = when (code) {
+            "NoActiveSession" -> "No active TV playback"
+            "AmbiguousSession" -> "Two TVs playing: set Device filter"
+            "StaleSession" -> "Playback clock stale, try again"
+            "FilteredItemNotSupported" -> "Filtered edition cannot be marked"
+            "NotPermitted", "UnknownMember", "SecondReviewerRequired" -> "Not allowed to mark in this household"
+            else -> "Could not mark ($code)"
+        }
+
+        internal fun selectActivePlayback(
+            sessionsJson: String,
+            userId: String,
+            targetDeviceName: String?,
+            serverNowMs: Long,
+        ): ActivePlaybackOutcome {
+            val arr = try {
+                JSONArray(sessionsJson)
+            } catch (_: Exception) {
+                return ActivePlaybackOutcome.Error("Invalid sessions response")
+            }
+            val normUser = userId.replace("-", "").lowercase(Locale.US)
+            val filterDevice = targetDeviceName?.trim().orEmpty()
+            val matches = ArrayList<JSONObject>()
+            for (i in 0 until arr.length()) {
+                val s = arr.optJSONObject(i) ?: continue
+                if (s.optJSONObject("NowPlayingItem") == null) continue
+                val sUser = s.optString("UserId", "").replace("-", "").lowercase(Locale.US)
+                if (sUser != normUser) continue
+                if (filterDevice.isNotEmpty()) {
+                    val sDev = s.optString("DeviceName", "")
+                    if (!sDev.equals(filterDevice, ignoreCase = true)) continue
+                }
+                matches.add(s)
+            }
+            if (matches.isEmpty()) {
+                return ActivePlaybackOutcome.Refused("NoActiveSession", friendlyRefusalMessage("NoActiveSession"))
+            }
+            if (matches.size > 1) {
+                return ActivePlaybackOutcome.Refused("AmbiguousSession", friendlyRefusalMessage("AmbiguousSession"))
+            }
+            val active = matches[0]
+            val item = active.optJSONObject("NowPlayingItem")
+                ?: return ActivePlaybackOutcome.Refused("NoActiveSession", friendlyRefusalMessage("NoActiveSession"))
+            val itemId = item.optString("Id", "").replace("-", "")
+            if (itemId.isBlank()) {
+                return ActivePlaybackOutcome.Refused("NoActiveSession", friendlyRefusalMessage("NoActiveSession"))
+            }
+            val checkInRaw = active.optString("LastPlaybackCheckIn", "")
+            val reportedAtMs = try {
+                if (checkInRaw.isBlank()) -1L else Instant.parse(checkInRaw).toEpochMilli()
+            } catch (_: Exception) {
+                -1L
+            }
+            if (reportedAtMs <= 0L) {
+                return ActivePlaybackOutcome.Refused("StaleSession", friendlyRefusalMessage("StaleSession"))
+            }
+            val playState = active.optJSONObject("PlayState")
+            val paused = playState?.optBoolean("IsPaused", false) ?: false
+            val ageMs = maxOf(0L, serverNowMs - reportedAtMs)
+            val staleLimit = if (paused) STALE_PAUSED_MS else STALE_PLAYING_MS
+            if (ageMs > staleLimit) {
+                return ActivePlaybackOutcome.Refused("StaleSession", friendlyRefusalMessage("StaleSession"))
+            }
+            val posTicks = playState?.optLong("PositionTicks", 0L) ?: 0L
+            val sessionPosMs = maxOf(0L, posTicks / TICKS_PER_MS)
+            val runtimeTicks = item.optLong("RunTimeTicks", 0L)
+            val runtimeMs = if (runtimeTicks > 0L) runtimeTicks / TICKS_PER_MS else 0L
+            var atMs = if (paused) sessionPosMs else sessionPosMs + ageMs
+            if (runtimeMs > 0L && atMs > runtimeMs) atMs = runtimeMs
+            return ActivePlaybackOutcome.Found(
+                ActivePlaybackSnapshot(
+                    itemId = itemId,
+                    itemName = item.optString("Name", "").ifBlank { "current video" },
+                    atMs = atMs,
+                    reportAgeMs = if (paused) 0L else ageMs,
+                    sessionPositionMs = sessionPosMs,
+                    reportedAtIso = DateTimeFormatter.ISO_INSTANT.format(Instant.ofEpochMilli(reportedAtMs)),
+                    paused = paused,
+                    serverNowMs = serverNowMs,
+                ),
+            )
+        }
+
+        internal fun buildSpanCaptureJson(
+            ref: String,
+            serverRef: String,
+            actor: String,
+            startItemId: String,
+            startAtMs: Long,
+            startReportAgeMs: Long,
+            end: ActivePlaybackSnapshot,
+            category: String?,
+        ): String {
+            val endAtMs = maxOf(startAtMs + 1L, end.atMs)
+            val beforeMs = minOf(MAX_WINDOW_MS, maxOf(0L, REACTION_MS + startReportAgeMs))
+            val afterMs = minOf(MAX_WINDOW_MS, maxOf(0L, AFTER_MS + end.reportAgeMs))
+            val obj = JSONObject()
+                .put("captureVersion", 1)
+                .put("ref", toRef(ref))
+                .put("capturedAt", DateTimeFormatter.ISO_INSTANT.format(Instant.ofEpochMilli(end.serverNowMs)))
+                .put("author", toRef(actor))
+                .put("surface", "hotkey")
+                .put(
+                    "target",
+                    JSONObject()
+                        .put("serverRef", toRef(serverRef))
+                        .put("itemId", toRef(startItemId))
+                        .put("mediaSourceId", toRef(startItemId)),
+                )
+                .put("clock", JSONObject().put("kind", "source"))
+                .put("kind", "span")
+                .put("atMs", maxOf(0L, startAtMs))
+                .put("endAtMs", endAtMs)
+                .put("window", JSONObject().put("beforeMs", beforeMs).put("afterMs", afterMs))
+                .put(
+                    "observed",
+                    JSONObject()
+                        .put("sessionPositionMs", end.sessionPositionMs)
+                        .put("reportedAt", end.reportedAtIso)
+                        .put("paused", end.paused),
+                )
+            if (!category.isNullOrBlank()) {
+                obj.put("category", category)
+            }
+            return obj.toString()
         }
     }
 
@@ -117,16 +278,52 @@ class JellyfinClient(
 
     data class AuthResult(val accessToken: String, val userId: String, val userName: String)
 
+    data class MarkingIdentity(
+        val serverRef: String,
+        val actor: String,
+        val userId: String,
+        val mayMark: Boolean,
+    )
+
+    data class ActivePlaybackSnapshot(
+        val itemId: String,
+        val itemName: String,
+        val atMs: Long,
+        val reportAgeMs: Long,
+        val sessionPositionMs: Long,
+        val reportedAtIso: String,
+        val paused: Boolean,
+        val serverNowMs: Long,
+    )
+
+    sealed class MarkingIdentityOutcome {
+        data class Ok(val identity: MarkingIdentity) : MarkingIdentityOutcome()
+        data object AuthExpired : MarkingIdentityOutcome()
+        data class Refused(val code: String, val message: String) : MarkingIdentityOutcome()
+        data class TransientError(val message: String) : MarkingIdentityOutcome()
+    }
+
+    sealed class ActivePlaybackOutcome {
+        data class Found(val snapshot: ActivePlaybackSnapshot) : ActivePlaybackOutcome()
+        data object AuthExpired : ActivePlaybackOutcome()
+        data class Refused(val code: String, val message: String) : ActivePlaybackOutcome()
+        data class Error(val message: String) : ActivePlaybackOutcome()
+    }
+
     sealed class QuickCaptureOutcome {
-        data object Marked : QuickCaptureOutcome()
-        data object AlreadyMarked : QuickCaptureOutcome()
-        data class HandoffArmed(val alreadyStored: Boolean) : QuickCaptureOutcome()
+        data class Marked(val atMs: Long? = null, val itemName: String? = null) : QuickCaptureOutcome()
+        data class AlreadyMarked(val atMs: Long? = null, val itemName: String? = null) : QuickCaptureOutcome()
+        data class HandoffArmed(
+            val alreadyStored: Boolean,
+            val atMs: Long? = null,
+            val itemName: String? = null,
+        ) : QuickCaptureOutcome()
         data object AuthExpired : QuickCaptureOutcome()
         data class Refused(val code: String, val message: String) : QuickCaptureOutcome()
         data class TransientError(val message: String) : QuickCaptureOutcome()
     }
 
-    private data class RawResponse(val code: Int, val body: String)
+    private data class RawResponse(val code: Int, val body: String, val serverDateMs: Long)
 
     @Throws(IOException::class)
     fun checkQuickConnectEnabled(serverUrl: String, deviceName: String, deviceId: String): Boolean {
@@ -213,11 +410,15 @@ class JellyfinClient(
         targetDeviceName: String?,
         clientDeviceName: String,
         clientDeviceId: String,
+        category: String? = null,
     ): QuickCaptureOutcome {
         val payload = JSONObject().put("mode", mode)
         val trimmedTarget = targetDeviceName?.trim().orEmpty()
         if (trimmedTarget.isNotEmpty()) {
             payload.put("deviceName", trimmedTarget)
+        }
+        if (!category.isNullOrBlank()) {
+            payload.put("category", category)
         }
         val resp = try {
             request(
@@ -232,6 +433,121 @@ class JellyfinClient(
             return QuickCaptureOutcome.TransientError("Could not reach Jellyfin")
         }
         return parseQuickCaptureResponse(resp.code, resp.body, mode)
+    }
+
+    fun fetchMarkingIdentity(
+        serverUrl: String,
+        token: String,
+        clientDeviceName: String,
+        clientDeviceId: String,
+    ): MarkingIdentityOutcome {
+        val resp = try {
+            request(
+                method = "GET",
+                urlStr = "$serverUrl/Cleanyfin/marking/me",
+                deviceName = clientDeviceName,
+                deviceId = clientDeviceId,
+                token = token,
+                jsonBody = null,
+            )
+        } catch (_: Exception) {
+            return MarkingIdentityOutcome.TransientError("Could not reach Jellyfin")
+        }
+        if (resp.code == 401) return MarkingIdentityOutcome.AuthExpired
+        if (resp.code == 403) {
+            val refusal = try {
+                JSONObject(resp.body).optString("refusal", "")
+            } catch (_: Exception) {
+                ""
+            }
+            return if (refusal == "NotAPerson") {
+                MarkingIdentityOutcome.AuthExpired
+            } else {
+                val code = refusal.ifBlank { "Forbidden" }
+                MarkingIdentityOutcome.Refused(code, "Not allowed to mark in this household")
+            }
+        }
+        if (resp.code !in 200..299) {
+            return MarkingIdentityOutcome.TransientError("Server error (${resp.code})")
+        }
+        val json = try {
+            JSONObject(resp.body)
+        } catch (_: Exception) {
+            return MarkingIdentityOutcome.TransientError("Invalid server reply")
+        }
+        val actor = json.optString("user", "")
+        val serverRef = json.optString("serverRef", "")
+        val mayMark = json.optBoolean("mayMark", false)
+        val userId = actor.removePrefix("jf:user:")
+        if (actor.isBlank() || serverRef.isBlank() || userId.isBlank()) {
+            return MarkingIdentityOutcome.TransientError("Missing marking identity")
+        }
+        return MarkingIdentityOutcome.Ok(MarkingIdentity(serverRef, actor, userId, mayMark))
+    }
+
+    fun fetchActivePlayback(
+        serverUrl: String,
+        token: String,
+        userId: String,
+        targetDeviceName: String?,
+        clientDeviceName: String,
+        clientDeviceId: String,
+    ): ActivePlaybackOutcome {
+        val resp = try {
+            request(
+                method = "GET",
+                urlStr = "$serverUrl/Sessions?activeWithinSeconds=960",
+                deviceName = clientDeviceName,
+                deviceId = clientDeviceId,
+                token = token,
+                jsonBody = null,
+            )
+        } catch (_: Exception) {
+            return ActivePlaybackOutcome.Error("Could not reach Jellyfin")
+        }
+        if (resp.code == 401) return ActivePlaybackOutcome.AuthExpired
+        if (resp.code == 403) return ActivePlaybackOutcome.Refused("NotPermitted", "Not allowed to read playback sessions")
+        if (resp.code !in 200..299) return ActivePlaybackOutcome.Error("Could not read sessions (HTTP ${resp.code})")
+        val serverNow = if (resp.serverDateMs > 0L) resp.serverDateMs else System.currentTimeMillis()
+        return selectActivePlayback(resp.body, userId, targetDeviceName, serverNow)
+    }
+
+    fun submitSpanCapture(
+        serverUrl: String,
+        token: String,
+        serverRef: String,
+        actor: String,
+        startItemId: String,
+        startAtMs: Long,
+        startReportAgeMs: Long,
+        end: ActivePlaybackSnapshot,
+        category: String?,
+        clientDeviceName: String,
+        clientDeviceId: String,
+    ): QuickCaptureOutcome {
+        val payload = buildSpanCaptureJson(
+            ref = newCaptureRef(end.serverNowMs),
+            serverRef = serverRef,
+            actor = actor,
+            startItemId = startItemId,
+            startAtMs = startAtMs,
+            startReportAgeMs = startReportAgeMs,
+            end = end,
+            category = category,
+        )
+        val resp = try {
+            request(
+                method = "POST",
+                urlStr = "$serverUrl/Cleanyfin/marking/captures",
+                deviceName = clientDeviceName,
+                deviceId = clientDeviceId,
+                token = token,
+                jsonBody = payload,
+            )
+        } catch (_: Exception) {
+            return QuickCaptureOutcome.TransientError("Could not reach Jellyfin")
+        }
+        return parseQuickCaptureResponse(resp.code, resp.body, "mark")
     }
 
     @Throws(IOException::class)
@@ -260,9 +576,10 @@ class JellyfinClient(
                 conn.outputStream.use { it.write(bytes) }
             }
             val code = conn.responseCode
+            val serverDate = conn.date
             val stream = if (code >= 400) conn.errorStream else conn.inputStream
             val body = if (stream != null) readBounded(stream, MAX_RESPONSE_BYTES) else ""
-            return RawResponse(code, body)
+            return RawResponse(code, body, serverDate)
         } finally {
             conn.disconnect()
         }
