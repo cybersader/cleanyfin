@@ -57,6 +57,8 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         ["review.js"] = "text/javascript; charset=utf-8",
         ["review-core.js"] = "text/javascript; charset=utf-8",
         ["marking.css"] = "text/css; charset=utf-8",
+        ["osd.js"] = "text/javascript; charset=utf-8",
+        ["osd.css"] = "text/css; charset=utf-8",
         ["icon.svg"] = "image/svg+xml",
         ["icon-192.png"] = "image/png",
         ["icon-512.png"] = "image/png",

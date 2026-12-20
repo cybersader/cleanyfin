@@ -72,8 +72,8 @@
                 </div>
                 <div class="fieldDescription cf-about">
                     <p>Published skip and cut marks become native Jellyfin Media Segments for that movie.</p>
-                    <p>Skips are best-effort: the player decides, and Wholphin checks about every 500 ms, so a short moment can show.</p>
-                    <p>In Wholphin, turn on skipping for the segment type below. Mute and note-only marks are never sent as skips.</p>
+                    <p>Skips are best-effort: your Jellyfin player (Jellyfin TV, Wholphin, or Web) polls segments, so a brief flash can show.</p>
+                    <p>In your player's settings, turn on automatic skipping for the segment type below. Mute and note-only marks are never sent as skips.</p>
                 </div>
             </div>
             <form id="CleanyfinConfigForm">
@@ -89,6 +89,13 @@
                         <option value="Unknown">Unknown (Wholphin ignores these)</option>
                     </select>
                     <div class="fieldDescription">Jellyfin has no content-filter segment type, so skips borrow one. Pick a type your player is set to skip automatically.</div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
+                        <input id="EnableWebOsdMarking" name="EnableWebOsdMarking" type="checkbox" is="emby-checkbox" />
+                        <span>Show Mark buttons inside the Jellyfin Web video player</span>
+                    </label>
+                    <div class="fieldDescription">Adds discreet Mark (Shift+M) and Start/Stop scene (Shift+S) buttons next to Settings and Fullscreen in Jellyfin Web and Jellyfin Media Player. Native TV apps use the Cleanyfin TV companion app or /cleanyfin on a phone.</div>
                 </div>
                 <details class="cf-advanced">
                     <summary>Advanced: hub sync and category filter</summary>
@@ -395,6 +402,7 @@
                 document.querySelector('#ApiBaseUrl').value = config.ApiBaseUrl || '';
                 document.querySelector('#SegmentCategories').value = config.SegmentCategories || '';
                 document.querySelector('#SegmentType').value = config.SegmentType || 'Commercial';
+                document.querySelector('#EnableWebOsdMarking').checked = config.EnableWebOsdMarking !== false;
                 document.querySelector('#UseCalibratedHubSegments').checked = Boolean(config.UseCalibratedHubSegments);
                 document.querySelector('#SubscribedCurators').value = config.SubscribedCurators || '';
                 document.querySelector('#CuratorsOnly').checked = Boolean(config.CuratorsOnly);
@@ -449,6 +457,7 @@
                 config.ApiBaseUrl = document.querySelector('#ApiBaseUrl').value.trim();
                 config.SegmentCategories = document.querySelector('#SegmentCategories').value;
                 config.SegmentType = document.querySelector('#SegmentType').value;
+                config.EnableWebOsdMarking = Boolean(document.querySelector('#EnableWebOsdMarking').checked);
                 config.UseCalibratedHubSegments = Boolean(document.querySelector('#UseCalibratedHubSegments').checked);
                 config.SubscribedCurators = rawCurators.trim();
                 config.CuratorsOnly = curatorsOnly;
