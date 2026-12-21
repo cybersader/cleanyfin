@@ -12,17 +12,17 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * Focusable D-pad quick-mark side modal drawn with TYPE_ACCESSIBILITY_OVERLAY directly over
- * Jellyfin TV or Wholphin without leaving the playing activity or requiring extra permissions.
+ * Quiet, focusable D-pad Quick-Mark side sheet drawn with TYPE_ACCESSIBILITY_OVERLAY over
+ * Jellyfin TV or Wholphin without leaving the playing activity.
  *
- * Visual system: Projection Room obsidian + warm brass primary focal point + clean 10-foot spacing.
+ * Matches the main app's crisp focus language: flat dark surface, hairline dividers, zero nested
+ * boxes, and bright pure-white focused pills so the active choice is unmistakable from the couch.
  */
 class QuickMarkModalOverlay(private val context: Context) {
     companion object {
@@ -41,6 +41,13 @@ class QuickMarkModalOverlay(private val context: Context) {
 
     data class SpanDisplay(val startFormatted: String, val categoryLabel: String?)
 
+    private data class ModalButton(
+        val root: LinearLayout,
+        val label: TextView,
+        var recording: Boolean = false,
+        var muted: Boolean = false,
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var rootView: View? = null
@@ -48,8 +55,8 @@ class QuickMarkModalOverlay(private val context: Context) {
     private var currentCallbacks: Callbacks? = null
 
     private var statusText: TextView? = null
-    private var spanButton: Button? = null
-    private var cancelSpanButton: Button? = null
+    private var spanButton: ModalButton? = null
+    private var cancelSpanButton: ModalButton? = null
     private var qrPanel: LinearLayout? = null
     private var qrStatusText: TextView? = null
     private var qrImageView: ImageView? = null
@@ -86,29 +93,29 @@ class QuickMarkModalOverlay(private val context: Context) {
                 }
             }
 
-            val cardBg = GradientDrawable().apply {
+            val sheetBg = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(18).toFloat()
-                setColor(Color.parseColor("#F5141210"))
-                setStroke(dp(1), Color.parseColor("#3B3630"))
+                setColor(Color.parseColor("#F0111114"))
+                setStroke(dp(1), Color.parseColor("#2A2A30"))
             }
 
             val cardRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
-                background = cardBg
+                background = sheetBg
                 setPadding(dp(22), dp(20), dp(22), dp(20))
-                elevation = dp(12).toFloat()
+                elevation = dp(14).toFloat()
             }
             container.addView(cardRow)
 
-            // Left column: brand lockup + primary D-pad actions
+            // Left column: Quick-Mark controls
             val actionsCol = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(dp(332), LinearLayout.LayoutParams.WRAP_CONTENT)
+                layoutParams = LinearLayout.LayoutParams(dp(316), LinearLayout.LayoutParams.WRAP_CONTENT)
             }
             cardRow.addView(actionsCol)
 
-            // Brand header row with real Cleanyfin icon
+            // Quiet brand header: Cleanyfin fin mark + "Quick-Mark"
             val headerRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -119,150 +126,104 @@ class QuickMarkModalOverlay(private val context: Context) {
                     bottomMargin = dp(4)
                 }
             }
-            val logoBadge = FrameLayout(context).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply {
-                    rightMargin = dp(10)
-                }
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(8).toFloat()
-                    setColor(Color.parseColor("#2A2D31"))
-                }
-                setPadding(dp(5), dp(5), dp(5), dp(5))
-                addView(
-                    ImageView(context).apply {
-                        setImageResource(R.drawable.ic_cleanyfin_mark)
-                        layoutParams = FrameLayout.LayoutParams(
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                        )
-                    },
-                )
-            }
-            headerRow.addView(logoBadge)
             headerRow.addView(
-                TextView(context).apply {
-                    text = "Cleanyfin"
-                    setTextColor(Color.parseColor("#F5F2ED"))
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
-                    setTypeface(typeface, Typeface.BOLD)
+                ImageView(context).apply {
+                    setImageResource(R.drawable.ic_cleanyfin_mark)
+                    layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply {
+                        rightMargin = dp(10)
+                    }
                 },
             )
             headerRow.addView(
                 TextView(context).apply {
-                    text = "TV"
-                    setTextColor(Color.parseColor("#141210"))
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                    text = "Quick-Mark"
+                    setTextColor(Color.parseColor("#F5F5F7"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 18.5f)
                     setTypeface(typeface, Typeface.BOLD)
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.RECTANGLE
-                        cornerRadius = dp(5).toFloat()
-                        setColor(Color.parseColor("#D9B26A"))
-                    }
-                    setPadding(dp(6), dp(2), dp(6), dp(2))
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                    ).apply {
-                        leftMargin = dp(8)
-                    }
                 },
             )
             actionsCol.addView(headerRow)
 
             val status = TextView(context).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 setPadding(0, dp(2), 0, dp(14))
             }
             statusText = status
             actionsCol.addView(status)
 
-            // Primary focal action: warm brass filled button (hotkey -> OK = instant mark)
-            val markBtn = makeActionButton("Mark moment", primary = true) {
+            val markBtn = makeModalButton("Mark moment") {
                 callbacks.onMarkMoment()
             }
-            actionsCol.addView(markBtn)
+            actionsCol.addView(markBtn.root)
 
-            val spanBtn = makeActionButton("Start scene", primary = false) {
+            val spanBtn = makeModalButton("Start scene") {
                 callbacks.onToggleSpan()
             }
             spanButton = spanBtn
-            actionsCol.addView(spanBtn)
+            actionsCol.addView(spanBtn.root)
 
-            val cancelBtn = makeActionButton("Cancel open scene", primary = false) {
+            val cancelBtn = makeModalButton("Cancel scene", muted = true) {
                 callbacks.onCancelSpan()
-            }.apply {
-                setTextColor(Color.parseColor("#D4C9BC"))
-                visibility = View.GONE
+            }.also {
+                it.root.visibility = View.GONE
             }
             cancelSpanButton = cancelBtn
-            actionsCol.addView(cancelBtn)
-
-            // Hairline divider before Quick tags
-            actionsCol.addView(makeDivider())
-
-            val tagHeading = TextView(context).apply {
-                text = "QUICK TAG"
-                setTextColor(Color.parseColor("#9A9186"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                setTypeface(typeface, Typeface.BOLD)
-                letterSpacing = 0.08f
-                setPadding(0, dp(2), 0, dp(8))
-            }
-            actionsCol.addView(tagHeading)
-
-            val row1 = makeTagRow("language" to "Language", "violence" to "Violence", callbacks)
-            val row2 = makeTagRow("sex_nudity" to "Sex / Nudity", "other" to "Other", callbacks)
-            actionsCol.addView(row1)
-            actionsCol.addView(row2)
+            actionsCol.addView(cancelBtn.root)
 
             actionsCol.addView(makeDivider())
 
-            val phoneBtn = makeActionButton("Open on Phone (QR)", primary = false) {
+            actionsCol.addView(
+                TextView(context).apply {
+                    text = "TAG MOMENT"
+                    setTextColor(Color.parseColor("#7E7E87"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    setTypeface(typeface, Typeface.BOLD)
+                    letterSpacing = 0.08f
+                    setPadding(0, dp(2), 0, dp(8))
+                },
+            )
+
+            actionsCol.addView(makeTagRow("language" to "Language", "violence" to "Violence", callbacks))
+            actionsCol.addView(makeTagRow("sex_nudity" to "Sex / Nudity", "other" to "Other", callbacks))
+
+            actionsCol.addView(makeDivider())
+
+            val phoneBtn = makeModalButton("Phone Remote & Editor (QR)") {
                 showQrPanel(phoneUrl, "Arming phone handoff...")
                 callbacks.onOpenPhoneQr()
             }
-            actionsCol.addView(phoneBtn)
+            actionsCol.addView(phoneBtn.root)
 
-            val closeBtn = makeActionButton("Close (Back)", primary = false) {
+            val closeBtn = makeModalButton("Close", muted = true) {
                 dismiss()
-            }.apply {
-                setTextColor(Color.parseColor("#A59C91"))
-                setBackgroundResource(R.drawable.btn_chip_bg)
-                (layoutParams as LinearLayout.LayoutParams).bottomMargin = 0
+            }.also {
+                (it.root.layoutParams as LinearLayout.LayoutParams).bottomMargin = 0
             }
-            actionsCol.addView(closeBtn)
+            actionsCol.addView(closeBtn.root)
 
-            // Right column: expandable couch-scannable QR panel
+            // Right column: flat, quiet Phone Remote QR area (separated by a hairline, no nested box border)
             val qrCol = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
                 visibility = View.GONE
-                layoutParams = LinearLayout.LayoutParams(dp(248), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    leftMargin = dp(20)
+                layoutParams = LinearLayout.LayoutParams(dp(236), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    leftMargin = dp(22)
                 }
-                setPadding(dp(16), dp(16), dp(16), dp(16))
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(14).toFloat()
-                    setColor(Color.parseColor("#1B1815"))
-                    setStroke(dp(1), Color.parseColor("#35302A"))
-                }
+                setPadding(dp(4), dp(4), dp(4), dp(4))
             }
             qrPanel = qrCol
             cardRow.addView(qrCol)
 
             qrCol.addView(
                 TextView(context).apply {
-                    text = "Scan on Phone"
-                    setTextColor(Color.parseColor("#F5F2ED"))
+                    text = "Phone Remote"
+                    setTextColor(Color.parseColor("#F5F5F7"))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
                     setTypeface(typeface, Typeface.BOLD)
                     setPadding(0, 0, 0, dp(10))
                 },
             )
 
-            // Crisp pure-white rounded frame around the QR code for effortless 10-foot camera lock
             val qrWhiteFrame = FrameLayout(context).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
@@ -278,7 +239,7 @@ class QuickMarkModalOverlay(private val context: Context) {
                     FrameLayout.LayoutParams.MATCH_PARENT,
                 )
                 scaleType = ImageView.ScaleType.FIT_CENTER
-                contentDescription = "QR code to open Cleanyfin on your phone"
+                contentDescription = "QR code to open Cleanyfin Phone Remote"
             }
             qrImageView = qrImg
             qrWhiteFrame.addView(qrImg)
@@ -295,7 +256,7 @@ class QuickMarkModalOverlay(private val context: Context) {
             qrCol.addView(urlTv)
 
             val qrStatus = TextView(context).apply {
-                setTextColor(Color.parseColor("#B7AEA4"))
+                setTextColor(Color.parseColor("#9A9AA2"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 gravity = Gravity.CENTER
             }
@@ -317,13 +278,13 @@ class QuickMarkModalOverlay(private val context: Context) {
             ).apply {
                 gravity = Gravity.END or Gravity.CENTER_VERTICAL
                 x = dp(36)
-                dimAmount = 0.48f
+                dimAmount = 0.5f
             }
 
             try {
                 windowManager.addView(container, params)
                 rootView = container
-                markBtn.requestFocus()
+                markBtn.root.requestFocus()
                 resetAutoDismiss()
             } catch (_: Exception) {
                 clearRefs()
@@ -339,7 +300,7 @@ class QuickMarkModalOverlay(private val context: Context) {
         mainHandler.post {
             val tv = statusText ?: return@post
             tv.text = message
-            tv.setTextColor(Color.parseColor(if (isError) "#F0B5AB" else "#A7D19B"))
+            tv.setTextColor(Color.parseColor(if (isError) "#F0A399" else "#9A9AA2"))
         }
     }
 
@@ -347,7 +308,7 @@ class QuickMarkModalOverlay(private val context: Context) {
         mainHandler.post {
             val tv = qrStatusText ?: return@post
             tv.text = message
-            tv.setTextColor(Color.parseColor(if (isError) "#F0B5AB" else "#A7D19B"))
+            tv.setTextColor(Color.parseColor(if (isError) "#F0A399" else "#E5E5EA"))
             resetAutoDismiss()
         }
     }
@@ -362,19 +323,21 @@ class QuickMarkModalOverlay(private val context: Context) {
         val cancelBtn = cancelSpanButton ?: return
         if (openSpan != null) {
             val tagPart = if (!openSpan.categoryLabel.isNullOrBlank()) " (${openSpan.categoryLabel})" else ""
-            status.text = "Recording scene from ${openSpan.startFormatted}$tagPart"
-            status.setTextColor(Color.parseColor("#F0B5AB"))
-            btn.text = "Stop scene (from ${openSpan.startFormatted})"
-            btn.setBackgroundResource(R.drawable.btn_recording_bg)
-            btn.setTextColor(Color.parseColor("#FBE3DF"))
-            cancelBtn.visibility = View.VISIBLE
+            status.text = "Scene open from ${openSpan.startFormatted}$tagPart"
+            status.setTextColor(Color.parseColor("#F0A399"))
+            btn.label.text = "Stop scene (${openSpan.startFormatted})"
+            btn.recording = true
+            btn.root.setBackgroundResource(R.drawable.btn_recording_bg)
+            applyModalButtonVisual(btn, focused = btn.root.isFocused)
+            cancelBtn.root.visibility = View.VISIBLE
         } else {
-            status.text = "Movie keeps playing — Back closes"
-            status.setTextColor(Color.parseColor("#A59C91"))
-            btn.text = "Start scene"
-            btn.setBackgroundResource(R.drawable.btn_bg)
-            btn.setTextColor(Color.parseColor("#ECE7DF"))
-            cancelBtn.visibility = View.GONE
+            status.text = "Back closes"
+            status.setTextColor(Color.parseColor("#7E7E87"))
+            btn.label.text = "Start scene"
+            btn.recording = false
+            btn.root.setBackgroundResource(R.drawable.btn_tv)
+            applyModalButtonVisual(btn, focused = btn.root.isFocused)
+            cancelBtn.root.visibility = View.GONE
         }
     }
 
@@ -393,7 +356,7 @@ class QuickMarkModalOverlay(private val context: Context) {
         }
         urlTv.text = phoneUrl
         statusTv.text = initialStatus
-        statusTv.setTextColor(Color.parseColor("#B7AEA4"))
+        statusTv.setTextColor(Color.parseColor("#9A9AA2"))
         panel.visibility = View.VISIBLE
         qrShowing = true
         resetAutoDismiss()
@@ -403,7 +366,7 @@ class QuickMarkModalOverlay(private val context: Context) {
         val density = context.resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
         return View(context).apply {
-            setBackgroundColor(Color.parseColor("#2A2622"))
+            setBackgroundColor(Color.parseColor("#232329"))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(1),
@@ -414,31 +377,58 @@ class QuickMarkModalOverlay(private val context: Context) {
         }
     }
 
-    private fun makeActionButton(label: String, primary: Boolean, onClick: () -> Unit): Button {
+    private fun makeModalButton(
+        text: String,
+        muted: Boolean = false,
+        onClick: () -> Unit,
+    ): ModalButton {
         val density = context.resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
-        return Button(context).apply {
-            text = label
-            isAllCaps = false
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            setTextColor(Color.parseColor(if (primary) "#141210" else "#ECE7DF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            if (primary) setTypeface(typeface, Typeface.BOLD)
-            setBackgroundResource(if (primary) R.drawable.btn_active_bg else R.drawable.btn_bg)
+            setBackgroundResource(R.drawable.btn_tv)
             setPadding(dp(16), dp(11), dp(16), dp(11))
             isFocusable = true
             isFocusableInTouchMode = false
+            isClickable = true
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
                 bottomMargin = dp(8)
             }
-            setOnClickListener {
-                resetAutoDismiss()
-                onClick()
-            }
         }
+        val label = TextView(context).apply {
+            this.text = text
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        container.addView(label)
+
+        val btn = ModalButton(container, label, recording = false, muted = muted)
+        applyModalButtonVisual(btn, focused = false)
+
+        container.setOnFocusChangeListener { v, hasFocus ->
+            applyModalButtonVisual(btn, focused = hasFocus)
+            val scale = if (hasFocus) 1.03f else 1.0f
+            v.animate().scaleX(scale).scaleY(scale).setDuration(90L).start()
+        }
+        container.setOnClickListener {
+            resetAutoDismiss()
+            onClick()
+        }
+        return btn
+    }
+
+    private fun applyModalButtonVisual(btn: ModalButton, focused: Boolean) {
+        val color = when {
+            focused -> Color.parseColor("#101012")
+            btn.recording -> Color.parseColor("#F8D4CE")
+            btn.muted -> Color.parseColor("#9A9AA2")
+            else -> Color.parseColor("#ECECF0")
+        }
+        btn.label.setTextColor(color)
     }
 
     private fun makeTagRow(
@@ -457,25 +447,39 @@ class QuickMarkModalOverlay(private val context: Context) {
                 bottomMargin = dp(8)
             }
         }
-        fun tagButton(pair: Pair<String, String>, rightMarginDp: Int): Button = Button(context).apply {
-            text = pair.second
-            isAllCaps = false
-            setTextColor(Color.parseColor("#E5DFD7"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            setBackgroundResource(R.drawable.btn_chip_bg)
-            setPadding(dp(10), dp(9), dp(10), dp(9))
-            isFocusable = true
-            isFocusableInTouchMode = false
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = dp(rightMarginDp)
+        fun tagChip(pair: Pair<String, String>, rightMarginDp: Int): LinearLayout {
+            val chip = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                setBackgroundResource(R.drawable.btn_tv)
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                isFocusable = true
+                isFocusableInTouchMode = false
+                isClickable = true
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = dp(rightMarginDp)
+                }
             }
-            setOnClickListener {
+            val label = TextView(context).apply {
+                text = pair.second
+                setTextColor(Color.parseColor("#E5E5EA"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setTypeface(typeface, Typeface.BOLD)
+            }
+            chip.addView(label)
+            chip.setOnFocusChangeListener { v, hasFocus ->
+                label.setTextColor(Color.parseColor(if (hasFocus) "#101012" else "#E5E5EA"))
+                val scale = if (hasFocus) 1.03f else 1.0f
+                v.animate().scaleX(scale).scaleY(scale).setDuration(90L).start()
+            }
+            chip.setOnClickListener {
                 resetAutoDismiss()
                 callbacks.onTagCategory(pair.first, pair.second)
             }
+            return chip
         }
-        row.addView(tagButton(left, 8))
-        row.addView(tagButton(right, 0))
+        row.addView(tagChip(left, 8))
+        row.addView(tagChip(right, 0))
         return row
     }
 

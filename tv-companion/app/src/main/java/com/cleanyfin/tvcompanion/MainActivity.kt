@@ -14,8 +14,8 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.accessibility.AccessibilityManager
-import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -29,44 +29,59 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Couch-friendly D-pad setup activity for Cleanyfin TV Companion.
- * Guides the user through 4 steps: Jellyfin server URL, Quick Connect sign-in,
- * spare remote button binding, and enabling the Accessibility key listener.
+ * Quiet, 10-foot Google TV setup screen for Cleanyfin Quick-Mark.
+ *
+ * Design principles:
+ * - Flat obsidian canvas with hairline dividers (no nested bordered boxes).
+ * - Unmistakable D-pad focus: focused button turns crisp pure white (#FFFFFF) with dark text
+ *   and gentle 1.04x lift; selected toggles use a calm warm tint so focus never competes.
+ * - Concise labels, zero walls of text, white Jellyfin/Wholphin player marks, and a live
+ *   grayed-out `http://` / `https://` prefix directly inside the server address input.
  */
 class MainActivity : Activity() {
+    private data class TvButton(
+        val root: LinearLayout,
+        val iconView: ImageView?,
+        val labelView: TextView,
+        var selected: Boolean = false,
+    )
+
     private lateinit var store: SecureTokenStore
     private val client = JellyfinClient()
     private val ioExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
 
-    private lateinit var progressText: TextView
-    private lateinit var readyBanner: LinearLayout
-    private lateinit var readySummaryText: TextView
+    private lateinit var headerSummaryText: TextView
+    private lateinit var readySection: LinearLayout
+    private lateinit var readyMetaText: TextView
     private lateinit var launchPlayerRow: LinearLayout
-    private val stepBadges = mutableListOf<TextView>()
+    private val stepDots = mutableListOf<View>()
+    private val stepValues = mutableListOf<TextView>()
 
-    private lateinit var httpButton: Button
-    private lateinit var httpsButton: Button
+    private lateinit var httpButton: TvButton
+    private lateinit var httpsButton: TvButton
+    private lateinit var schemePrefixText: TextView
     private lateinit var serverUrlInput: EditText
     private lateinit var deviceFilterInput: EditText
-    private lateinit var serverStatusText: TextView
+    private lateinit var saveServerButton: TvButton
+    private lateinit var serverErrorText: TextView
     private var useHttps: Boolean = false
 
-    private lateinit var authStatusText: TextView
     private lateinit var quickConnectCodeText: TextView
-    private lateinit var signInButton: Button
-    private lateinit var signOutButton: Button
+    private lateinit var authNoteText: TextView
+    private lateinit var signInButton: TvButton
+    private lateinit var signOutButton: TvButton
 
-    private lateinit var keyStatusText: TextView
-    private lateinit var bindKeyButton: Button
-    private lateinit var clearKeyButton: Button
-    private lateinit var modeModalButton: Button
-    private lateinit var modeInstantButton: Button
-    private lateinit var modeHintText: TextView
+    private lateinit var openAccessibilityButton: TvButton
 
-    private lateinit var serviceStatusText: TextView
-    private lateinit var openAccessibilityButton: Button
-    private lateinit var testMarkButton: Button
-    private lateinit var testResultText: TextView
+    private lateinit var bindKeyButton: TvButton
+    private lateinit var clearKeyButton: TvButton
+    private lateinit var testMarkButton: TvButton
+    private lateinit var modeModalButton: TvButton
+    private lateinit var modeInstantButton: TvButton
+    private lateinit var modeCaptionText: TextView
+    private lateinit var keyNoteText: TextView
+
+    private var initialFocusApplied: Boolean = false
 
     @Volatile
     private var pollFuture: ScheduledFuture<*>? = null
@@ -83,6 +98,10 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refreshUi()
+        if (!initialFocusApplied) {
+            initialFocusApplied = true
+            focusPrimaryAction()
+        }
     }
 
     override fun onPause() {
@@ -111,16 +130,17 @@ class MainActivity : Activity() {
         if (!BindingCaptureState.isCapturing.get()) return
         if (keyCode == KeyEvent.KEYCODE_BACK) {
             stopButtonCapture()
-            keyStatusText.text = "Cancelled. Current button: ${currentBoundKeyLabel()}"
+            setNote(keyNoteText, "Cancelled.", isError = false)
             return
         }
         if (!KeyBindingPolicy.isBindable(keyCode, scanCode)) {
             val label = KeyBindingPolicy.labelFor(keyCode, if (keyCode > 0) KeyEvent.keyCodeToString(keyCode) else null, scanCode)
-            keyStatusText.text = "$label is reserved for TV navigation or volume. Press an unused remote button (or Back to cancel)."
+            setNote(keyNoteText, "$label is reserved. Try another button.", isError = true)
             return
         }
         store.setTriggerButton(keyCode, scanCode)
         stopButtonCapture()
+        setNote(keyNoteText, "", isError = false)
         refreshUi()
     }
 
@@ -128,7 +148,7 @@ class MainActivity : Activity() {
         BindingCaptureState.isCapturing.set(false)
         BindingCaptureState.onCapturedKey = null
         if (::bindKeyButton.isInitialized) {
-            bindKeyButton.text = "Pick Button"
+            bindKeyButton.labelView.text = "Pick Button"
         }
     }
 
@@ -136,18 +156,18 @@ class MainActivity : Activity() {
 
     private fun buildUi(): View {
         val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#0E0D0C"))
+            setBackgroundColor(Color.parseColor("#0E0E10"))
             isFillViewport = true
+            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         }
-        // Center a comfortable cinema column on widescreen 1080p/4K TVs so cards never stretch wall-to-wall.
         val outer = FrameLayout(this).apply {
-            setPadding(dp(36), dp(28), dp(36), dp(40))
+            setPadding(dp(44), dp(32), dp(44), dp(44))
         }
         scroll.addView(outer)
 
         val maxColWidthPx = minOf(
-            dp(720),
-            (resources.displayMetrics.widthPixels - dp(72)).coerceAtLeast(dp(320)),
+            dp(700),
+            (resources.displayMetrics.widthPixels - dp(88)).coerceAtLeast(dp(320)),
         )
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -159,7 +179,7 @@ class MainActivity : Activity() {
         }
         outer.addView(root)
 
-        // Brand header lockup with official Cleanyfin icon
+        // Quiet brand header: Cleanyfin mark + "Cleanyfin Quick-Mark"
         val brandRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -167,100 +187,90 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                bottomMargin = dp(10)
+                bottomMargin = dp(20)
             }
         }
-        val appIcon = ImageView(this).apply {
-            setImageResource(R.drawable.ic_launcher)
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
-                rightMargin = dp(14)
-            }
-        }
-        brandRow.addView(appIcon)
+        brandRow.addView(
+            ImageView(this).apply {
+                setImageResource(R.drawable.ic_cleanyfin_mark)
+                layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+                    rightMargin = dp(12)
+                }
+            },
+        )
         val brandTextCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val titleRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        titleRow.addView(
-            TextView(this).apply {
-                text = "Cleanyfin"
-                setTextColor(Color.parseColor("#F5F2ED"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
-                setTypeface(typeface, Typeface.BOLD)
-            },
-        )
-        titleRow.addView(
-            TextView(this).apply {
-                text = "TV"
-                setTextColor(Color.parseColor("#141210"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setTypeface(typeface, Typeface.BOLD)
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(6).toFloat()
-                    setColor(Color.parseColor("#D9B26A"))
-                }
-                setPadding(dp(8), dp(2), dp(8), dp(2))
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply {
-                    leftMargin = dp(10)
-                }
-            },
-        )
-        brandTextCol.addView(titleRow)
         brandTextCol.addView(
             TextView(this).apply {
-                text = "Quick-mark overlay and phone QR for Jellyfin TV and Wholphin"
-                setTextColor(Color.parseColor("#A59C91"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                setPadding(0, dp(2), 0, 0)
+                text = "Cleanyfin Quick-Mark"
+                setTextColor(Color.parseColor("#F5F5F7"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+                setTypeface(typeface, Typeface.BOLD)
             },
         )
+        headerSummaryText = TextView(this).apply {
+            setTextColor(Color.parseColor("#8E8E96"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setPadding(0, dp(2), 0, 0)
+        }
+        brandTextCol.addView(headerSummaryText)
         brandRow.addView(brandTextCol)
         root.addView(brandRow)
 
-        progressText = TextView(this).apply {
-            setTextColor(Color.parseColor("#D9B26A"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(0, dp(2), 0, dp(14))
-        }
-        root.addView(progressText)
-
-        readyBanner = LinearLayout(this).apply {
+        // Borderless Ready launch strip (only visible when all 4 steps are done)
+        readySection = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.ready_card_bg)
-            setPadding(dp(20), dp(16), dp(20), dp(16))
+            visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                bottomMargin = dp(16)
+                bottomMargin = dp(18)
             }
-            visibility = View.GONE
         }
-        readyBanner.addView(TextView(this).apply {
-            text = "\u2713 All Set — You're Ready to Watch"
-            setTextColor(Color.parseColor("#A7D19B"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(0, 0, 0, dp(8))
-        })
-        readySummaryText = TextView(this).apply {
-            setTextColor(Color.parseColor("#F3EFEA"))
+        val readyHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(12)
+            }
+        }
+        readyHeader.addView(
+            View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(9), dp(9)).apply {
+                    rightMargin = dp(8)
+                }
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor("#68B87E"))
+                }
+            },
+        )
+        readyHeader.addView(
+            TextView(this).apply {
+                text = "Ready"
+                setTextColor(Color.parseColor("#F5F5F7"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+                setTypeface(typeface, Typeface.BOLD)
+            },
+        )
+        readyMetaText = TextView(this).apply {
+            setTextColor(Color.parseColor("#8E8E96"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setPadding(0, 0, 0, dp(12))
+            setPadding(dp(12), 0, 0, 0)
         }
-        readyBanner.addView(readySummaryText)
-        launchPlayerRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        readyBanner.addView(launchPlayerRow)
-        root.addView(readyBanner)
+        readyHeader.addView(readyMetaText)
+        readySection.addView(readyHeader)
 
-        // Step 1: Server & optional TV device filter
-        val serverCard = makeCard(1, "Connect to Jellyfin")
+        launchPlayerRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        readySection.addView(launchPlayerRow)
+        root.addView(readySection)
+
+        // ---- 1. Server ----
+        root.addView(makeDivider())
+        val serverSec = makeSection("Server")
         val (savedHttps, savedHost) = ServerUrl.splitScheme(store.serverUrl)
         useHttps = savedHttps
 
@@ -273,129 +283,19 @@ class MainActivity : Activity() {
                 bottomMargin = dp(10)
             }
         }
-        httpButton = makeButton("HTTP") { setScheme(false) }
-        httpsButton = makeButton("HTTPS") { setScheme(true) }
-        schemeRow.addView(httpButton)
-        schemeRow.addView(spaceX(10))
-        schemeRow.addView(httpsButton)
-        serverCard.addView(schemeRow)
+        httpButton = makeTvButton("HTTP") { setScheme(false) }
+        httpsButton = makeTvButton("HTTPS") { setScheme(true) }
+        schemeRow.addView(httpButton.root)
+        schemeRow.addView(spaceX(8))
+        schemeRow.addView(httpsButton.root)
+        serverSec.addView(schemeRow)
 
-        serverUrlInput = makeInput("jellyfin.local:8096 or media.example.com", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI).apply {
-            setText(savedHost)
-        }
-        serverCard.addView(serverUrlInput)
-        updateSchemeButtons()
-
-        serverCard.addView(makeHint("Optional: this TV's name (only needed if two TVs play on your account at the same time):"))
-        deviceFilterInput = makeInput("e.g. Living Room TV (optional)", InputType.TYPE_CLASS_TEXT).apply {
-            setText(store.targetDeviceName)
-        }
-        serverCard.addView(deviceFilterInput)
-
-        val saveServerBtn = makeButton("Save Server") { saveServerSettings() }
-        serverCard.addView(saveServerBtn)
-        serverStatusText = makeStatusText()
-        serverCard.addView(serverStatusText)
-        root.addView(serverCard)
-
-        // Step 2: Quick Connect
-        val authCard = makeCard(2, "Sign In")
-        authStatusText = makeStatusText()
-        authCard.addView(authStatusText)
-
-        quickConnectCodeText = TextView(this).apply {
-            setTextColor(Color.parseColor("#C9A461"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 36f)
-            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-            gravity = Gravity.START
-            setPadding(0, dp(6), 0, dp(6))
-            visibility = View.GONE
-        }
-        authCard.addView(quickConnectCodeText)
-
-        val authRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        signInButton = makeButton("Get Sign-In Code") { startQuickConnect() }
-        signOutButton = makeButton("Sign Out") { signOut() }
-        authRow.addView(signInButton)
-        authRow.addView(spaceX(12))
-        authRow.addView(signOutButton)
-        authCard.addView(authRow)
-        root.addView(authCard)
-
-        // Step 3: Turn on Accessibility permission FIRST so system shortcut buttons like Star can be captured!
-        val svcCard = makeCard(3, "Allow Remote Button Access")
-        svcCard.addView(makeHint("Android TV needs permission so Cleanyfin can hear your remote button while you watch movies in Jellyfin TV or Wholphin. It never reads your screen."))
-        serviceStatusText = makeStatusText()
-        svcCard.addView(serviceStatusText)
-
-        val svcRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        openAccessibilityButton = makeButton("Open TV Settings") { openAccessibilitySettings() }
-        svcRow.addView(openAccessibilityButton)
-        svcCard.addView(svcRow)
-        root.addView(svcCard)
-
-        // Step 4: Choose remote button to mark scenes + test
-        val keyCard = makeCard(4, "Pick Your \"Mark Scene\" Button")
-        keyCard.addView(makeHint("Good picks: the Star button, Free TV / Guide, or an unused app button (like Paramount+ or Netflix)."))
-        keyStatusText = makeStatusText()
-        keyCard.addView(keyStatusText)
-
-        val keyRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        bindKeyButton = makeButton("Pick Button") { toggleBindCapture() }
-        clearKeyButton = makeButton("Clear") {
-            stopButtonCapture()
-            store.clearTriggerButton()
-            refreshUi()
-        }
-        testMarkButton = makeButton("Send Test Mark") { runTestQuickMark() }
-        keyRow.addView(bindKeyButton)
-        keyRow.addView(spaceX(12))
-        keyRow.addView(clearKeyButton)
-        keyRow.addView(spaceX(12))
-        keyRow.addView(testMarkButton)
-        keyCard.addView(keyRow)
-
-        keyCard.addView(makeHint("What happens when you press this button:").apply {
-            setPadding(0, dp(12), 0, dp(6))
-        })
-        val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        modeModalButton = makeButton("Open Quick Menu") {
-            store.triggerMode = SecureTokenStore.MODE_MODAL
-            refreshUi()
-        }
-        modeInstantButton = makeButton("Silent Instant Mark") {
-            store.triggerMode = SecureTokenStore.MODE_INSTANT
-            refreshUi()
-        }
-        modeRow.addView(modeModalButton)
-        modeRow.addView(spaceX(12))
-        modeRow.addView(modeInstantButton)
-        keyCard.addView(modeRow)
-        modeHintText = makeHint("")
-        keyCard.addView(modeHintText)
-
-        testResultText = makeStatusText()
-        keyCard.addView(testResultText)
-        root.addView(keyCard)
-
-        return scroll
-    }
-
-    private fun makeCard(stepNumber: Int, title: String): LinearLayout {
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.card_bg)
-            setPadding(dp(22), dp(18), dp(22), dp(18))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                bottomMargin = dp(14)
-            }
-        }
-        val titleRow = LinearLayout(this).apply {
+        // Unified URL bar with grayed-out live "http://" or "https://" prefix
+        val urlBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setBackgroundResource(R.drawable.input_bar_bg)
+            setPadding(dp(14), dp(4), dp(14), dp(4))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -403,100 +303,301 @@ class MainActivity : Activity() {
                 bottomMargin = dp(10)
             }
         }
-        val badge = TextView(this).apply {
-            text = stepNumber.toString()
-            gravity = Gravity.CENTER
+        schemePrefixText = TextView(this).apply {
+            setTextColor(Color.parseColor("#686872"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            typeface = Typeface.MONOSPACE
+            setPadding(0, dp(8), dp(2), dp(8))
+        }
+        urlBar.addView(schemePrefixText)
+        serverUrlInput = EditText(this).apply {
+            hint = "jellyfin.local:8096"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            isSingleLine = true
+            background = null
+            setTextColor(Color.parseColor("#F5F5F7"))
+            setHintTextColor(Color.parseColor("#54545C"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setPadding(0, dp(8), 0, dp(8))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setText(savedHost)
+            setOnFocusChangeListener { _, hasFocus ->
+                urlBar.background = makeInputBarDrawable(hasFocus)
+            }
+        }
+        urlBar.addView(serverUrlInput)
+        serverSec.addView(urlBar)
+        updateSchemeUi()
+
+        val filterBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundResource(R.drawable.input_bar_bg)
+            setPadding(dp(14), dp(4), dp(14), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(12)
+            }
+        }
+        deviceFilterInput = EditText(this).apply {
+            hint = "TV name filter (optional, only if 2 TVs play at once)"
+            inputType = InputType.TYPE_CLASS_TEXT
+            isSingleLine = true
+            background = null
+            setTextColor(Color.parseColor("#F5F5F7"))
+            setHintTextColor(Color.parseColor("#54545C"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setPadding(0, dp(8), 0, dp(8))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            setText(store.targetDeviceName)
+            setOnFocusChangeListener { _, hasFocus ->
+                filterBar.background = makeInputBarDrawable(hasFocus)
+            }
+        }
+        filterBar.addView(deviceFilterInput)
+        serverSec.addView(filterBar)
+
+        val serverBtnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        saveServerButton = makeTvButton("Save Server") { saveServerSettings() }
+        serverBtnRow.addView(saveServerButton.root)
+        serverSec.addView(serverBtnRow)
+
+        serverErrorText = makeNoteText()
+        serverSec.addView(serverErrorText)
+        root.addView(serverSec)
+
+        // ---- 2. Account ----
+        root.addView(makeDivider())
+        val authSec = makeSection("Account")
+        quickConnectCodeText = TextView(this).apply {
+            setTextColor(Color.parseColor("#D9B26A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 34f)
+            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+            setPadding(0, dp(2), 0, dp(8))
+            visibility = View.GONE
+        }
+        authSec.addView(quickConnectCodeText)
+
+        val authRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        signInButton = makeTvButton("Sign In with Quick Connect", iconRes = R.drawable.ic_jellyfin_white) {
+            startQuickConnect()
+        }
+        signOutButton = makeTvButton("Sign Out") { signOut() }
+        authRow.addView(signInButton.root)
+        authRow.addView(spaceX(10))
+        authRow.addView(signOutButton.root)
+        authSec.addView(authRow)
+
+        authNoteText = makeNoteText()
+        authSec.addView(authNoteText)
+        root.addView(authSec)
+
+        // ---- 3. Remote Access ----
+        root.addView(makeDivider())
+        val svcSec = makeSection("Remote Access")
+        val svcRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        openAccessibilityButton = makeTvButton("Open Accessibility Settings") { openAccessibilitySettings() }
+        svcRow.addView(openAccessibilityButton.root)
+        svcSec.addView(svcRow)
+        root.addView(svcSec)
+
+        // ---- 4. Remote Button & Mode ----
+        root.addView(makeDivider())
+        val keySec = makeSection("Remote Button")
+        val keyRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(10)
+            }
+        }
+        bindKeyButton = makeTvButton("Pick Button") { toggleBindCapture() }
+        clearKeyButton = makeTvButton("Clear") {
+            stopButtonCapture()
+            store.clearTriggerButton()
+            refreshUi()
+        }
+        testMarkButton = makeTvButton("Test Mark") { runTestQuickMark() }
+        keyRow.addView(bindKeyButton.root)
+        keyRow.addView(spaceX(10))
+        keyRow.addView(clearKeyButton.root)
+        keyRow.addView(spaceX(10))
+        keyRow.addView(testMarkButton.root)
+        keySec.addView(keyRow)
+
+        val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        modeModalButton = makeTvButton("Quick-Mark Menu") {
+            store.triggerMode = SecureTokenStore.MODE_MODAL
+            refreshUi()
+        }
+        modeInstantButton = makeTvButton("Silent Instant Mark") {
+            store.triggerMode = SecureTokenStore.MODE_INSTANT
+            refreshUi()
+        }
+        modeRow.addView(modeModalButton.root)
+        modeRow.addView(spaceX(10))
+        modeRow.addView(modeInstantButton.root)
+        keySec.addView(modeRow)
+
+        modeCaptionText = TextView(this).apply {
+            setTextColor(Color.parseColor("#8E8E96"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setTypeface(typeface, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply {
+            setPadding(0, dp(8), 0, 0)
+        }
+        keySec.addView(modeCaptionText)
+
+        keyNoteText = makeNoteText()
+        keySec.addView(keyNoteText)
+        root.addView(keySec)
+
+        return scroll
+    }
+
+    private fun makeDivider(): View = View(this).apply {
+        setBackgroundColor(Color.parseColor("#202025"))
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            dp(1),
+        )
+    }
+
+    private fun makeInputBarDrawable(focused: Boolean): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dp(10).toFloat()
+        setColor(Color.parseColor(if (focused) "#1F1F24" else "#16161A"))
+        if (focused) {
+            setStroke(dp(2), Color.parseColor("#FFFFFF"))
+        }
+    }
+
+    private fun makeSection(title: String): LinearLayout {
+        val sec = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(16), 0, dp(18))
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(12)
+            }
+        }
+        val dot = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply {
                 rightMargin = dp(10)
             }
         }
-        stepBadges.add(badge)
-        titleRow.addView(badge)
-        titleRow.addView(
+        stepDots.add(dot)
+        row.addView(dot)
+        row.addView(
             TextView(this).apply {
                 text = title
-                setTextColor(Color.parseColor("#F5F2ED"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+                setTextColor(Color.parseColor("#F5F5F7"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
                 setTypeface(typeface, Typeface.BOLD)
             },
         )
-        card.addView(titleRow)
-        return card
-    }
-
-    private fun updateStepBadges(stepDone: List<Boolean>) {
-        val firstPending = stepDone.indexOfFirst { !it }
-        for (i in stepBadges.indices) {
-            val badge = stepBadges[i]
-            val done = stepDone.getOrElse(i) { false }
-            val isNext = i == firstPending
-            badge.text = if (done) "\u2713" else (i + 1).toString()
-            badge.setTextColor(
-                Color.parseColor(
-                    when {
-                        done -> "#102116"
-                        isNext -> "#141210"
-                        else -> "#A59C91"
-                    },
-                ),
-            )
-            badge.background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(
-                    Color.parseColor(
-                        when {
-                            done -> "#79C189"
-                            isNext -> "#D9B26A"
-                            else -> "#292521"
-                        },
-                    ),
-                )
-            }
+        val valueTv = TextView(this).apply {
+            setTextColor(Color.parseColor("#8E8E96"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        stepValues.add(valueTv)
+        row.addView(valueTv)
+        sec.addView(row)
+        return sec
     }
 
-    private fun makeInput(hintText: String, type: Int): EditText = EditText(this).apply {
-        hint = hintText
-        inputType = type
-        isSingleLine = true
-        setTextColor(Color.parseColor("#F3EFEA"))
-        setHintTextColor(Color.parseColor("#7D746B"))
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-        setBackgroundResource(R.drawable.input_bg)
-        setPadding(dp(14), dp(10), dp(14), dp(10))
-        layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply {
-            bottomMargin = dp(10)
+    private fun makeTvButton(
+        label: String,
+        iconRes: Int? = null,
+        onClick: () -> Unit,
+    ): TvButton {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundResource(R.drawable.btn_tv)
+            setPadding(dp(16), dp(11), dp(18), dp(11))
+            isFocusable = true
+            isFocusableInTouchMode = false
+            isClickable = true
         }
+        val iconView = iconRes?.let { res ->
+            ImageView(this).apply {
+                setImageResource(res)
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
+                    rightMargin = dp(9)
+                }
+            }.also { container.addView(it) }
+        }
+        val labelView = TextView(this).apply {
+            text = label
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        container.addView(labelView)
+
+        val btn = TvButton(container, iconView, labelView)
+        applyTvButtonVisual(btn, focused = false)
+
+        container.setOnFocusChangeListener { v, hasFocus ->
+            applyTvButtonVisual(btn, focused = hasFocus)
+            val scale = if (hasFocus) 1.04f else 1.0f
+            v.animate().scaleX(scale).scaleY(scale).setDuration(90L).start()
+            v.elevation = if (hasFocus) dp(6).toFloat() else 0f
+        }
+        container.setOnClickListener {
+            if (container.isEnabled) onClick()
+        }
+        return btn
     }
 
-    private fun makeButton(label: String, onClick: () -> Unit): Button = Button(this).apply {
-        text = label
-        isAllCaps = false
-        setTextColor(Color.parseColor("#F3EFEA"))
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-        setBackgroundResource(R.drawable.btn_bg)
-        setPadding(dp(18), dp(10), dp(18), dp(10))
-        isFocusable = true
-        isFocusableInTouchMode = false
-        setOnClickListener { onClick() }
+    private fun setTvButtonEnabled(btn: TvButton, enabled: Boolean) {
+        btn.root.isEnabled = enabled
+        btn.root.isFocusable = enabled
+        applyTvButtonVisual(btn, focused = btn.root.isFocused)
     }
 
-    private fun makeHint(msg: String): TextView = TextView(this).apply {
-        text = msg
-        setTextColor(Color.parseColor("#B7AEA4"))
+    private fun setTvButtonSelected(btn: TvButton, selected: Boolean) {
+        btn.selected = selected
+        btn.root.setBackgroundResource(if (selected) R.drawable.btn_tv_selected else R.drawable.btn_tv)
+        applyTvButtonVisual(btn, focused = btn.root.isFocused)
+    }
+
+    private fun applyTvButtonVisual(btn: TvButton, focused: Boolean) {
+        val fg = when {
+            !btn.root.isEnabled -> Color.parseColor("#54545C")
+            focused -> Color.parseColor("#101012")
+            btn.selected -> Color.parseColor("#E3B76B")
+            else -> Color.parseColor("#E5E5EA")
+        }
+        btn.labelView.setTextColor(fg)
+        btn.iconView?.setColorFilter(fg)
+    }
+
+    private fun makeNoteText(): TextView = TextView(this).apply {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        setPadding(0, dp(2), 0, dp(6))
+        setPadding(0, dp(8), 0, 0)
+        visibility = View.GONE
     }
 
-    private fun makeStatusText(): TextView = TextView(this).apply {
-        setTextColor(Color.parseColor("#B7AEA4"))
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        setPadding(0, dp(6), 0, dp(8))
+    private fun setNote(tv: TextView, text: String, isError: Boolean) {
+        if (text.isBlank()) {
+            tv.visibility = View.GONE
+            tv.text = ""
+            return
+        }
+        tv.text = text
+        tv.setTextColor(Color.parseColor(if (isError) "#F0A399" else "#9A9AA2"))
+        tv.visibility = View.VISIBLE
     }
 
     private fun spaceX(dpWidth: Int): View = View(this).apply {
@@ -509,131 +610,130 @@ class MainActivity : Activity() {
         return KeyBindingPolicy.labelFor(code, if (code > 0) KeyEvent.keyCodeToString(code) else null, scan)
     }
 
+    private fun updateStepDots(stepDone: List<Boolean>) {
+        val firstPending = stepDone.indexOfFirst { !it }
+        for (i in stepDots.indices) {
+            val done = stepDone.getOrElse(i) { false }
+            val isNext = i == firstPending
+            stepDots[i].background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(
+                    Color.parseColor(
+                        when {
+                            done -> "#68B87E"
+                            isNext -> "#D9B26A"
+                            else -> "#3A3A42"
+                        },
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun focusPrimaryAction() {
+        val url = store.serverUrl
+        val hasServer = url.isNotBlank()
+        val signedIn = store.hasStoredTokenFor(url)
+        val svcActive = isAccessibilityServiceEnabled()
+        val hasButton = store.hasTriggerButton()
+
+        val target: View = when {
+            hasServer && signedIn && svcActive && hasButton && launchPlayerRow.childCount > 0 ->
+                launchPlayerRow.getChildAt(0)
+            !hasServer -> saveServerButton.root
+            !signedIn -> signInButton.root
+            !svcActive -> openAccessibilityButton.root
+            else -> bindKeyButton.root
+        }
+        target.post { target.requestFocus() }
+    }
+
     private fun refreshUi() {
         val url = store.serverUrl
-        serverStatusText.text = when {
-            url.isBlank() -> "Not configured yet."
-            url.startsWith("http://", ignoreCase = true) -> "Saved: $url (local HTTP)"
-            else -> "Saved: $url (HTTPS)"
-        }
-
+        val hasServer = url.isNotBlank()
         val signedIn = store.hasStoredTokenFor(url)
+        val svcActive = isAccessibilityServiceEnabled()
+        val hasButton = store.hasTriggerButton()
+        val isModalMode = store.triggerMode != SecureTokenStore.MODE_INSTANT
+
+        stepValues[0].text = if (hasServer) url.removePrefix("http://").removePrefix("https://") else "Not set"
+        stepValues[1].text = if (signedIn) store.userName.ifBlank { "Signed in" } else "Not signed in"
+        stepValues[2].text = if (svcActive) "Enabled" else "Off"
+        stepValues[3].text = if (hasButton) currentBoundKeyLabel() else "Not set"
+
+        setTvButtonEnabled(signOutButton, signedIn)
         if (signedIn) {
-            val who = store.userName.ifBlank { "Jellyfin User" }
-            authStatusText.text = "Signed in as $who."
-            authStatusText.setTextColor(Color.parseColor("#A7D19B"))
-            signOutButton.isEnabled = true
             quickConnectCodeText.visibility = View.GONE
-        } else {
-            authStatusText.text = if (pollFuture != null) {
-                "Enter the code below in Jellyfin on your phone or computer (Settings -> Quick Connect)."
-            } else {
-                "Not signed in yet."
-            }
-            authStatusText.setTextColor(Color.parseColor("#B7AEA4"))
-            signOutButton.isEnabled = false
+            if (pollFuture == null) setNote(authNoteText, "", isError = false)
         }
 
         if (!BindingCaptureState.isCapturing.get()) {
-            keyStatusText.text = "Chosen button: ${currentBoundKeyLabel()}"
-            bindKeyButton.text = "Pick Button"
+            bindKeyButton.labelView.text = "Pick Button"
         }
-        clearKeyButton.isEnabled = store.hasTriggerButton()
+        setTvButtonEnabled(clearKeyButton, hasButton)
+        setTvButtonEnabled(testMarkButton, signedIn && hasServer)
 
-        val isModalMode = store.triggerMode != SecureTokenStore.MODE_INSTANT
-        modeModalButton.setBackgroundResource(if (isModalMode) R.drawable.btn_active_bg else R.drawable.btn_bg)
-        modeModalButton.setTextColor(Color.parseColor(if (isModalMode) "#1A1408" else "#F3EFEA"))
-        modeInstantButton.setBackgroundResource(if (!isModalMode) R.drawable.btn_active_bg else R.drawable.btn_bg)
-        modeInstantButton.setTextColor(Color.parseColor(if (!isModalMode) "#1A1408" else "#F3EFEA"))
-        modeHintText.text = if (isModalMode) {
-            "Tap = open Quick Menu (Mark, Start/Stop scene, Quick tag, Phone QR). Hold (0.7s) = open Phone QR directly."
+        setTvButtonSelected(modeModalButton, isModalMode)
+        setTvButtonSelected(modeInstantButton, !isModalMode)
+        modeCaptionText.text = if (isModalMode) {
+            "Tap opens Quick-Mark Menu, hold opens Phone Remote QR."
         } else {
-            "Tap = save a silent timestamp mark without showing a menu. Hold (0.7s) = open Quick Menu."
+            "Tap marks silently, hold opens Quick-Mark Menu."
         }
 
-        val svcActive = isAccessibilityServiceEnabled()
-        if (svcActive) {
-            serviceStatusText.text = "Status: On and ready. You can pick any button (including Star) below."
-            serviceStatusText.setTextColor(Color.parseColor("#A7D19B"))
-        } else {
-            serviceStatusText.text = "Status: Off. Open TV Settings -> Accessibility and turn on Cleanyfin Quick-Mark Button first."
-            serviceStatusText.setTextColor(Color.parseColor("#E3B76B"))
-        }
-
-        testMarkButton.isEnabled = signedIn && url.isNotBlank()
-
-        val hasServer = url.isNotBlank()
-        val hasButton = store.hasTriggerButton()
         val stepDone = listOf(hasServer, signedIn, svcActive, hasButton)
-        updateStepBadges(stepDone)
+        updateStepDots(stepDone)
         val doneCount = stepDone.count { it }
+
         if (doneCount == 4) {
-            progressText.visibility = View.GONE
-            readySummaryText.text = buildString {
-                append("Button ready: ${currentBoundKeyLabel()}.\n")
-                if (isModalMode) {
-                    append("Tap while watching = opens the Quick Menu over your movie (Mark moment, Start/Stop scene, Quick tag, or Phone QR).\n")
-                    append("Hold (0.7s) = marks and opens the Phone QR right away for 3-minute handoff.\n")
-                } else {
-                    append("Tap while watching = saves a silent rough timestamp bookmark (nothing skips until you review and publish).\n")
-                    append("Hold (0.7s) = opens the Quick Menu over your movie.\n")
-                }
-                append("Refine exact start/stop and publish at $url/cleanyfin/review.\n")
-                append("In Jellyfin TV or Wholphin: turn on Commercial segment auto-skip. You don't need to open Cleanyfin TV again.")
-            }
+            val who = store.userName.ifBlank { "Signed in" }
+            headerSummaryText.text = "Press ${currentBoundKeyLabel()} while watching"
+            readyMetaText.text = "${currentBoundKeyLabel()}, $who"
             populateLaunchButtons()
-            readyBanner.visibility = View.VISIBLE
+            readySection.visibility = View.VISIBLE
         } else {
-            readyBanner.visibility = View.GONE
-            val nextStep = when {
-                !hasServer -> "1. Connect to Jellyfin"
-                !signedIn -> "2. Sign In"
-                !svcActive -> "3. Allow Remote Button Access"
-                else -> "4. Pick Your \"Mark Scene\" Button"
-            }
-            progressText.text = "Setup progress: $doneCount of 4 done — next: $nextStep"
-            progressText.visibility = View.VISIBLE
+            readySection.visibility = View.GONE
+            headerSummaryText.text = "$doneCount of 4 steps ready"
         }
     }
 
     private fun populateLaunchButtons() {
+        val previouslyFocusedLabel = (currentFocus as? LinearLayout)?.let { focused ->
+            (0 until focused.childCount)
+                .mapNotNull { focused.getChildAt(it) as? TextView }
+                .firstOrNull()?.text?.toString()
+        }
         launchPlayerRow.removeAllViews()
         val candidates = listOf(
-            "com.github.damontecres.wholphin" to "Open Wholphin",
-            "com.github.damontecres.wholphin.debug" to "Open Wholphin",
-            "org.jellyfin.androidtv" to "Open Jellyfin",
-            "org.jellyfin.androidtv.debug" to "Open Jellyfin",
+            Triple("com.github.damontecres.wholphin", "Wholphin", R.drawable.ic_wholphin_white),
+            Triple("com.github.damontecres.wholphin.debug", "Wholphin", R.drawable.ic_wholphin_white),
+            Triple("org.jellyfin.androidtv", "Jellyfin", R.drawable.ic_jellyfin_white),
+            Triple("org.jellyfin.androidtv.debug", "Jellyfin", R.drawable.ic_jellyfin_white),
         )
         val addedLabels = mutableSetOf<String>()
         var addedAny = false
-        for ((pkg, label) in candidates) {
+        for ((pkg, label, iconRes) in candidates) {
             if (label in addedLabels) continue
             val intent = packageManager.getLeanbackLaunchIntentForPackage(pkg)
                 ?: packageManager.getLaunchIntentForPackage(pkg)
                 ?: continue
             addedLabels.add(label)
-            if (addedAny) launchPlayerRow.addView(spaceX(12))
-            val btn = makeButton(label) {
+            if (addedAny) launchPlayerRow.addView(spaceX(10))
+            val btn = makeTvButton("Open $label", iconRes = iconRes) {
                 try {
                     startActivity(intent)
                 } catch (_: Exception) {
                     goHome()
                 }
             }
-            if (!addedAny) {
-                btn.setBackgroundResource(R.drawable.btn_active_bg)
-                btn.setTextColor(Color.parseColor("#1A1408"))
-            }
-            launchPlayerRow.addView(btn)
+            launchPlayerRow.addView(btn.root)
+            if (previouslyFocusedLabel == "Open $label") btn.root.requestFocus()
             addedAny = true
         }
-        if (addedAny) launchPlayerRow.addView(spaceX(12))
-        val homeBtn = makeButton("Back to TV Home") { goHome() }
-        if (!addedAny) {
-            homeBtn.setBackgroundResource(R.drawable.btn_active_bg)
-            homeBtn.setTextColor(Color.parseColor("#1A1408"))
-        }
-        launchPlayerRow.addView(homeBtn)
+        if (addedAny) launchPlayerRow.addView(spaceX(10))
+        val homeBtn = makeTvButton("TV Home") { goHome() }
+        launchPlayerRow.addView(homeBtn.root)
+        if (previouslyFocusedLabel == "TV Home") homeBtn.root.requestFocus()
     }
 
     private fun goHome() {
@@ -665,17 +765,13 @@ class MainActivity : Activity() {
 
     private fun setScheme(https: Boolean) {
         useHttps = https
-        updateSchemeButtons()
+        updateSchemeUi()
     }
 
-    private fun updateSchemeButtons() {
-        httpButton.setBackgroundResource(if (!useHttps) R.drawable.btn_active_bg else R.drawable.btn_bg)
-        httpButton.setTextColor(Color.parseColor(if (!useHttps) "#1A1408" else "#F3EFEA"))
-        httpButton.text = if (!useHttps) "\u2713 HTTP" else "HTTP"
-
-        httpsButton.setBackgroundResource(if (useHttps) R.drawable.btn_active_bg else R.drawable.btn_bg)
-        httpsButton.setTextColor(Color.parseColor(if (useHttps) "#1A1408" else "#F3EFEA"))
-        httpsButton.text = if (useHttps) "\u2713 HTTPS" else "HTTPS"
+    private fun updateSchemeUi() {
+        setTvButtonSelected(httpButton, !useHttps)
+        setTvButtonSelected(httpsButton, useHttps)
+        schemePrefixText.text = if (useHttps) "https://" else "http://"
     }
 
     private fun saveServerSettings(): Boolean {
@@ -683,15 +779,14 @@ class MainActivity : Activity() {
         val normalized = ServerUrl.normalize(serverUrlInput.text?.toString(), defaultScheme)
         return when (normalized) {
             is ServerUrl.Result.Invalid -> {
-                serverStatusText.text = normalized.reason
-                serverStatusText.setTextColor(Color.parseColor("#E07B67"))
+                setNote(serverErrorText, normalized.reason, isError = true)
                 false
             }
 
             is ServerUrl.Result.Valid -> {
                 val (parsedHttps, parsedHost) = ServerUrl.splitScheme(normalized.normalized)
                 useHttps = parsedHttps
-                updateSchemeButtons()
+                updateSchemeUi()
                 if (serverUrlInput.text?.toString()?.trim() != parsedHost) {
                     serverUrlInput.setText(parsedHost)
                 }
@@ -714,7 +809,7 @@ class MainActivity : Activity() {
                         }
                     }
                 }
-                serverStatusText.setTextColor(Color.parseColor("#A7D19B"))
+                setNote(serverErrorText, "Saved.", isError = false)
                 refreshUi()
                 true
             }
@@ -727,9 +822,8 @@ class MainActivity : Activity() {
         val gen = authGeneration.incrementAndGet()
         cancelQuickConnectPoll()
 
-        signInButton.isEnabled = false
-        authStatusText.text = "Contacting Jellyfin Quick Connect..."
-        authStatusText.setTextColor(Color.parseColor("#B7AEA4"))
+        setTvButtonEnabled(signInButton, false)
+        setNote(authNoteText, "Requesting Quick Connect code...", isError = false)
         quickConnectCodeText.visibility = View.GONE
 
         val deviceName = store.clientDeviceName()
@@ -742,9 +836,8 @@ class MainActivity : Activity() {
                 if (!enabled) {
                     runOnUiThread {
                         if (authGeneration.get() != gen) return@runOnUiThread
-                        signInButton.isEnabled = true
-                        authStatusText.text = "Quick Connect is turned off on this server. Enable it in Jellyfin Dashboard -> General."
-                        authStatusText.setTextColor(Color.parseColor("#E07B67"))
+                        setTvButtonEnabled(signInButton, true)
+                        setNote(authNoteText, "Enable Quick Connect in Jellyfin Dashboard -> General.", isError = true)
                     }
                     return@execute
                 }
@@ -758,19 +851,17 @@ class MainActivity : Activity() {
                 pollDeadlineMs = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(5)
                 runOnUiThread {
                     if (authGeneration.get() != gen) return@runOnUiThread
-                    signInButton.isEnabled = true
+                    setTvButtonEnabled(signInButton, true)
                     quickConnectCodeText.text = formattedCode
                     quickConnectCodeText.visibility = View.VISIBLE
-                    authStatusText.text = "Enter this code in Jellyfin on your phone or browser (Settings -> Quick Connect):"
-                    authStatusText.setTextColor(Color.parseColor("#F3EFEA"))
+                    setNote(authNoteText, "Approve this code in Jellyfin -> Quick Connect.", isError = false)
                 }
                 scheduleQuickConnectPoll(gen, serverUrl, initiated.secret, deviceName, deviceId)
             } catch (ex: Exception) {
                 runOnUiThread {
                     if (authGeneration.get() != gen) return@runOnUiThread
-                    signInButton.isEnabled = true
-                    authStatusText.text = ex.message ?: "Could not reach Jellyfin Quick Connect"
-                    authStatusText.setTextColor(Color.parseColor("#E07B67"))
+                    setTvButtonEnabled(signInButton, true)
+                    setNote(authNoteText, ex.message ?: "Could not reach Jellyfin.", isError = true)
                 }
             }
         }
@@ -795,8 +886,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     if (authGeneration.get() != gen) return@runOnUiThread
                     quickConnectCodeText.visibility = View.GONE
-                    authStatusText.text = "Quick Connect code expired. Press Sign In to get a new code."
-                    authStatusText.setTextColor(Color.parseColor("#E07B67"))
+                    setNote(authNoteText, "Code expired. Request a new code.", isError = true)
                 }
                 return@scheduleWithFixedDelay
             }
@@ -809,7 +899,6 @@ class MainActivity : Activity() {
                 if (approved) {
                     val auth = client.authenticateWithQuickConnect(serverUrl, secret, deviceName, deviceId)
                     if (authGeneration.get() != gen || !store.serverUrl.equals(serverUrl, ignoreCase = true)) {
-                        // Server changed or user signed out while auth was in flight: revoke immediately.
                         client.logoutBestEffort(serverUrl, auth.accessToken, deviceName, deviceId)
                         cancelQuickConnectPoll()
                         return@scheduleWithFixedDelay
@@ -819,6 +908,7 @@ class MainActivity : Activity() {
                     cancelQuickConnectPoll()
                     runOnUiThread {
                         quickConnectCodeText.visibility = View.GONE
+                        setNote(authNoteText, "", isError = false)
                         refreshUi()
                     }
                 }
@@ -841,6 +931,7 @@ class MainActivity : Activity() {
         val deviceName = store.clientDeviceName()
         val deviceId = store.getOrCreateDeviceId()
         store.clearToken()
+        setNote(authNoteText, "", isError = false)
         refreshUi()
         if (serverUrl.isNotBlank() && !token.isNullOrBlank()) {
             ioExecutor.execute {
@@ -857,31 +948,26 @@ class MainActivity : Activity() {
         }
         BindingCaptureState.onCapturedKey = { code, scan -> handleCapturedButton(code, scan) }
         BindingCaptureState.isCapturing.set(true)
-        bindKeyButton.text = "Press a remote button... (Back to cancel)"
-        keyStatusText.text = if (isAccessibilityServiceEnabled()) {
-            "Waiting for your button press (Star, Guide, Info, or any unused key)..."
-        } else {
-            "Waiting for your button press... Tip: turn on Step 3 first if you want to use the Star button."
-        }
+        bindKeyButton.labelView.text = "Press Remote Button..."
+        setNote(keyNoteText, "Press an unused remote key (Back cancels).", isError = false)
     }
 
     private fun openAccessibilitySettings() {
         try {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         } catch (_: Exception) {
-            serviceStatusText.text = "Open Android TV Settings -> Device Preferences -> Accessibility -> Cleanyfin Quick-Mark Button."
+            setNote(keyNoteText, "Open TV Settings -> Accessibility -> Cleanyfin Quick-Mark.", isError = true)
         }
     }
 
     private fun runTestQuickMark() {
         val serverUrl = store.serverUrl
         if (serverUrl.isBlank() || !store.hasStoredTokenFor(serverUrl)) {
-            testResultText.text = "Sign in first before testing."
+            setNote(keyNoteText, "Sign in first.", isError = true)
             return
         }
-        testMarkButton.isEnabled = false
-        testResultText.text = "Sending test mark to $serverUrl..."
-        testResultText.setTextColor(Color.parseColor("#B7AEA4"))
+        setTvButtonEnabled(testMarkButton, false)
+        setNote(keyNoteText, "Sending test mark...", isError = false)
 
         val targetDevice = store.targetDeviceName.ifBlank { null }
         val deviceName = store.clientDeviceName()
@@ -891,45 +977,41 @@ class MainActivity : Activity() {
             val token = store.loadToken(serverUrl)
             if (token.isNullOrBlank()) {
                 runOnUiThread {
-                    testMarkButton.isEnabled = true
+                    setTvButtonEnabled(testMarkButton, true)
                     refreshUi()
-                    testResultText.text = "Sign in again with Quick Connect."
-                    testResultText.setTextColor(Color.parseColor("#E07B67"))
+                    setNote(keyNoteText, "Sign in again with Quick Connect.", isError = true)
                 }
                 return@execute
             }
-            val outcome = client.quickCapture(serverUrl, token, "both", targetDevice, deviceName, deviceId)
+            val outcome = client.quickCapture(
+                serverUrl = serverUrl,
+                token = token,
+                mode = "both",
+                targetDeviceName = targetDevice,
+                clientDeviceName = deviceName,
+                clientDeviceId = deviceId,
+            )
             runOnUiThread {
-                testMarkButton.isEnabled = true
+                setTvButtonEnabled(testMarkButton, true)
                 when (outcome) {
                     is JellyfinClient.QuickCaptureOutcome.Marked,
                     is JellyfinClient.QuickCaptureOutcome.AlreadyMarked,
-                    -> {
-                        testResultText.text = "Success: moment marked on Jellyfin."
-                        testResultText.setTextColor(Color.parseColor("#A7D19B"))
-                    }
+                    -> setNote(keyNoteText, "Marked active playback.", isError = false)
 
-                    is JellyfinClient.QuickCaptureOutcome.HandoffArmed -> {
-                        testResultText.text = "Success! Marked the scene — open Cleanyfin on your phone to edit it."
-                        testResultText.setTextColor(Color.parseColor("#A7D19B"))
-                    }
+                    is JellyfinClient.QuickCaptureOutcome.HandoffArmed ->
+                        setNote(keyNoteText, "Marked and phone remote handoff armed.", isError = false)
 
                     is JellyfinClient.QuickCaptureOutcome.AuthExpired -> {
                         store.clearToken()
                         refreshUi()
-                        testResultText.text = "Session expired. Please sign in again with Quick Connect."
-                        testResultText.setTextColor(Color.parseColor("#E07B67"))
+                        setNote(keyNoteText, "Session expired. Sign in again.", isError = true)
                     }
 
-                    is JellyfinClient.QuickCaptureOutcome.Refused -> {
-                        testResultText.text = "Server connected, refused: ${outcome.message}"
-                        testResultText.setTextColor(Color.parseColor("#E3B76B"))
-                    }
+                    is JellyfinClient.QuickCaptureOutcome.Refused ->
+                        setNote(keyNoteText, outcome.message, isError = true)
 
-                    is JellyfinClient.QuickCaptureOutcome.TransientError -> {
-                        testResultText.text = "Network error: ${outcome.message}"
-                        testResultText.setTextColor(Color.parseColor("#E07B67"))
-                    }
+                    is JellyfinClient.QuickCaptureOutcome.TransientError ->
+                        setNote(keyNoteText, outcome.message, isError = true)
                 }
             }
         }

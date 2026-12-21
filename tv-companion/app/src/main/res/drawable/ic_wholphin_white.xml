@@ -1,0 +1,19 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Monochrome faceted isometric cube matching Wholphin's official app icon. -->
+    <path
+        android:fillAlpha="0.98"
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,2.2 L20.8,7.1 L12,12 L3.2,7.1 Z" />
+    <path
+        android:fillAlpha="0.72"
+        android:fillColor="#FFFFFF"
+        android:pathData="M3.2,7.8 L11.5,12.4 L11.5,21.8 L3.2,17.1 Z" />
+    <path
+        android:fillAlpha="0.48"
+        android:fillColor="#FFFFFF"
+        android:pathData="M20.8,7.8 L20.8,17.1 L12.5,21.8 L12.5,12.4 Z" />
+</vector>
