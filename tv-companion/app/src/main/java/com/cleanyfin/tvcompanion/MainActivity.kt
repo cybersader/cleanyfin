@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
@@ -16,6 +17,8 @@ import android.view.View
 import android.view.accessibility.AccessibilityManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -39,6 +42,7 @@ class MainActivity : Activity() {
     private lateinit var readyBanner: LinearLayout
     private lateinit var readySummaryText: TextView
     private lateinit var launchPlayerRow: LinearLayout
+    private val stepBadges = mutableListOf<TextView>()
 
     private lateinit var httpButton: Button
     private lateinit var httpsButton: Button
@@ -132,33 +136,97 @@ class MainActivity : Activity() {
 
     private fun buildUi(): View {
         val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#100F0D"))
+            setBackgroundColor(Color.parseColor("#0E0D0C"))
             isFillViewport = true
         }
+        // Center a comfortable cinema column on widescreen 1080p/4K TVs so cards never stretch wall-to-wall.
+        val outer = FrameLayout(this).apply {
+            setPadding(dp(36), dp(28), dp(36), dp(40))
+        }
+        scroll.addView(outer)
+
+        val maxColWidthPx = minOf(
+            dp(720),
+            (resources.displayMetrics.widthPixels - dp(72)).coerceAtLeast(dp(320)),
+        )
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(44), dp(28), dp(44), dp(36))
+            layoutParams = FrameLayout.LayoutParams(
+                maxColWidthPx,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER_HORIZONTAL,
+            )
         }
-        scroll.addView(root)
+        outer.addView(root)
 
-        root.addView(TextView(this).apply {
-            text = "Cleanyfin TV"
-            setTextColor(Color.parseColor("#F3EFEA"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
-            setTypeface(typeface, Typeface.BOLD)
-        })
-        root.addView(TextView(this).apply {
-            text = "Press one remote button while watching in Jellyfin TV or Wholphin to open a compact quick-mark menu (mark moment, start/stop scene, tag, or scan a QR code on your phone) without leaving the movie."
-            setTextColor(Color.parseColor("#B7AEA4"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setPadding(0, dp(4), 0, dp(8))
-        })
+        // Brand header lockup with official Cleanyfin icon
+        val brandRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(10)
+            }
+        }
+        val appIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_launcher)
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+                rightMargin = dp(14)
+            }
+        }
+        brandRow.addView(appIcon)
+        val brandTextCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleRow.addView(
+            TextView(this).apply {
+                text = "Cleanyfin"
+                setTextColor(Color.parseColor("#F5F2ED"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+                setTypeface(typeface, Typeface.BOLD)
+            },
+        )
+        titleRow.addView(
+            TextView(this).apply {
+                text = "TV"
+                setTextColor(Color.parseColor("#141210"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTypeface(typeface, Typeface.BOLD)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(6).toFloat()
+                    setColor(Color.parseColor("#D9B26A"))
+                }
+                setPadding(dp(8), dp(2), dp(8), dp(2))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    leftMargin = dp(10)
+                }
+            },
+        )
+        brandTextCol.addView(titleRow)
+        brandTextCol.addView(
+            TextView(this).apply {
+                text = "Quick-mark overlay and phone QR for Jellyfin TV and Wholphin"
+                setTextColor(Color.parseColor("#A59C91"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setPadding(0, dp(2), 0, 0)
+            },
+        )
+        brandRow.addView(brandTextCol)
+        root.addView(brandRow)
 
         progressText = TextView(this).apply {
-            setTextColor(Color.parseColor("#E3B76B"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(Color.parseColor("#D9B26A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             setTypeface(typeface, Typeface.BOLD)
-            setPadding(0, 0, 0, dp(14))
+            setPadding(0, dp(2), 0, dp(14))
         }
         root.addView(progressText)
 
@@ -192,7 +260,7 @@ class MainActivity : Activity() {
         root.addView(readyBanner)
 
         // Step 1: Server & optional TV device filter
-        val serverCard = makeCard("1. Connect to Jellyfin")
+        val serverCard = makeCard(1, "Connect to Jellyfin")
         val (savedHttps, savedHost) = ServerUrl.splitScheme(store.serverUrl)
         useHttps = savedHttps
 
@@ -231,7 +299,7 @@ class MainActivity : Activity() {
         root.addView(serverCard)
 
         // Step 2: Quick Connect
-        val authCard = makeCard("2. Sign In")
+        val authCard = makeCard(2, "Sign In")
         authStatusText = makeStatusText()
         authCard.addView(authStatusText)
 
@@ -255,7 +323,7 @@ class MainActivity : Activity() {
         root.addView(authCard)
 
         // Step 3: Turn on Accessibility permission FIRST so system shortcut buttons like Star can be captured!
-        val svcCard = makeCard("3. Allow Remote Button Access")
+        val svcCard = makeCard(3, "Allow Remote Button Access")
         svcCard.addView(makeHint("Android TV needs permission so Cleanyfin can hear your remote button while you watch movies in Jellyfin TV or Wholphin. It never reads your screen."))
         serviceStatusText = makeStatusText()
         svcCard.addView(serviceStatusText)
@@ -267,7 +335,7 @@ class MainActivity : Activity() {
         root.addView(svcCard)
 
         // Step 4: Choose remote button to mark scenes + test
-        val keyCard = makeCard("4. Pick Your \"Mark Scene\" Button")
+        val keyCard = makeCard(4, "Pick Your \"Mark Scene\" Button")
         keyCard.addView(makeHint("Good picks: the Star button, Free TV / Guide, or an unused app button (like Paramount+ or Netflix)."))
         keyStatusText = makeStatusText()
         keyCard.addView(keyStatusText)
@@ -313,11 +381,11 @@ class MainActivity : Activity() {
         return scroll
     }
 
-    private fun makeCard(title: String): LinearLayout {
+    private fun makeCard(stepNumber: Int, title: String): LinearLayout {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundResource(R.drawable.card_bg)
-            setPadding(dp(20), dp(16), dp(20), dp(16))
+            setPadding(dp(22), dp(18), dp(22), dp(18))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -325,14 +393,68 @@ class MainActivity : Activity() {
                 bottomMargin = dp(14)
             }
         }
-        card.addView(TextView(this).apply {
-            text = title
-            setTextColor(Color.parseColor("#F3EFEA"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(10)
+            }
+        }
+        val badge = TextView(this).apply {
+            text = stepNumber.toString()
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setTypeface(typeface, Typeface.BOLD)
-            setPadding(0, 0, 0, dp(8))
-        })
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply {
+                rightMargin = dp(10)
+            }
+        }
+        stepBadges.add(badge)
+        titleRow.addView(badge)
+        titleRow.addView(
+            TextView(this).apply {
+                text = title
+                setTextColor(Color.parseColor("#F5F2ED"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+                setTypeface(typeface, Typeface.BOLD)
+            },
+        )
+        card.addView(titleRow)
         return card
+    }
+
+    private fun updateStepBadges(stepDone: List<Boolean>) {
+        val firstPending = stepDone.indexOfFirst { !it }
+        for (i in stepBadges.indices) {
+            val badge = stepBadges[i]
+            val done = stepDone.getOrElse(i) { false }
+            val isNext = i == firstPending
+            badge.text = if (done) "\u2713" else (i + 1).toString()
+            badge.setTextColor(
+                Color.parseColor(
+                    when {
+                        done -> "#102116"
+                        isNext -> "#141210"
+                        else -> "#A59C91"
+                    },
+                ),
+            )
+            badge.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(
+                    Color.parseColor(
+                        when {
+                            done -> "#79C189"
+                            isNext -> "#D9B26A"
+                            else -> "#292521"
+                        },
+                    ),
+                )
+            }
+        }
     }
 
     private fun makeInput(hintText: String, type: Int): EditText = EditText(this).apply {
@@ -442,7 +564,9 @@ class MainActivity : Activity() {
 
         val hasServer = url.isNotBlank()
         val hasButton = store.hasTriggerButton()
-        val doneCount = listOf(hasServer, signedIn, svcActive, hasButton).count { it }
+        val stepDone = listOf(hasServer, signedIn, svcActive, hasButton)
+        updateStepBadges(stepDone)
+        val doneCount = stepDone.count { it }
         if (doneCount == 4) {
             progressText.visibility = View.GONE
             readySummaryText.text = buildString {
