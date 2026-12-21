@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Cleanyfin TV</string>
-    <string name="service_label">Cleanyfin Quick-Mark Button</string>
-    <string name="service_description">Listens only for your chosen spare TV remote button so you can open Cleanyfin Quick Menu or mark scenes while watching in Jellyfin TV or Wholphin without leaving the movie. Never reads screen contents.</string>
+    <string name="app_name">Cleanyfin Quick-Mark</string>
+    <string name="service_label">Cleanyfin Quick-Mark</string>
+    <string name="service_description">Listens only for your chosen remote button to open Cleanyfin Quick-Mark while watching. Never reads screen contents.</string>
 </resources>

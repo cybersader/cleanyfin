@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.CleanyfinTv" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#100F0D</item>
-        <item name="android:colorBackground">#100F0D</item>
-        <item name="android:textColorPrimary">#F3EFEA</item>
-        <item name="android:textColorSecondary">#B7AEA4</item>
-        <item name="android:colorAccent">#C9A461</item>
+        <item name="android:windowBackground">#0E0E10</item>
+        <item name="android:colorBackground">#0E0E10</item>
+        <item name="android:textColorPrimary">#F5F5F7</item>
+        <item name="android:textColorSecondary">#8E8E96</item>
+        <item name="android:colorAccent">#D9B26A</item>
     </style>
 </resources>
