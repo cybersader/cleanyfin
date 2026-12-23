@@ -16,8 +16,20 @@ docker compose logs -f api            # the first lines show the effective confi
 docker compose down                   # data persists in the cleanyfin-data volume
 ```
 
-No local Go toolchain needed — the image builds the binaries. Backup = copy the
-SQLite file from the `cleanyfin-data` volume.
+The image builds both binaries. The container runs as UID and GID 10001 with
+an immutable root filesystem. Keep the data volume writable by that user.
+
+### Back up a running Hub
+
+Use `hubctl backup -db /data/cleanyfin.db -out /backups/cleanyfin-backup.db`
+with a new path in a writable backup directory. The default Compose file mounts
+only `/data`, so mount a separate backup directory or copy a snapshot out of
+`/data` for off-host storage. SQLite `VACUUM INTO` includes committed changes
+from the write-ahead log. The command checks the snapshot with `PRAGMA
+integrity_check` before publishing it and refuses to overwrite existing files.
+Protect snapshots like the live database: they contain private moderation records.
+Restore into a fresh directory without stale WAL or shared-memory files, and
+reapply any takedowns issued since the snapshot before serving requests.
 
 ## Export `.mcf` or Kodi/MPlayer `.edl`
 
@@ -36,7 +48,7 @@ subscribed R09 curators. Note that mpv uses its own `# mpv EDL v0` format
 
 ## Stand up a read-only mirror in 5 minutes (R03)
 
-A mirror pulls the paged public dumps (`/api/v1/dump`,
+A mirror pulls the paged public dumps (`/api/v1/dump?publishedOnly=true`,
 `/api/v1/calibrations/dump`, `/api/v1/curators/dump`, and `/api/v1/curators/endorsements/dump`) into a local SQLite WAL database atomically via
 `hubctl sync-mirror` and serves reads with `CLEANYFIN_READ_ONLY=true` (all
 `POST` write endpoints answer `405` pointing contributors to the upstream hub,
@@ -54,7 +66,9 @@ Safety guards built into `sync-mirror`:
 - If an upstream page fails validation, returns unexpected JSON, or disconnects
   mid-sync, `ReplaceMirrorSegments` rolls back and leaves the previous snapshot untouched.
 - Refuses to overwrite a non-mirror hub database unless `-force` is passed.
-- Refuses to wipe a populated mirror to 0 rows unless `-allow-empty` is passed.
+- Refuses unexpected empty snapshots unless `-allow-empty` is passed. The same
+  upstream can clear the final segment if its empty published dump explicitly
+  reports takedowns. Calibration and curator safeguards still apply.
 - Keep the directory containing `CLEANYFIN_DB` writable for SQLite WAL startup/recovery even when `CLEANYFIN_READ_ONLY=true`.
 
 ## How a segment gets served
@@ -73,7 +87,7 @@ Safety guards built into `sync-mirror`:
 
 | Trust | Who | Can |
 |---|---|---|
-| `new` | any key, by default | submit, vote (recorded, never counted toward quorum) |
+| `new` | any key, by default | submit on open Hubs, vote (recorded, never counted toward quorum) |
 | `verified` | set by a moderator | the same, and its votes count toward quorum |
 | `banned` | set by a moderator | nothing: writes get 403 |
 | `moderator` | `CLEANYFIN_MODERATOR_KEYS` only | change segment status and other keys' trust; its writes use up neither rate limit |
@@ -83,7 +97,7 @@ Every status and trust change is recorded in the `moderation_log` table
 
 ## Signed requests (`cleanyfin-request-v1`)
 
-Reads are public. Every write is signed with an Ed25519 key. The caller's
+Reads are public except for the private moderation log. That read and every write require an Ed25519 signature. The caller's
 identity is its key, never a string it claims:
 
 ```
@@ -148,8 +162,9 @@ Malformed values stop startup instead of falling back to a default.
 | `CLEANYFIN_PORT` | `8080` | (compose) host port to publish |
 | `CLEANYFIN_CORS_ORIGIN` | `*` | origin allowed to call the API (the marking PWA) |
 | `CLEANYFIN_MODERATOR_KEYS` | empty | comma-separated base64 Ed25519 public keys of moderators; with none, nothing is ever approved |
+| `CLEANYFIN_SUBMISSION_POLICY` | `open` | `verified` restricts segment and calibration submissions to verified contributors and moderators. Voting and curator permissions do not change. |
 | `CLEANYFIN_HIDE_QUORUM` | `3` | verified downvoters needed before a moderator can take an approved segment down; `0` waives it |
-| `CLEANYFIN_WRITE_RATE_PER_IP` | `30` | signed writes per minute per client address (IPv6 per /64); `0` disables |
+| `CLEANYFIN_WRITE_RATE_PER_IP` | `30` | signed writes per minute per client address (IPv6 per /64 plus four times that limit per /48); `0` disables |
 | `CLEANYFIN_WRITE_RATE_PER_KEY` | `30` | signed writes per minute per key; `0` disables |
 | `CLEANYFIN_MAX_DB_BYTES` | `1073741824` | refuse new segments and votes (507) at this database size; `0` disables |
 | `CLEANYFIN_TRUSTED_PROXIES` | empty | CIDRs/IPs of reverse proxies whose `X-Forwarded-For` is believed |
@@ -176,6 +191,10 @@ timeouts and a 64 KiB header limit.
 | `GET /api/v1/curators/dump?cursor=&limit=` | paged public dump of active curator profiles (with trust level) for mirrors |
 | `GET /api/v1/curators/endorsements/dump?cursor=&limit=` | paged public dump of active curator endorsements on approved segments for mirrors |
 | `POST /api/v1/segments` | signed: submit a segment (stored `pending`, 201; idempotent natural-key retries return 200 with `X-Cleanyfin-Deduplicated: true`) |
+| `POST /api/v1/segments/batch` | signed: submit 1 to 200 segments in a single request (256 KiB maximum) |
+| `POST /api/v1/releases/{fingerprint}/status` | signed, moderator: approve or hide matching segments in one transaction |
+| `POST /api/v1/takedowns` | signed, moderator: permanently remove specified segments or all current segments on a release |
+| `GET /api/v1/moderation/log?limit=100&afterSeq=0` | signed, moderator: read private entries in sequence order and use `nextAfterSeq` to continue |
 | `POST /api/v1/calibrations` | signed: submit a `pending` R04 release offset link (`+/-5m` max offset and runtime delta, `anchorCount >= 2`; idempotent) |
 | `POST /api/v1/calibrations/{id}/status` | signed, moderator: `{"status": "pending" \| "approved" \| "hidden", "reason": "..."}` |
 | `POST /api/v1/curators/profile` | signed, verified/moderator: register or update the caller's R09 curator profile (`handle` is immutable once set; updates `displayName` and `description`) |
@@ -214,6 +233,36 @@ all non-banned keys and is informational only; `verifiedUpvotes` and
 - Unknown fields, trailing data and bodies over 4 KiB are refused. There is no
   free-text field on segments (R01).
 
+### Batch submissions and pending limits
+
+Sign the exact JSON body `{"segments":[...]}` once. Each array entry uses the
+single-segment fields. The response includes `submitted`, `duplicates`,
+`rejected` and ordered `results` with a zero-based `index`, numeric HTTP `status`
+and either `id` or `error`. The Hub returns 201 if any row was created, 200 if
+there were only duplicates or duplicates with errors, and a rejection status
+if all rows failed. Inspect every result before marking the release shared.
+
+New keys can have up to 600 pending rows across three distinct releases. A
+calibration counts against its source release. Retries of an existing row do
+not consume quota. Moderating pending rows frees space. Verified contributors
+and moderators are exempt from these pending limits.
+
+### Release moderation and emergency removal
+
+Send `{"status":"approved","fromStatus":"pending","reason":"reviewed"}` to
+the release status endpoint. Use `hidden` to hide instead. Omitting `fromStatus`
+targets every status, including hidden rows. If any approved segment lacks
+quorum for hiding, the whole operation returns 409 without changing any rows.
+
+For emergency or DMCA section 512 removals, send `segmentIds` (1 to 200 unique
+IDs) or a `fingerprint`, together with an opaque `caseRef` and a short `reason`.
+Keep notices, names and contact details outside the Hub. This bypasses quorum,
+deletes the selected rows, votes and endorsements, and blocks submissions of
+those exact intervals on the release even under another signing key. A full
+mirror sync drops the removed rows. The private log records the decision and
+case reference. Sign the log GET using `/api/v1/moderation/log` without its
+query and the SHA-256 digest of an empty body.
+
 ### Paged dump
 
 `GET /api/v1/dump` returns `{generatedAtUnix, count, limit, nextCursor,
@@ -221,13 +270,15 @@ segments[]}`. Segments of every status, hidden included, come in `id` order,
 at most `limit` (1–1000, default 1000) per page. Pass `nextCursor` back as
 `?cursor=` until it is empty. Pages use the immutable primary key, so a full
 walk sees every segment that existed for the whole walk exactly once.
+Use `publishedOnly=true` on each page to omit pending rows while retaining
+hidden and approved rows.
 
 ### Errors
 
-All errors are JSON `{"error": "..."}`: 400 invalid input, 401 missing or bad
+Except for per-item batch results, errors are JSON `{"error": "..."}`: 400 invalid input, 401 missing or bad
 signature, 403 banned key or not a moderator, 404 unknown segment, 409 quorum
 missing or moderator trust (configuration-managed), 413 body too large, 429 rate
-limited (with `Retry-After`), 503 replay cache full (retry), 507 database size
+limited (with `Retry-After`) or pending quota exhausted, 451 removed span, 503 replay cache full (retry), 507 database size
 limit reached.
 
 ## Upgrading from the unsigned API

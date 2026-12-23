@@ -614,6 +614,7 @@ func TestWriteRateLimitPerIP(t *testing.T) {
 func TestWriteRateLimitPerKey(t *testing.T) {
 	e := newEnv(t, envConfig{})
 	k := newKey(t)
+	e.trust(k, store.TrustVerified) // Exercise rate limits independently of the pending quota.
 	for i := 0; i < 30; i++ {
 		e.submit(k, randomFP(t), from(fmt.Sprintf("192.0.2.%d:1", i+1)))
 	}
@@ -641,6 +642,7 @@ func TestModeratorIsExemptFromRateLimits(t *testing.T) {
 func TestRateLimitsCanBeTunedOrDisabled(t *testing.T) {
 	e := newEnv(t, envConfig{opts: func(o *Options) { o.IPWritesPerMinute, o.KeyWritesPerMinute = 2, 0 }})
 	k := newKey(t)
+	e.trust(k, store.TrustVerified) // Exercise rate limits independently of the pending quota.
 	e.submit(k, randomFP(t))
 	e.submit(k, randomFP(t))
 	expect(t, e.signed(k, "POST", "/api/v1/segments", submission(randomFP(t), nil)), http.StatusTooManyRequests, "third write at 2/min")

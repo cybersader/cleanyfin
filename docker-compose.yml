@@ -2,8 +2,7 @@
 #
 #     docker compose up -d --build
 #
-# Backup = copy the `cleanyfin-data` volume's DB file. No external database,
-# no orchestrator (decision: super-easy setup + single-node resilience).
+# Use hubctl backup for a consistent snapshot while the Hub is running.
 #
 # Every setting below is read from .env (see .env.example) and passed into the
 # container explicitly: Compose uses .env only to fill in ${...} here, so a
@@ -14,6 +13,13 @@ services:
     image: cleanyfin-api:dev
     container_name: cleanyfin-api
     restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
     ports:
       - "${CLEANYFIN_PORT:-8080}:8080"
     environment:
@@ -21,6 +27,7 @@ services:
       CLEANYFIN_DB: "/data/cleanyfin.db"
       CLEANYFIN_CORS_ORIGIN: "${CLEANYFIN_CORS_ORIGIN:-*}"
       CLEANYFIN_MODERATOR_KEYS: "${CLEANYFIN_MODERATOR_KEYS:-}"
+      CLEANYFIN_SUBMISSION_POLICY: "${CLEANYFIN_SUBMISSION_POLICY:-open}"
       CLEANYFIN_HIDE_QUORUM: "${CLEANYFIN_HIDE_QUORUM:-3}"
       CLEANYFIN_WRITE_RATE_PER_IP: "${CLEANYFIN_WRITE_RATE_PER_IP:-30}"
       CLEANYFIN_WRITE_RATE_PER_KEY: "${CLEANYFIN_WRITE_RATE_PER_KEY:-30}"

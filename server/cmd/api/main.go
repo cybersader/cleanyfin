@@ -90,6 +90,12 @@ func loadConfig(getenv func(string) string) (config, error) {
 	if v := strings.TrimSpace(getenv("CLEANYFIN_CORS_ORIGIN")); v != "" {
 		c.API.CORSOrigin = v
 	}
+	if v := strings.TrimSpace(getenv("CLEANYFIN_SUBMISSION_POLICY")); v != "" {
+		if v != "open" && v != "verified" {
+			return config{}, fmt.Errorf("CLEANYFIN_SUBMISSION_POLICY: %q must be open or verified", v)
+		}
+		c.API.SubmissionPolicy = v
+	}
 	if v := strings.TrimSpace(getenv("CLEANYFIN_READ_ONLY")); v != "" {
 		ro, err := strconv.ParseBool(v)
 		if err != nil {
@@ -224,6 +230,7 @@ func main() {
 		"mirrorInterval", cfg.MirrorInterval.String(),
 		"corsOrigin", cfg.API.CORSOrigin,
 		"moderators", cfg.ModeratorIDs,
+		"submissionPolicy", cfg.API.SubmissionPolicy,
 		"hideQuorum", cfg.API.HideQuorum,
 		"writeRatePerIP", cfg.API.IPWritesPerMinute,
 		"writeRatePerKey", cfg.API.KeyWritesPerMinute,

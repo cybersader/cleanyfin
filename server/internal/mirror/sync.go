@@ -56,10 +56,12 @@ type Result struct {
 }
 
 type dumpPage struct {
-	Count      *int             `json:"count"`
-	Limit      *int             `json:"limit"`
-	Segments   *[]store.Segment `json:"segments"`
-	NextCursor string           `json:"nextCursor"`
+	TakedownsApplied bool             `json:"takedownsApplied"`
+	EmptyConfirmed   bool             `json:"emptyConfirmed"`
+	Count            *int             `json:"count"`
+	Limit            *int             `json:"limit"`
+	Segments         *[]store.Segment `json:"segments"`
+	NextCursor       string           `json:"nextCursor"`
 }
 
 type calibrationDumpPage struct {
@@ -160,7 +162,7 @@ func Sync(ctx context.Context, st *store.Store, opts Options) (Result, error) {
 		client = NewHTTPClient(timeout, parsedBase)
 	}
 
-	all, pages, err := fetchAllDumpPages(ctx, client, baseURL, limit, maxPages)
+	all, pages, removed, err := fetchAllDumpPages(ctx, client, baseURL, limit, maxPages)
 	if err != nil {
 		return Result{}, err
 	}
@@ -177,7 +179,7 @@ func Sync(ctx context.Context, st *store.Store, opts Options) (Result, error) {
 		return Result{}, fmt.Errorf("curator endorsements: %w", err)
 	}
 
-	replaceOpts := store.MirrorReplaceOptions{Force: opts.Force, AllowEmpty: opts.AllowEmpty}
+	replaceOpts := store.MirrorReplaceOptions{Force: opts.Force, AllowEmpty: opts.AllowEmpty, TakedownsApplied: removed, EmptyConfirmed: removed}
 	if err := st.ReplaceMirrorFull(ctx, baseURL, all, cals, curators, endorsements, replaceOpts); err != nil {
 		return Result{}, fmt.Errorf("commit: %w", err)
 	}
@@ -192,7 +194,7 @@ func Sync(ctx context.Context, st *store.Store, opts Options) (Result, error) {
 	}, nil
 }
 
-func fetchAllDumpPages(ctx context.Context, client *http.Client, baseURL string, limit, maxPages int) ([]store.Segment, int, error) {
+func fetchAllDumpPages(ctx context.Context, client *http.Client, baseURL string, limit, maxPages int) ([]store.Segment, int, bool, error) {
 	var all []store.Segment
 	seenCursors := map[string]bool{}
 	seenIDs := map[string]bool{}
@@ -202,60 +204,61 @@ func fetchAllDumpPages(ctx context.Context, client *http.Client, baseURL string,
 	for {
 		pages++
 		if pages > maxPages {
-			return nil, pages - 1, fmt.Errorf("exceeded max-pages (%d)", maxPages)
+			return nil, pages - 1, false, fmt.Errorf("exceeded max-pages (%d)", maxPages)
 		}
 		q := url.Values{}
+		q.Set("publishedOnly", "true")
 		q.Set("limit", fmt.Sprintf("%d", limit))
 		if cursor != "" {
 			q.Set("cursor", cursor)
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v1/dump?"+q.Encode(), nil)
 		if err != nil {
-			return nil, pages, err
+			return nil, pages, false, err
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			return nil, pages, fmt.Errorf("page %d: %w", pages, err)
+			return nil, pages, false, fmt.Errorf("page %d: %w", pages, err)
 		}
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, MaxPageBytes+1))
 		resp.Body.Close()
 		if readErr != nil {
-			return nil, pages, fmt.Errorf("page %d read: %w", pages, readErr)
+			return nil, pages, false, fmt.Errorf("page %d read: %w", pages, readErr)
 		}
 		if len(body) > MaxPageBytes {
-			return nil, pages, fmt.Errorf("page %d exceeded %d byte limit", pages, MaxPageBytes)
+			return nil, pages, false, fmt.Errorf("page %d exceeded %d byte limit", pages, MaxPageBytes)
 		}
 		if resp.StatusCode != http.StatusOK {
-			return nil, pages, fmt.Errorf("page %d: upstream returned HTTP %d", pages, resp.StatusCode)
+			return nil, pages, false, fmt.Errorf("page %d: upstream returned HTTP %d", pages, resp.StatusCode)
 		}
 
 		var page dumpPage
 		if err := json.Unmarshal(body, &page); err != nil {
-			return nil, pages, fmt.Errorf("page %d decode: %w", pages, err)
+			return nil, pages, false, fmt.Errorf("page %d decode: %w", pages, err)
 		}
 		if page.Count == nil || page.Limit == nil || page.Segments == nil {
-			return nil, pages, fmt.Errorf("page %d: response is not a cleanyfin dump page (missing count/limit/segments)", pages)
+			return nil, pages, false, fmt.Errorf("page %d: response is not a cleanyfin dump page (missing count/limit/segments)", pages)
 		}
 		segs := *page.Segments
 		if *page.Count != len(segs) || *page.Count < 0 || *page.Limit < 1 || *page.Count > *page.Limit || len(segs) > limit {
-			return nil, pages, fmt.Errorf("page %d: inconsistent page bounds (count=%d len=%d limit=%d requested=%d)",
+			return nil, pages, false, fmt.Errorf("page %d: inconsistent page bounds (count=%d len=%d limit=%d requested=%d)",
 				pages, *page.Count, len(segs), *page.Limit, limit)
 		}
 		if len(all)+len(segs) > MaxItems {
-			return nil, pages, fmt.Errorf("page %d: exceeded maximum mirror segment count (%d)", pages, MaxItems)
+			return nil, pages, false, fmt.Errorf("page %d: exceeded maximum mirror segment count (%d)", pages, MaxItems)
 		}
 		for _, seg := range segs {
 			if seenIDs[seg.ID] {
-				return nil, pages, fmt.Errorf("page %d: duplicate segment id %q", pages, seg.ID)
+				return nil, pages, false, fmt.Errorf("page %d: duplicate segment id %q", pages, seg.ID)
 			}
 			seenIDs[seg.ID] = true
 			all = append(all, seg)
 		}
 		if page.NextCursor == "" {
-			return all, pages, nil
+			return all, pages, pages == 1 && len(all) == 0 && (page.EmptyConfirmed || page.TakedownsApplied), nil
 		}
 		if page.NextCursor == cursor || seenCursors[page.NextCursor] {
-			return nil, pages, fmt.Errorf("page %d: upstream cursor looped at %q", pages, page.NextCursor)
+			return nil, pages, false, fmt.Errorf("page %d: upstream cursor looped at %q", pages, page.NextCursor)
 		}
 		seenCursors[page.NextCursor] = true
 		cursor = page.NextCursor

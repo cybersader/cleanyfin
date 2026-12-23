@@ -13,6 +13,7 @@
     0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20
   ]);
 
+  const FINGERPRINT_RE = /^(osh:[0-9a-f]{16}|jf:[0-9a-f]{32})$/;
   const SEGMENT_ID_RE = /^[0-9a-f]{32}$/;
   const KEY_ID_RE = /^ed25519:[0-9a-f]{32}$/;
   const CURATOR_HANDLE_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
@@ -846,7 +847,7 @@
     const canonical = [
       SIGNING_SCHEME,
       upperMethod,
-      path,
+      path.split("?")[0],
       timestamp,
       nonce,
       bodyHash
@@ -911,6 +912,11 @@
 
   function setActiveKey(keyObj, message) {
     state.activeKey = keyObj;
+    $("log-rows").replaceChildren();
+    $("log-wrap").hidden = true;
+    $("log-form").reset();
+    $("takedown-form").reset();
+    setStatus("log-feedback", "", "");
     $("key-input").value = "";
 
     const activeBar = $("key-active-bar");
@@ -1088,6 +1094,82 @@
       $("mod-status-select").value,
       $("mod-status-reason").value.trim()
     );
+  }
+
+  function refreshModeratedRows() {
+    loadStats();
+    if (state.dumpLoaded) loadDump(false);
+    if (!$("lookup-results-wrap").hidden) runLookup();
+  }
+
+  async function submitReleaseStatus(event) {
+    event.preventDefault();
+    const fp = $("release-fp").value.trim();
+    if (!FINGERPRINT_RE.test(fp)) {
+      setStatus("release-feedback", "Enter a valid osh: or jf: release fingerprint.", "error");
+      return;
+    }
+    const payload = { status: $("release-status").value, reason: $("release-reason").value.trim() };
+    const from = $("release-from").value;
+    if (from) payload.fromStatus = from;
+    if (!window.confirm("Set all " + (from || "matching") + " segments on " + fp + " to " + payload.status + "?")) return;
+    try {
+      const result = await signAndSend("POST", "/api/v1/releases/" + fp + "/status", payload);
+      setStatus("release-feedback", "Updated " + result.updated + " segments on " + fp + ".", "ok");
+      refreshModeratedRows();
+    } catch (err) {
+      setStatus("release-feedback", err.message, "error");
+    }
+  }
+
+  async function submitTakedown(event) {
+    event.preventDefault();
+    const target = $("takedown-target").value.trim();
+    const payload = { caseRef: $("takedown-case").value.trim(), reason: $("takedown-reason").value.trim() };
+    if (FINGERPRINT_RE.test(target)) {
+      payload.fingerprint = target;
+    } else {
+      const ids = target.split(/[\s,]+/);
+      if (ids.length > 200 || !ids.every(id => SEGMENT_ID_RE.test(id))) {
+        setStatus("takedown-feedback", "Enter a release fingerprint or a list of valid segment IDs.", "error");
+        return;
+      }
+      payload.segmentIds = ids;
+    }
+    const scope = payload.fingerprint ? "every segment on " + target : payload.segmentIds.length + " selected segments";
+    if (!window.confirm("Permanently remove " + scope + " for case " + payload.caseRef + "? This cannot be undone.")) return;
+    try {
+      const result = await signAndSend("POST", "/api/v1/takedowns", payload);
+      $("takedown-form").reset();
+      setStatus("takedown-feedback", "Permanently removed " + result.removed + " segments.", "ok");
+      refreshModeratedRows();
+    } catch (err) {
+      setStatus("takedown-feedback", err.message, "error");
+    }
+  }
+
+  async function loadModerationLog(event) {
+    event.preventDefault();
+    const key = state.activeKey;
+    const after = $("log-after").value;
+    const rows = $("log-rows");
+    rows.replaceChildren();
+    $("log-wrap").hidden = true;
+    try {
+      const page = await signAndSend("GET", "/api/v1/moderation/log?limit=100&afterSeq=" + encodeURIComponent(after));
+      if (state.activeKey !== key) return;
+      for (const item of page.entries) {
+        const row = rows.insertRow();
+        const values = [item.seq, formatUtcTime(item.createdAt), item.targetKind + " " + item.targetId,
+          item.from + " to " + item.to, item.actorId, item.caseRef || "", item.reason];
+        for (const value of values) row.insertCell().textContent = value;
+      }
+      $("log-wrap").hidden = !page.entries.length;
+      $("log-after").value = page.nextAfterSeq;
+      setStatus("log-feedback", page.entries.length ? "Showing " + page.entries.length + " entries. Submit again to read the next page." : "No later entries were found.", "ok");
+    } catch (err) {
+      if (state.activeKey === key) setStatus("log-feedback", err.message, "error");
+    }
   }
 
   async function submitModTrust(event) {
@@ -1363,6 +1445,9 @@
       if (state.dumpLoaded) renderDumpTable();
     });
 
+    $("release-form").addEventListener("submit", submitReleaseStatus);
+    $("takedown-form").addEventListener("submit", submitTakedown);
+    $("log-form").addEventListener("submit", loadModerationLog);
     $("mod-status-form").addEventListener("submit", submitModStatus);
     $("mod-trust-form").addEventListener("submit", submitModTrust);
   }

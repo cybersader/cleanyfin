@@ -36,9 +36,15 @@ func ParseTrustedProxies(s string) ([]netip.Prefix, error) {
 // proxies X-Forwarded-For is ignored, so clients cannot pick their own bucket.
 // IPv6 clients are grouped by /64, the smallest block one subscriber gets.
 func clientKey(r *http.Request, trusted []netip.Prefix) string {
+	key, _ := clientKeys(r, trusted)
+	return key
+}
+
+// clientKeys also returns the allocation-wide bucket for IPv6 clients.
+func clientKeys(r *http.Request, trusted []netip.Prefix) (string, string) {
 	addr, ok := peerAddr(r.RemoteAddr)
 	if !ok {
-		return "peer:" + r.RemoteAddr
+		return "peer:" + r.RemoteAddr, ""
 	}
 	if isTrusted(addr, trusted) {
 		hops := forwardedHops(r.Header.Values("X-Forwarded-For"))
@@ -55,9 +61,10 @@ func clientKey(r *http.Request, trusted []netip.Prefix) string {
 	}
 	if addr.Is6() {
 		p, _ := addr.Prefix(64)
-		return p.String()
+		allocation, _ := addr.Prefix(48)
+		return p.String(), allocation.String()
 	}
-	return addr.String()
+	return addr.String(), ""
 }
 
 func peerAddr(remote string) (netip.Addr, bool) {

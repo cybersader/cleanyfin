@@ -116,6 +116,9 @@ func TestSendAgainstRealHub(t *testing.T) {
 		t.Fatalf("vote from stdin: %d %s", r.code, r.stderr)
 	}
 
+	if r := hubctl(t, "", "send", "-key", modPath, "-hub", hub.URL, "GET", "/api/v1/moderation/log?limit=1&afterSeq=1"); r.code != 0 || !strings.Contains(r.stdout, seg.ID) {
+		t.Fatalf("signed log: %d %s %s", r.code, r.stderr, r.stdout)
+	}
 	resp, err := http.Get(hub.URL + "/api/v1/segments?fp=osh:00000000deadbeef")
 	if err != nil {
 		t.Fatal(err)
@@ -145,5 +148,49 @@ func TestSendRejectsBadArguments(t *testing.T) {
 	}
 	if r := hubctl(t, "", "send", "-hub", "http://127.0.0.1:1", "POST", "/api/v1/segments", "{}"); r.code != 1 {
 		t.Errorf("send without -key exit = %d, want 1", r.code)
+	}
+}
+
+func TestBackupLiveWAL(t *testing.T) {
+	dir := t.TempDir()
+	source, out := filepath.Join(dir, "live.db"), filepath.Join(dir, "backup one.db")
+	st, err := store.Open(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	fp := "osh:1234567890abcdef"
+	seg, err := st.InsertSegment(t.Context(), store.Segment{Fingerprint: fp, DurationMs: 100000, StartMs: 100, EndMs: 500, SubmitterID: "test", Category: "profanity", Action: "mute"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(source + "-wal"); err != nil || info.Size() == 0 {
+		t.Fatalf("missing live WAL: %v", err)
+	}
+	runBackup := func(src string) result { return hubctl(t, "", "backup", "-db", src, "-out", out) }
+	if r := runBackup(source); r.code != 0 {
+		t.Fatalf("backup failed: %s", r.stderr)
+	}
+	if _, err := st.Takedown(t.Context(), fp, nil, "mod", "CASE-1", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if r := runBackup(source); r.code == 0 {
+		t.Fatal("overwrote existing backup")
+	}
+	missing := filepath.Join(dir, "missing.db")
+	if r := runBackup(missing); r.code == 0 {
+		t.Fatal("backed up nonexistent source")
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatal("created nonexistent source")
+	}
+	restored, err := store.Open(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	rows, err := restored.SegmentsByFingerprint(t.Context(), fp, true)
+	if err != nil || len(rows) != 1 || rows[0].ID != seg.ID {
+		t.Fatalf("snapshot lost committed WAL data: %v %v", rows, err)
 	}
 }

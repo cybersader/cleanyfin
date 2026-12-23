@@ -36,7 +36,7 @@ import (
 	"github.com/cybersader/cleanyfin/server/internal/signing"
 )
 
-const maxBody = 64 << 10
+const maxBody = 256 << 10
 
 func main() { os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv)) }
 
@@ -52,6 +52,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(s
 		return pubkey(args[1:], stdout, stderr)
 	case "send":
 		return send(args[1:], stdin, stdout, stderr, getenv)
+	case "backup":
+		return backup(args[1:], stdout, stderr)
 	case "sync-mirror":
 		return syncMirror(args[1:], stdout, stderr, getenv)
 	case "export-bundle":
@@ -69,6 +71,7 @@ func usage(w io.Writer) {
   hubctl keygen -out FILE
   hubctl pubkey -key FILE
   hubctl send -key FILE [-hub URL] METHOD PATH [BODY | @file | -]
+  hubctl backup -db FILE -out FILE
   hubctl sync-mirror -source URL -db FILE [-limit N] [-max-pages N]
   hubctl export-bundle -db FILE -curator HANDLE|KEYID -key FILE -out FILE
   hubctl verify-bundle -in FILE`)
@@ -174,8 +177,9 @@ func send(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(
 		return 2
 	}
 	method, path := strings.ToUpper(fs.Arg(0)), fs.Arg(1)
-	if !strings.HasPrefix(path, "/") || strings.ContainsAny(path, "?#") {
-		fmt.Fprintln(stderr, "send: PATH must be a hub route like /api/v1/segments, without a query")
+	route, _, query := strings.Cut(path, "?")
+	if !strings.HasPrefix(path, "/") || strings.Contains(path, "#") || (query && method != http.MethodGet) {
+		fmt.Fprintln(stderr, "send: PATH must be a hub route like /api/v1/segments, with queries allowed only for GET")
 		return 2
 	}
 	priv, err := loadKey(*keyPath)
@@ -198,7 +202,7 @@ func send(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(
 	if len(body) > 0 {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	signing.Sign(req.Header, priv, method, path, body, time.Now(), signing.NewNonce())
+	signing.Sign(req.Header, priv, method, route, body, time.Now(), signing.NewNonce())
 	resp, err := (&http.Client{Timeout: *timeout}).Do(req)
 	if err != nil {
 		fmt.Fprintln(stderr, "send:", err)

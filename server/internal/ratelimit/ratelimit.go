@@ -55,9 +55,17 @@ func (l *Limiter) Enabled() bool { return l.perSec > 0 }
 // Allow takes one token from key's bucket. When the bucket is empty it returns
 // false and how long until the next token is available.
 func (l *Limiter) Allow(key string) (bool, time.Duration) {
-	if !l.Enabled() {
+	return l.AllowN(key, 1)
+}
+
+// AllowN takes n tokens from key's bucket atomically. When fewer than n tokens
+// are available it consumes nothing and returns how long until n tokens exist
+// (or a 60-second wait when n exceeds the bucket's burst capacity).
+func (l *Limiter) AllowN(key string, n int) (bool, time.Duration) {
+	if !l.Enabled() || n <= 0 {
 		return true, 0
 	}
+	cost := float64(n)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
@@ -76,25 +84,33 @@ func (l *Limiter) Allow(key string) (bool, time.Duration) {
 		l.buckets[key] = b
 	}
 	l.refill(b, now)
-	if b.tokens >= 1 {
-		b.tokens--
+	if cost > l.burst {
+		return false, time.Minute
+	}
+	if b.tokens >= cost {
+		b.tokens -= cost
 		return true, 0
 	}
-	wait := time.Duration(math.Ceil((1 - b.tokens) / l.perSec * float64(time.Second)))
+	wait := time.Duration(math.Ceil((cost - b.tokens) / l.perSec * float64(time.Second)))
 	return false, wait
 }
 
 // Refund gives back one token to key, for a request that turned out to be
 // exempt (for example one signed by a moderator). It never exceeds the burst.
 func (l *Limiter) Refund(key string) {
-	if !l.Enabled() {
+	l.RefundN(key, 1)
+}
+
+// RefundN gives back n tokens to key without exceeding the burst.
+func (l *Limiter) RefundN(key string, n int) {
+	if !l.Enabled() || n <= 0 {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if b, ok := l.buckets[key]; ok {
 		l.refill(b, l.now())
-		b.tokens = math.Min(l.burst, b.tokens+1)
+		b.tokens = math.Min(l.burst, b.tokens+float64(n))
 	}
 }
 

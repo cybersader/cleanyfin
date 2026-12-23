@@ -31,7 +31,7 @@ func TestSyncMirrorEndToEndMultiPage(t *testing.T) {
 	altFP := "osh:1111222233334444"
 	curatorKey := "ed25519:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	var firstSegID string
-	for i := 0; i < 5; i++ {
+	for i := 0; i < 6; i++ { // Four approved, one hidden and one pending (excluded from sync).
 		seg, err := upStore.InsertSegment(context.Background(), store.Segment{
 			Fingerprint: fp, DurationMs: 600_000,
 			StartMs: int64(10_000 + i*5_000), EndMs: int64(12_000 + i*5_000),
@@ -44,8 +44,12 @@ func TestSyncMirrorEndToEndMultiPage(t *testing.T) {
 		if i == 0 {
 			firstSegID = seg.ID
 		}
-		if i < 4 {
-			if _, err := upStore.SetStatus(context.Background(), seg.ID, "mod", store.StatusApproved, "ok", 0); err != nil {
+		if i < 5 {
+			status := store.StatusApproved
+			if i == 4 {
+				status = store.StatusHidden
+			}
+			if _, err := upStore.SetStatus(context.Background(), seg.ID, "mod", status, "ok", 0); err != nil {
 				t.Fatal(err)
 			}
 		}

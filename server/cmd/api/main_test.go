@@ -35,7 +35,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 		t.Fatalf("defaults = %+v", c)
 	}
 	o := c.API
-	if o.CORSOrigin != "*" || o.IPWritesPerMinute != 30 || o.KeyWritesPerMinute != 30 || o.HideQuorum != 3 ||
+	if o.SubmissionPolicy != "open" || o.CORSOrigin != "*" || o.IPWritesPerMinute != 30 || o.KeyWritesPerMinute != 30 || o.HideQuorum != 3 ||
 		len(o.TrustedProxies) != 0 || len(c.ModeratorIDs) != 0 {
 		t.Fatalf("api defaults = %+v", o)
 	}
@@ -48,6 +48,7 @@ func TestLoadConfigReadsEveryVariable(t *testing.T) {
 		"CLEANYFIN_ADDR":               "127.0.0.1:9000",
 		"CLEANYFIN_DB":                 "/data/x.db",
 		"CLEANYFIN_CORS_ORIGIN":        " https://pwa.example ",
+		"CLEANYFIN_SUBMISSION_POLICY":  "verified",
 		"CLEANYFIN_READ_ONLY":          "true",
 		"CLEANYFIN_MAX_DB_BYTES":       "5000000",
 		"CLEANYFIN_WRITE_RATE_PER_IP":  "10",
@@ -62,7 +63,7 @@ func TestLoadConfigReadsEveryVariable(t *testing.T) {
 	if c.Addr != "127.0.0.1:9000" || c.DBPath != "/data/x.db" || c.MaxDBBytes != 5_000_000 {
 		t.Fatalf("config = %+v", c)
 	}
-	if c.API.CORSOrigin != "https://pwa.example" || !c.API.ReadOnly || c.API.IPWritesPerMinute != 10 || c.API.KeyWritesPerMinute != 0 || c.API.HideQuorum != 1 {
+	if c.API.SubmissionPolicy != "verified" || c.API.CORSOrigin != "https://pwa.example" || !c.API.ReadOnly || c.API.IPWritesPerMinute != 10 || c.API.KeyWritesPerMinute != 0 || c.API.HideQuorum != 1 {
 		t.Fatalf("api options = %+v", c.API)
 	}
 	if len(c.API.TrustedProxies) != 2 || c.API.TrustedProxies[1].String() != "172.16.0.1/32" {
@@ -78,6 +79,7 @@ func TestLoadConfigReadsEveryVariable(t *testing.T) {
 func TestLoadConfigRejectsMalformedValues(t *testing.T) {
 	for _, c := range []struct{ name, value string }{
 		{"CLEANYFIN_READ_ONLY", "maybe"},
+		{"CLEANYFIN_SUBMISSION_POLICY", "public"},
 		{"CLEANYFIN_MAX_DB_BYTES", "1GB"},
 		{"CLEANYFIN_MAX_DB_BYTES", "-1"},
 		{"CLEANYFIN_WRITE_RATE_PER_IP", "thirty"},

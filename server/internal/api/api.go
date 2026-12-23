@@ -3,7 +3,7 @@
 // Routing uses Go 1.22+ net/http method+wildcard patterns — no third-party
 // router needed (tech-stack: keep the dependency tree tiny).
 //
-// Reads are public. Every write is signed (package signing): the caller's
+// Reads except the moderator audit log are public. Every write is signed (package signing): the caller's
 // identity is its Ed25519 key, never a string in the body. Writes are rate
 // limited per client address and per key, and bounded by the store's size
 // guard. Lookups serve approved segments only unless ?includePending=true; the
@@ -46,6 +46,8 @@ const (
 // Options configure the API. Start from DefaultOptions; a zero rate or quorum
 // means "off", not "default".
 type Options struct {
+	// SubmissionPolicy is "open" (default) or "verified" for invite-only submissions.
+	SubmissionPolicy string
 	// CORSOrigin is sent as Access-Control-Allow-Origin. "" means "*".
 	CORSOrigin string
 	// IPWritesPerMinute and KeyWritesPerMinute bound signed writes per client
@@ -54,6 +56,11 @@ type Options struct {
 	// are refused while other clients have exhausted their address's budget).
 	IPWritesPerMinute  int
 	KeyWritesPerMinute int
+	// NewKeyRowsPerMinute bounds total segment rows accepted per minute per
+	// client address (and 2x per IPv6 /48 allocation) from TrustNew keys,
+	// preventing batch endpoints from bypassing address-level volume limits
+	// via throwaway keys. Defaults to 200 when IPWritesPerMinute > 0.
+	NewKeyRowsPerMinute int
 	// HideQuorum is how many distinct verified keys must be downvoting an
 	// approved segment before a moderator may take it down. 0 waives it.
 	HideQuorum int
@@ -73,23 +80,28 @@ type Options struct {
 // DefaultOptions are the production defaults.
 func DefaultOptions() Options {
 	return Options{
-		CORSOrigin:         "*",
-		IPWritesPerMinute:  30,
-		KeyWritesPerMinute: 30,
-		HideQuorum:         3,
-		SignatureMaxSkew:   signing.DefaultMaxSkew,
-		MaxTrackedClients:  100_000,
+		SubmissionPolicy:    "open",
+		CORSOrigin:          "*",
+		IPWritesPerMinute:   30,
+		KeyWritesPerMinute:  30,
+		NewKeyRowsPerMinute: 200,
+		HideQuorum:          3,
+		SignatureMaxSkew:    signing.DefaultMaxSkew,
+		MaxTrackedClients:   100_000,
 	}
 }
 
 // API holds the handler state.
 type API struct {
-	st       *store.Store
-	log      *slog.Logger
-	opts     Options
-	ipLimit  *ratelimit.Limiter
-	keyLimit *ratelimit.Limiter
-	replay   *signing.ReplayCache
+	st                  *store.Store
+	log                 *slog.Logger
+	opts                Options
+	ipLimit             *ratelimit.Limiter
+	allocationLimit     *ratelimit.Limiter
+	keyLimit            *ratelimit.Limiter
+	newKeyIPRowLimit    *ratelimit.Limiter
+	newKeyAllocRowLimit *ratelimit.Limiter
+	replay              *signing.ReplayCache
 }
 
 // New returns the HTTP handler for the cleanyfin API.
@@ -106,13 +118,22 @@ func New(st *store.Store, log *slog.Logger, opts Options) http.Handler {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	rowLimit := opts.NewKeyRowsPerMinute
+	if opts.IPWritesPerMinute <= 0 {
+		rowLimit = 0
+	} else if rowLimit <= 0 {
+		rowLimit = 200
+	}
 	a := &API{
-		st:       st,
-		log:      log,
-		opts:     opts,
-		ipLimit:  ratelimit.New(opts.IPWritesPerMinute, opts.MaxTrackedClients, opts.Now),
-		keyLimit: ratelimit.New(opts.KeyWritesPerMinute, opts.MaxTrackedClients, opts.Now),
-		replay:   signing.NewReplayCache(opts.MaxTrackedClients),
+		st:                  st,
+		log:                 log,
+		opts:                opts,
+		allocationLimit:     ratelimit.New(4*opts.IPWritesPerMinute, opts.MaxTrackedClients, opts.Now),
+		ipLimit:             ratelimit.New(opts.IPWritesPerMinute, opts.MaxTrackedClients, opts.Now),
+		keyLimit:            ratelimit.New(opts.KeyWritesPerMinute, opts.MaxTrackedClients, opts.Now),
+		newKeyIPRowLimit:    ratelimit.New(rowLimit, opts.MaxTrackedClients, opts.Now),
+		newKeyAllocRowLimit: ratelimit.New(2*rowLimit, opts.MaxTrackedClients, opts.Now),
+		replay:              signing.NewReplayCache(opts.MaxTrackedClients),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", a.health)                                  // liveness
@@ -128,6 +149,10 @@ func New(st *store.Store, log *slog.Logger, opts Options) http.Handler {
 	mux.HandleFunc("GET /api/v1/curators/dump", a.dumpCurators)
 	mux.HandleFunc("GET /api/v1/curators/endorsements/dump", a.dumpCuratorEndorsements)
 	mux.HandleFunc("GET /api/v1/curators/{ref}", a.getCurator)
+	mux.HandleFunc("POST /api/v1/segments/batch", a.writeGuard(a.postBatch))
+	mux.HandleFunc("POST /api/v1/releases/{fingerprint}/status", a.writeGuard(a.postReleaseStatus))
+	mux.HandleFunc("POST /api/v1/takedowns", a.writeGuard(a.postTakedown))
+	mux.HandleFunc("GET /api/v1/moderation/log", a.getModerationLog)
 	mux.HandleFunc("POST /api/v1/segments", a.writeGuard(a.postSegment))            // signed: submit (lands pending; idempotent)
 	mux.HandleFunc("POST /api/v1/segments/{id}/vote", a.writeGuard(a.postVote))     // signed: up/down vote
 	mux.HandleFunc("POST /api/v1/segments/{id}/status", a.writeGuard(a.postStatus)) // signed, moderator: pending|approved|hidden
@@ -395,26 +420,47 @@ func (a *API) dump(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = min(n, store.MaxDumpPageSize)
 	}
-	segs, next, err := a.st.DumpPage(r.Context(), cursor, limit)
+	publishedOnly := false
+	if v := q.Get("publishedOnly"); v != "" {
+		var err error
+		publishedOnly, err = strconv.ParseBool(v)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "publishedOnly must be true or false")
+			return
+		}
+	}
+	segs, next, err := a.st.DumpSegments(r.Context(), cursor, limit, publishedOnly)
 	if err != nil {
 		a.log.Error("dump", "err", err)
 		writeErr(w, http.StatusInternalServerError, "dump failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	page := map[string]any{
 		"generatedAtUnix": a.opts.Now().Unix(),
 		"count":           len(segs),
 		"limit":           limit,
 		"nextCursor":      next, // "" on the last page
 		"segments":        segs,
-	})
+	}
+	if publishedOnly && cursor == "" && len(segs) == 0 {
+		confirmed, err := a.st.EmptyDumpConfirmed(r.Context())
+		if err != nil {
+			a.writeStoreErr(w, "check empty dump", err)
+			return
+		}
+		page["emptyConfirmed"] = confirmed
+		page["takedownsApplied"] = confirmed
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 
 // caller is an authenticated writer.
 type caller struct {
-	id    string // signing.KeyID of the request key
-	trust string
-	body  []byte
+	id         string // signing.KeyID of the request key
+	trust      string
+	client     string
+	allocation string
+	body       []byte
 }
 
 // authorizeWrite is the gate in front of every write. In order: per-address
@@ -424,10 +470,17 @@ type caller struct {
 // limit. It writes the error response itself and returns ok=false when the
 // request must stop.
 func (a *API) authorizeWrite(w http.ResponseWriter, r *http.Request, maxBody int64) (caller, bool) {
-	client := clientKey(r, a.opts.TrustedProxies)
+	client, allocation := clientKeys(r, a.opts.TrustedProxies)
 	if ok, wait := a.ipLimit.Allow(client); !ok {
 		tooMany(w, wait, "too many write requests from this address")
 		return caller{}, false
+	}
+	if allocation != "" {
+		if ok, wait := a.allocationLimit.Allow(allocation); !ok {
+			a.ipLimit.Refund(client)
+			tooMany(w, wait, "too many write requests from this IPv6 /48 allocation")
+			return caller{}, false
+		}
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 	if err != nil {
@@ -466,11 +519,14 @@ func (a *API) authorizeWrite(w http.ResponseWriter, r *http.Request, maxBody int
 	}
 	if trust == store.TrustModerator {
 		a.ipLimit.Refund(client)
+		if allocation != "" {
+			a.allocationLimit.Refund(allocation)
+		}
 	} else if ok, wait := a.keyLimit.Allow(v.KeyID); !ok {
 		tooMany(w, wait, "too many write requests from this key")
 		return caller{}, false
 	}
-	return caller{id: v.KeyID, trust: trust, body: body}, true
+	return caller{id: v.KeyID, trust: trust, client: client, allocation: allocation, body: body}, true
 }
 
 func unauthorized(w http.ResponseWriter, msg string) {
@@ -566,37 +622,6 @@ func validateSubmission(req submitRequest, keyID string) string {
 	return checkClaimedSubmitter(req.SubmitterID, keyID)
 }
 
-func (a *API) postSegment(w http.ResponseWriter, r *http.Request) {
-	c, ok := a.authorizeWrite(w, r, maxSubmitBody)
-	if !ok {
-		return
-	}
-	var req submitRequest
-	if err := decodeStrict(c.body, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
-		return
-	}
-	if msg := validateSubmission(req, c.id); msg != "" {
-		writeErr(w, http.StatusBadRequest, msg)
-		return
-	}
-	seg, created, err := a.st.InsertSegmentIdempotent(r.Context(), store.Segment{
-		Fingerprint: req.Fingerprint, DurationMs: req.DurationMs,
-		StartMs: req.StartMs, EndMs: req.EndMs, Category: req.Category,
-		Severity: req.Severity, Action: req.Action, SubmitterID: c.id,
-	})
-	if err != nil {
-		a.writeStoreErr(w, "insert segment", err)
-		return
-	}
-	if !created {
-		w.Header().Set("X-Cleanyfin-Deduplicated", "true")
-		writeJSON(w, http.StatusOK, seg)
-		return
-	}
-	writeJSON(w, http.StatusCreated, seg)
-}
-
 type voteRequest struct {
 	Value int `json:"value"` // +1 or -1
 	// SubmitterID is optional; if sent it must equal the signing key's id.
@@ -639,7 +664,7 @@ type statusRequest struct {
 	Reason string `json:"reason"`
 }
 
-// postStatus is the only way a segment's status changes. Moderators only.
+// postStatus changes one segment. Moderators only.
 func (a *API) postStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	c, ok := a.authorizeWrite(w, r, maxModerateBody)
@@ -668,16 +693,6 @@ func (a *API) postStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	seg, err := a.st.SetStatus(r.Context(), id, c.id, req.Status, req.Reason, a.opts.HideQuorum)
-	var qe *store.QuorumError
-	if errors.As(err, &qe) {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"error":             "an approved segment can only be taken down after enough verified voters downvote it",
-			"quorum":            qe.Required,
-			"verifiedDownvotes": qe.VerifiedDownvotes,
-			"verifiedUpvotes":   qe.VerifiedUpvotes,
-		})
-		return
-	}
 	if err != nil {
 		a.writeStoreErr(w, "set status", err)
 		return
@@ -735,11 +750,23 @@ func (a *API) postTrust(w http.ResponseWriter, r *http.Request) {
 
 // writeStoreErr maps store errors to HTTP responses.
 func (a *API) writeStoreErr(w http.ResponseWriter, op string, err error) {
+	var qe *store.QuorumError
+	if errors.As(err, &qe) {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":             "an approved segment can only be taken down after enough verified voters downvote it",
+			"quorum":            qe.Required,
+			"verifiedDownvotes": qe.VerifiedDownvotes,
+			"verifiedUpvotes":   qe.VerifiedUpvotes,
+		})
+		return
+	}
+	if status, code, message := submissionErrorDetail(err); status != 0 {
+		writeErrCode(w, status, code, message)
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "segment not found")
-	case errors.Is(err, store.ErrStorageFull):
-		writeErr(w, http.StatusInsufficientStorage, "hub storage limit reached; new submissions and votes are paused")
 	case errors.Is(err, store.ErrModeratorManaged):
 		writeErr(w, http.StatusConflict, "moderator trust is managed by CLEANYFIN_MODERATOR_KEYS")
 	default:
