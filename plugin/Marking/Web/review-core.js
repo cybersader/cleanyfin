@@ -1,6 +1,7 @@
 // Pure helpers for the review page, kept free of the DOM so they can be checked on their own.
 
 export const STANDARD_NOTE = 'Standard browser timing (not frame-qualified for zero-leak cuts; ready for best-effort Jellyfin skip segments).';
+export const MAX_AUDIO_PREVIEW_MS = 15_000;
 
 /** "ss", "mm:ss", "hh:mm:ss", each with an optional ".mmm": whole source milliseconds, or null. */
 export function parseTime(text) {
@@ -16,6 +17,84 @@ export function captureBracket(c) {
   return c.kind === 'span' && c.endAtMs != null
     ? [Math.max(0, c.atMs), Math.max(0, c.endAtMs)]
     : [Math.max(0, c.atMs - 2000), Math.max(0, c.atMs + 2000)];
+}
+
+/** True when a subtitle suggestion carries R10 context-check flags (homograph, SDH bracket, or speaker prefix match). */
+export function needsContextCheck(flags) {
+  return Array.isArray(flags) && (flags.includes('homograph') || flags.includes('sdh') || flags.includes('speaker-prefix'));
+}
+
+/** True when a mark originated from an external filter import and is blocked from Hub CC0 sharing. */
+export function isExternalImportMark(m) {
+  if (!m) return false;
+  if (m.externalImport === true) return true;
+  const license = m.provenance?.license;
+  if (license === 'external-import') return true;
+  return license === 'household-private' && String(m.provenance?.method ?? '').startsWith('import:');
+}
+
+/** True strictly while currentMs falls inside [inMs, outMs) and simulated mute preview is active. */
+export function shouldSimulateMute(currentMs, inMs, outMs, previewMuteEnabled) {
+  if (!previewMuteEnabled) return false;
+  if (!Number.isFinite(currentMs) || !Number.isFinite(inMs) || !Number.isFinite(outMs)) return false;
+  if (outMs <= inMs) return false;
+  return currentMs >= inMs && currentMs < outMs;
+}
+
+export function effectiveMuted(userMuted, simulatedMute) {
+  return Boolean(userMuted || simulatedMute);
+}
+
+/**
+ * Computes a bounded audition clip window [max(0, inMs - 2000), outMs + 1000] clamped to durationMs
+ * and the server's 15-second ceiling so /audio-preview always succeeds cleanly.
+ */
+export function auditionWindow(inMs, outMs, durationMs = null, maxSpanMs = MAX_AUDIO_PREVIEW_MS) {
+  if (!Number.isFinite(inMs) || !Number.isFinite(outMs) || outMs <= inMs) return null;
+  const maxDur = Number.isFinite(durationMs) && durationMs > 0 ? Math.round(durationMs) : null;
+  let start = Math.max(0, Math.round(inMs) - 2000);
+  let end = Math.round(outMs) + 1000;
+  if (maxDur != null) {
+    start = Math.min(start, Math.max(0, maxDur - 1));
+    end = Math.min(end, maxDur);
+  }
+  if (end - start > maxSpanMs) {
+    end = start + maxSpanMs;
+    if (maxDur != null) end = Math.min(end, maxDur);
+  }
+  if (end <= start) return null;
+  return [start, end];
+}
+
+/** Triage progress counters for the current item's mark list. */
+export function triageStats(marks) {
+  const list = Array.isArray(marks) ? marks : [];
+  const total = list.length;
+  const reviewed = list.filter((m) => m.state !== 'proposed').length;
+  const proposed = total - reviewed;
+  return { total, reviewed, proposed };
+}
+
+/** Steps forward (+1) or backward (-1) through the mark queue, returning the target mark ref or null. */
+export function nextMarkInQueue(marks, currentRef, delta) {
+  const list = Array.isArray(marks) ? marks : [];
+  if (list.length === 0) return null;
+  const idx = currentRef ? list.findIndex((m) => m.ref === currentRef) : -1;
+  if (idx < 0) return delta >= 0 ? list[0].ref : list[list.length - 1].ref;
+  const next = (idx + (delta >= 0 ? 1 : -1) + list.length) % list.length;
+  return list[next].ref;
+}
+
+/** Finds the next unreviewed (proposed) mark after afterRef, wrapping once around the queue. */
+export function nextUnreviewedMark(marks, afterRef) {
+  const list = Array.isArray(marks) ? marks : [];
+  if (list.length === 0) return null;
+  const idx = afterRef ? list.findIndex((m) => m.ref === afterRef) : -1;
+  for (let offset = 1; offset <= list.length; offset++) {
+    const candidate = list[(idx + offset + list.length) % list.length];
+    if (candidate.ref !== afterRef && candidate.state === 'proposed') return candidate.ref;
+  }
+  return null;
 }
 
 const PLURAL = { Commercial: 'Commercials', Intro: 'Intros', Outro: 'Outros', Preview: 'Previews', Recap: 'Recaps' };

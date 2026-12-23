@@ -1,6 +1,8 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -9,6 +11,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
 using Cleanyfin.Delivery;
 using Cleanyfin.Marking;
@@ -43,12 +46,19 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     IMediaSegmentManager? segments = null, ILogger<MarkingController>? logger = null,
     ISubtitleEncoder? subtitleEncoder = null, IHttpClientFactory? httpClientFactory = null,
     HubSigningKeys? signingKeys = null, ISessionManager? sessionManager = null,
-    TvHandoffStore? handoffStore = null) : ControllerBase
+    TvHandoffStore? handoffStore = null, IMediaEncoder? mediaEncoder = null) : ControllerBase
 {
+    internal const long MaxAudioPreviewMs = 15_000;
+    private const int MaxAudioPreviewBytes = 2 * 1024 * 1024;
+    private static readonly SemaphoreSlim AudioPreviewSlots = new(2);
+
     internal Func<PluginConfiguration?>? ConfigurationOverride { get; init; }
     internal Func<DateTimeOffset>? ClockOverride { get; init; }
     internal Func<string>? NonceOverride { get; init; }
+    internal Func<string, long, long, CancellationToken, Task<Stream?>>? AudioPreviewProviderOverride { get; init; }
+    internal Func<string, Guid, (Video? Video, Governance Governance)>? AudioPreviewAccessOverride { get; init; }
     private const int MaxBody = 64 * 1024;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(Guid UserId, string HubUrl, string Fingerprint), HashSet<HubShare.SegmentKey>> ConfirmedHubShares = new();
     private static readonly string[] VersionedAssetResources =
     [
         "marking.css",
@@ -129,7 +139,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         h["X-Content-Type-Options"] = "nosniff";
         h["Referrer-Policy"] = "no-referrer";
         h["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
-            "media-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+            "media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
         return File(bytes, type);
     }
 
@@ -532,6 +542,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                     ["endMs"] = sug.EndMs,
                     ["severity"] = sug.Severity,
                     ["matchedTerms"] = new JsonArray(sug.MatchedTerms.Select(t => (JsonNode)t!).ToArray()),
+                    ["flags"] = new JsonArray((sug.Flags.IsDefault ? ImmutableArray<string>.Empty : sug.Flags).Select(f => (JsonNode)f!).ToArray()),
                     ["previewText"] = sug.PreviewText,
                     ["alreadyCovered"] = sug.AlreadyCovered,
                 });
@@ -708,11 +719,12 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                 foreach (var edit in parsed.Value.Marks)
                 {
                     var markRef = "mark:" + Guid.NewGuid().ToString("N");
-                    var made = s.Service.ProposeFromImport(markRef, binding.BindingRev, edit, method, s.Actor);
+                    var made = s.Service.ProposeFromImport(markRef, binding.BindingRev, edit, method, s.Actor, parsed.Value.Origin);
                     if (!made.Accepted)
                         return Refuse(made.Reason!.Value);
                     var node = JsonNode.Parse(MarkingDocuments.WriteMark(made.Value!))!.AsObject();
                     node["fileChanged"] = false;
+                    node["externalImport"] = HubShare.IsExternalImport(made.Value!, s.Store);
                     created.Add(node);
                 }
                 return Json(new JsonObject { ["count"] = created.Count, ["marks"] = created }, 201);
@@ -783,6 +795,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                     var node = JsonNode.Parse(MarkingDocuments.WriteMark(m))!.AsObject();
                     // Marks stay with the exact file they were made on. A changed file is shown, never carried over.
                     node["fileChanged"] = binding == null || m.BindingRev != binding.BindingRev;
+                    node["externalImport"] = HubShare.IsExternalImport(m, s.Store);
                     marks.Add(node);
                 }
             return Json(new JsonObject
@@ -828,7 +841,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             var made = request.Exact is { } exact
                 ? s.Service.PlaceFromCapture(request.CaptureRef, markRef, binding.BindingRev, exact, s.Actor)
                 : s.Service.CaptureToDraftMark(request.CaptureRef, markRef, binding.BindingRev, s.Actor);
-            return made.Accepted ? MarkJson(made.Value!, binding, 201) : Refuse(made.Reason!.Value);
+            return made.Accepted ? MarkJson(made.Value!, binding, s.Store, 201) : Refuse(made.Reason!.Value);
         });
     });
 
@@ -842,7 +855,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         return OnMark(h, user, markRef, s =>
         {
             var edited = s.Service.Edit(markRef, parsed.Value!.Rev, parsed.Value.Edit, s.Actor);
-            return edited.Accepted ? MarkJson(edited.Value!, null) : Refuse(edited.Reason!.Value);
+            return edited.Accepted ? MarkJson(edited.Value!, null, s.Store) : Refuse(edited.Reason!.Value);
         });
     });
 
@@ -935,8 +948,10 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     /// </summary>
     [HttpPost("items/{itemId}/share-hub")]
     public async Task<IActionResult> ShareHub(string itemId) =>
-        await ActAsync(await Body(), async (h, user, _) =>
+        await ActAsync(await Body(), async (h, user, body) =>
         {
+            if (!HasCc0Confirmation(body))
+                return Refuse("Cc0ConfirmationRequired", 400);
             var apiBase = ConfiguredHubUrl();
             if (apiBase.Length == 0)
                 return Refuse("HubNotConfigured", 409);
@@ -944,16 +959,25 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                 return Refuse("UnknownItem", 404);
             var binding = h.Bind(video);
             Mark[] accepted = [];
+            int excludedExternal = 0;
             var permitted = h.Use(user, s =>
             {
-                var selected = HubShare.SelectShareableMarks(s.Governance, s.Actor, binding.BindingRev, s.Store.LatestMarks());
+                var selected = HubShare.SelectShareableMarks(s.Governance, s.Actor, binding.BindingRev, s.Store.LatestMarks(), s.Store);
                 accepted = selected.Marks;
+                excludedExternal = selected.ExcludedExternal;
                 return selected.Permitted;
             });
             if (!permitted)
                 return Refuse(MarkingRefusal.NotPermitted);
             if (accepted.Length == 0)
+            {
+                if (excludedExternal > 0)
+                {
+                    Response.Headers["X-Cleanyfin-Refusal"] = "NothingToShare";
+                    return Json(new JsonObject { ["refusal"] = "NothingToShare", ["excludedExternal"] = excludedExternal }, 409);
+                }
                 return Refuse("NothingToShare", 409);
+            }
 
             HubSigningKey? key = null;
             if (signingKeys is not null)
@@ -968,6 +992,14 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             if (durationMs <= 0)
                 return Refuse("UnknownDuration", 409);
             var fingerprint = Moviehash.Fingerprint(video.Path, video.Id);
+            var cacheKey = (user, apiBase, fingerprint);
+            if (ConfirmedHubShares.Count > 512 && !ConfirmedHubShares.ContainsKey(cacheKey))
+                ConfirmedHubShares.Clear();
+            var sharedSet = ConfirmedHubShares.GetOrAdd(cacheKey, _ => []);
+            HashSet<HubShare.SegmentKey> workingConfirmed;
+            lock (sharedSet)
+                workingConfirmed = new HashSet<HubShare.SegmentKey>(sharedSet);
+
             var client = httpClientFactory.CreateClient(NamedClient.Default);
             var shared = await HubShare.ShareAsync(
                 client,
@@ -978,9 +1010,13 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                 accepted,
                 ClockOverride ?? (() => DateTimeOffset.UtcNow),
                 NonceOverride ?? HubRequestSigning.NewNonce,
-                HttpContext.RequestAborted).ConfigureAwait(false);
+                HttpContext.RequestAborted,
+                confirmedKeys: workingConfirmed).ConfigureAwait(false);
 
-            return Json(new JsonObject
+            lock (sharedSet)
+                sharedSet.UnionWith(workingConfirmed);
+
+            var replyObj = new JsonObject
             {
                 ["keyId"] = shared.KeyId,
                 ["fingerprint"] = shared.Fingerprint,
@@ -988,9 +1024,30 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                 ["alreadyShared"] = shared.AlreadyShared,
                 ["skipped"] = shared.Skipped,
                 ["failed"] = shared.Failed,
+                ["excludedExternal"] = excludedExternal + shared.ExcludedExternal,
                 ["stoppedReason"] = shared.StoppedReason,
-            });
+            };
+            if (!string.IsNullOrEmpty(shared.RejectionSummary))
+                replyObj["rejectionSummary"] = shared.RejectionSummary;
+            return Json(replyObj);
         });
+
+    private static bool HasCc0Confirmation(byte[] body)
+    {
+        if (body.Length == 0)
+            return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return false;
+            return doc.RootElement.TryGetProperty("cc0", out var el) && el.ValueKind == JsonValueKind.True;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
 
     // The production resolver always goes through Visible and the current household governance. No Hub
     // request, media read or key creation happens inside the household lock.
@@ -1127,6 +1184,230 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             });
         });
 
+    /// <summary>
+    /// Streams a bounded, browser-safe 24 kHz mono PCM WAV clip (up to 15 seconds) directly from Jellyfin's FFmpeg
+    /// stdout with zero temporary files on disk, so reviewers can audition audio even on MKV/HEVC/AC-3 files that
+    /// browsers cannot natively decode.
+    /// </summary>
+    [HttpGet("items/{itemId}/audio-preview")]
+    public Task<IActionResult> AudioPreview(string itemId, [FromQuery] long? startMs = null, [FromQuery] long? endMs = null) =>
+        ActAsync([], async (h, user, _) =>
+        {
+            Video? video;
+            bool mayMark;
+            if (AudioPreviewAccessOverride is { } resolve)
+            {
+                var (v, gov) = resolve(itemId, user);
+                video = v;
+                mayMark = gov.MayMark(HouseholdMarking.UserRef(user));
+            }
+            else
+            {
+                video = h.Visible(itemId, user);
+                mayMark = h.Use(user, s => s.Governance.MayMark(s.Actor));
+            }
+
+            if (!mayMark)
+                return Refuse(MarkingRefusal.NotPermitted);
+            if (startMs is null || endMs is null || startMs < 0 || endMs <= startMs || (endMs.Value - startMs.Value) > MaxAudioPreviewMs)
+                return Refuse("InvalidSpan", 400);
+            if (video is null || string.IsNullOrWhiteSpace(video.Path))
+                return Refuse("UnknownItem", 404);
+
+            long effectiveEndMs = endMs.Value;
+            if (video.RunTimeTicks is > 0)
+            {
+                long runtimeMs = video.RunTimeTicks.Value / TimeSpan.TicksPerMillisecond;
+                if (startMs.Value >= runtimeMs)
+                    return Refuse("InvalidSpan", 400);
+                effectiveEndMs = Math.Min(effectiveEndMs, runtimeMs);
+                if (effectiveEndMs <= startMs.Value)
+                    return Refuse("InvalidSpan", 400);
+            }
+
+            Stream? audioStream;
+            if (AudioPreviewProviderOverride is { } provider)
+            {
+                audioStream = await provider(video.Path, startMs.Value, effectiveEndMs, HttpContext.RequestAborted).ConfigureAwait(false);
+                if (audioStream is null)
+                    return Refuse("AudioPreviewUnavailable", 502);
+            }
+            else
+            {
+                if (!Path.IsPathFullyQualified(video.Path) || video.Path.Any(char.IsControl) || !System.IO.File.Exists(video.Path))
+                    return Refuse("UnknownItem", 404);
+                var encoder = mediaEncoder ?? HttpContext.RequestServices?.GetService(typeof(IMediaEncoder)) as IMediaEncoder;
+                var ffmpegPath = encoder?.EncoderPath?.Trim();
+                bool validFfmpeg = !string.IsNullOrWhiteSpace(ffmpegPath) && !ffmpegPath.Any(char.IsControl) &&
+                    (Path.IsPathFullyQualified(ffmpegPath) ||
+                     string.Equals(ffmpegPath, "ffmpeg", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(ffmpegPath, "ffmpeg.exe", StringComparison.OrdinalIgnoreCase));
+                if (!validFfmpeg)
+                    return Refuse("AudioPreviewUnavailable", 503);
+                audioStream = await RenderAudioPreviewWavAsync(ffmpegPath!, video.Path, startMs.Value, effectiveEndMs, HttpContext.RequestAborted).ConfigureAwait(false);
+                if (audioStream is null)
+                    return Refuse("AudioPreviewFailed", 502);
+            }
+
+            Response.Headers.CacheControl = "no-store";
+            Response.Headers["X-Content-Type-Options"] = "nosniff";
+            return File(audioStream, "audio/wav");
+        });
+
+    internal static IReadOnlyList<string> BuildAudioPreviewArguments(string path, long startMs, long endMs)
+    {
+        const long HybridLeadMs = 5_000;
+        long preSeekMs = startMs > HybridLeadMs ? startMs - HybridLeadMs : 0;
+        long remSeekMs = startMs - preSeekMs;
+        long durationMs = endMs - startMs;
+
+        var args = new List<string>(20)
+        {
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel", "error",
+        };
+        if (preSeekMs > 0)
+        {
+            args.Add("-ss");
+            args.Add(FormatFfmpegSeconds(preSeekMs));
+        }
+        args.Add("-protocol_whitelist");
+        args.Add("file");
+        args.Add("-i");
+        args.Add("file:" + path);
+        if (remSeekMs > 0)
+        {
+            args.Add("-ss");
+            args.Add(FormatFfmpegSeconds(remSeekMs));
+        }
+        args.Add("-t");
+        args.Add(FormatFfmpegSeconds(durationMs));
+        args.Add("-vn");
+        args.Add("-sn");
+        args.Add("-dn");
+        args.Add("-ac");
+        args.Add("1");
+        args.Add("-ar");
+        args.Add("24000");
+        args.Add("-f");
+        args.Add("wav");
+        args.Add("pipe:1");
+        return args;
+    }
+
+    internal static void PatchWavHeaderSizes(byte[] wav)
+    {
+        if (wav.Length < 44)
+            return;
+        if (wav[0] != (byte)'R' || wav[1] != (byte)'I' || wav[2] != (byte)'F' || wav[3] != (byte)'F' ||
+            wav[8] != (byte)'W' || wav[9] != (byte)'A' || wav[10] != (byte)'V' || wav[11] != (byte)'E')
+            return;
+        BinaryPrimitives.WriteUInt32LittleEndian(wav.AsSpan(4, 4), (uint)(wav.Length - 8));
+        int pos = 12;
+        while (pos + 8 <= wav.Length)
+        {
+            bool isData = wav[pos] == (byte)'d' && wav[pos + 1] == (byte)'a' && wav[pos + 2] == (byte)'t' && wav[pos + 3] == (byte)'a';
+            if (isData)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(wav.AsSpan(pos + 4, 4), (uint)(wav.Length - (pos + 8)));
+                return;
+            }
+            uint chunkSize = BinaryPrimitives.ReadUInt32LittleEndian(wav.AsSpan(pos + 4, 4));
+            if (chunkSize == uint.MaxValue)
+                return;
+            long next = (long)pos + 8L + chunkSize + (chunkSize & 1U);
+            if (next <= pos || next > wav.Length)
+                return;
+            pos = (int)next;
+        }
+    }
+
+    private static string FormatFfmpegSeconds(long ms) =>
+        (ms / 1000.0).ToString("0.###", CultureInfo.InvariantCulture);
+
+    private static async Task<Stream?> RenderAudioPreviewWavAsync(string ffmpegPath, string mediaPath, long startMs, long endMs,
+        CancellationToken cancellationToken)
+    {
+        if (!await AudioPreviewSlots.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false))
+            return null;
+        try
+        {
+            var info = new ProcessStartInfo(ffmpegPath)
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            foreach (var arg in BuildAudioPreviewArguments(mediaPath, startMs, endMs))
+                info.ArgumentList.Add(arg);
+
+            using var process = Process.Start(info);
+            if (process is null)
+                return null;
+
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(TimeSpan.FromSeconds(15));
+            using var output = new MemoryStream();
+            var stderrDrain = process.StandardError.ReadToEndAsync(cts.Token);
+            try
+            {
+                var buffer = new byte[16 * 1024];
+                int read;
+                while ((read = await process.StandardOutput.BaseStream.ReadAsync(buffer, cts.Token).ConfigureAwait(false)) > 0)
+                {
+                    if (output.Length + read > MaxAudioPreviewBytes)
+                        return null;
+                    output.Write(buffer, 0, read);
+                }
+                await process.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+                await stderrDrain.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                KillQuietly(process);
+                throw;
+            }
+            catch (Exception)
+            {
+                KillQuietly(process);
+                return null;
+            }
+            finally
+            {
+                if (!process.HasExited)
+                    KillQuietly(process);
+            }
+
+            if (process.ExitCode != 0 || output.Length < 44)
+                return null;
+            var bytes = output.ToArray();
+            PatchWavHeaderSizes(bytes);
+            return new MemoryStream(bytes, writable: false);
+        }
+        finally
+        {
+            AudioPreviewSlots.Release();
+        }
+    }
+
+    private static void KillQuietly(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                process.WaitForExit(1000);
+            }
+        }
+        catch (Exception)
+        {
+            // Ignore race if process already exited.
+        }
+    }
+
     /// <summary>The audit log's length and head digest, after verifying the whole chain and its recorded head.</summary>
     [HttpGet("audit")]
     public async Task<IActionResult> Audit() => await Act(null, (h, user) => h.Use(user, s =>
@@ -1203,11 +1484,12 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         return parts.Length == 3 && parts[0] == "bind" && GrantTable<Binding>.IsHandle(parts[1]) ? parts[1] : null;
     }
 
-    private IActionResult MarkJson(Mark m, SourceBinding? binding, int status = 200)
+    private IActionResult MarkJson(Mark m, SourceBinding? binding, IMarkingStore? store = null, int status = 200)
     {
         var node = JsonNode.Parse(MarkingDocuments.WriteMark(m))!.AsObject();
         if (binding != null)
             node["fileChanged"] = m.BindingRev != binding.BindingRev;
+        node["externalImport"] = HubShare.IsExternalImport(m, store);
         return Json(node, status);
     }
 

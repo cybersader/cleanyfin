@@ -237,6 +237,84 @@ public sealed class SubtitleProfanityTests
         Assert.Equal(2, okAccept.Value!.Marks.Length);
     }
 
+    [Fact]
+    public void StripsSpeakerPrefixesAndFlagsSdhBracketsAndWholeWordHomographs()
+    {
+        // Speaker prefixes at cue start or dialogue turns must never trigger false positives.
+        var speakerOnly = new[]
+        {
+            new SubtitleCue(1, 1_000, 3_000, "DICK: Look out!"),
+            new SubtitleCue(2, 4_000, 6_000, "- COCKNEY MAN: Blimey"),
+            new SubtitleCue(3, 7_000, 9_000, "DR. DICK (O.S.): Stay back."),
+            new SubtitleCue(4, 10_000, 12_000, "- DICK: Watch it! - COCKNEY MAN: Blimey"),
+        };
+        var speakerReport = ProfanityScanner.Scan(speakerOnly, minSeverity: 1, padMs: 0);
+        Assert.Empty(speakerReport.Suggestions);
+
+        // Genuine profanity after a speaker prefix matches only the spoken dialogue, keeping full preview text.
+        var spokenAfterSpeaker = ProfanityScanner.Scan([new SubtitleCue(1, 1_000, 3_000, "DICK: What the fuck!")], minSeverity: 1, padMs: 0);
+        var s = Assert.Single(spokenAfterSpeaker.Suggestions);
+        Assert.Equal("fuck", Assert.Single(s.MatchedTerms));
+        Assert.Empty(s.Flags);
+        Assert.Equal("DICK: What the fuck!", s.PreviewText);
+
+        // Non-homograph profanity before a colon ("Bullshit: you never called.") is preserved and flagged as speaker-prefix.
+        var profanityBeforeColon = ProfanityScanner.Scan([new SubtitleCue(1, 1_000, 3_000, "Bullshit: you never called.")], minSeverity: 2, padMs: 0);
+        var bs = Assert.Single(profanityBeforeColon.Suggestions);
+        Assert.Equal("bullshit", Assert.Single(bs.MatchedTerms));
+        Assert.Contains(ProfanityScanner.FlagSpeakerPrefix, bs.Flags);
+
+        // Persisted review flags round-trip through mark-v1 serialization without storing subtitle text.
+        var parsedWithFlags = MarkingRequests.ParseSubtitleMarks(Encoding.UTF8.GetBytes("""{"marks":[{"startMs":1000,"endMs":2000,"severity":2,"action":"skip","flags":["homograph","speaker-prefix"]}]}"""));
+        Assert.True(parsedWithFlags.Accepted);
+        var flagStore = new InMemoryMarkingStore();
+        var flagSvc = new MarkingService(flagStore, HouseholdGovernance(selfApproval: true), Taxonomy.Empty, new FixedClock(new DateTimeOffset(2026, 12, 23, 0, 0, 0, TimeSpan.Zero)));
+        var flaggedMark = flagSvc.ProposeFromSubtitle("mark:sub:flag1", BindingRev, parsedWithFlags.Value!.Marks[0], Reviewer);
+        Assert.True(flaggedMark.Accepted);
+        var reparsedFlagged = MarkingDocuments.ParseMark(MarkingDocuments.WriteMark(flaggedMark.Value!));
+        Assert.True(reparsedFlagged.Accepted);
+        Assert.Equal(["homograph", "speaker-prefix"], reparsedFlagged.Value!.Provenance.Flags.ToArray());
+
+        // SDH bracket matches are flagged "sdh" (and "homograph" when applicable), while spoken hits outside brackets are not flagged "sdh".
+        var sdhCues = new[]
+        {
+            new SubtitleCue(1, 1_000, 2_000, "[cock crowing]"),
+            new SubtitleCue(2, 3_000, 4_000, "(man shouts bullshit)"),
+            new SubtitleCue(3, 5_000, 6_000, "[sighs] What the fuck!"),
+        };
+        var sdhReport = ProfanityScanner.Scan(sdhCues, minSeverity: 1, padMs: 0);
+        Assert.Equal(3, sdhReport.Suggestions.Length);
+        Assert.Contains(ProfanityScanner.FlagSdh, sdhReport.Suggestions[0].Flags);
+        Assert.Contains(ProfanityScanner.FlagHomograph, sdhReport.Suggestions[0].Flags);
+        Assert.Equal(ProfanityScanner.FlagSdh, Assert.Single(sdhReport.Suggestions[1].Flags));
+        Assert.Empty(sdhReport.Suggestions[2].Flags);
+
+        // All six whole-word homographs are flagged "homograph", including "fag" under the slur rule.
+        var homographs = new[]
+        {
+            new SubtitleCue(1, 1_000, 2_000, "Hey Dick, come here."),
+            new SubtitleCue(2, 3_000, 4_000, "Cock the hammer now."),
+            new SubtitleCue(3, 5_000, 6_000, "To hell and back."),
+            new SubtitleCue(4, 7_000, 8_000, "He rode an ass into Jerusalem."),
+            new SubtitleCue(5, 9_000, 10_000, "Got a fag, mate?"),
+            new SubtitleCue(6, 11_000, 12_000, "Here pussy cat."),
+        };
+        var homoReport = ProfanityScanner.Scan(homographs, minSeverity: 1, padMs: 0);
+        Assert.Equal(6, homoReport.Suggestions.Length);
+        Assert.All(homoReport.Suggestions, sug => Assert.Contains(ProfanityScanner.FlagHomograph, sug.Flags));
+
+        // Unambiguous terms (e.g. dickhead, dumbass, faggot, fuck) do not get the homograph flag.
+        var unambiguous = new[]
+        {
+            new SubtitleCue(1, 1_000, 2_000, "Total dickhead move."),
+            new SubtitleCue(2, 3_000, 4_000, "What a dumbass."),
+            new SubtitleCue(3, 5_000, 6_000, "Stop fucking around."),
+        };
+        var unambReport = ProfanityScanner.Scan(unambiguous, minSeverity: 1, padMs: 0);
+        Assert.Equal(3, unambReport.Suggestions.Length);
+        Assert.All(unambReport.Suggestions, sug => Assert.Empty(sug.Flags));
+    }
+
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;

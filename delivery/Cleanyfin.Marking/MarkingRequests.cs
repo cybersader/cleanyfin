@@ -30,7 +30,7 @@ public sealed record AcceptBatchRequest(ImmutableArray<AcceptBatchItem> Marks);
 public sealed record FilterImportPreviewRequest(string Content, string? Format);
 
 /// <summary>Batch creation of proposed marks from human-vetted imported .mcf or .edl entries.</summary>
-public sealed record FilterImportMarksRequest(string Format, ImmutableArray<MarkEdit> Marks);
+public sealed record FilterImportMarksRequest(string Format, ImmutableArray<MarkEdit> Marks, string Origin = "external");
 
 public sealed record QuickCaptureRequest(string? DeviceId, string? DeviceName, string? Category, string Mode);
 
@@ -88,10 +88,13 @@ public static class MarkingRequests
             var f = Object(root, "marks");
             var items = Array(f["marks"], MaxBatchMarks, 1).Select(item =>
             {
-                var mf = Object(item, "startMs", "endMs", "?category", "?subcategory", "severity", "action");
+                var mf = Object(item, "startMs", "endMs", "?category", "?subcategory", "severity", "action", "?flags");
                 var edit = ReadEdit(mf);
                 Check(edit.Action != "cut", MarkingRefusal.InvalidValue);
-                return edit with { Category = edit.Category ?? "profanity" };
+                ImmutableArray<string> flags = default;
+                if (Optional(mf, "flags") is { } fl)
+                    flags = Array(fl, 8).Select(x => OneOf(x, MarkReviewFlags.All)).Distinct(StringComparer.Ordinal).ToImmutableArray();
+                return edit with { Category = edit.Category ?? "profanity", ReviewFlags = flags };
             }).ToImmutableArray();
             return new SubtitleMarksRequest(items);
         });
@@ -121,8 +124,9 @@ public static class MarkingRequests
     public static MarkingResult<FilterImportMarksRequest> ParseFilterImportMarks(ReadOnlyMemory<byte> utf8) =>
         Bounded(utf8, MaxBatchRequestBytes, root =>
         {
-            var f = Object(root, "format", "marks");
+            var f = Object(root, "format", "marks", "?origin");
             var fmt = OneOf(f["format"], ["mcf", "edl"]);
+            var origin = Optional(f, "origin") is { } o ? OneOf(o, ["self", "external"]) : "external";
             var items = Array(f["marks"], MaxBatchMarks, 1).Select(item =>
             {
                 var mf = Object(item, "startMs", "endMs", "category", "?subcategory", "severity", "action");
@@ -130,7 +134,7 @@ public static class MarkingRequests
                 Check(edit.Action != "cut", MarkingRefusal.InvalidValue);
                 return edit;
             }).ToImmutableArray();
-            return new FilterImportMarksRequest(fmt, items);
+            return new FilterImportMarksRequest(fmt, items, origin);
         });
 
     private static readonly string[] QuickCaptureCategories = [.. CoreCategories.Quick, .. CoreCategories.All];

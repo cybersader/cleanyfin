@@ -53,6 +53,9 @@ internal static class HubRequestSigning
     /// <summary>The hub route segments are submitted to.</summary>
     internal const string SegmentsPath = "/api/v1/segments";
 
+    /// <summary>The hub route segment batches are submitted to.</summary>
+    internal const string SegmentsBatchPath = "/api/v1/segments/batch";
+
     /// <summary><c>ed25519:</c> and the first 32 hex characters (128 bits) of SHA-256 of the raw public key.</summary>
     internal static string KeyId(ReadOnlySpan<byte> publicKey) =>
         KeyIdPrefix + Convert.ToHexString(SHA256.HashData(publicKey), 0, 16).ToLowerInvariant();

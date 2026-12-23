@@ -112,7 +112,20 @@ public sealed record Capture(string Ref, DateTimeOffset CapturedAt, string Autho
 /// <summary>What the phone exports: a JSON array of capture-v1 objects.</summary>
 public sealed record CaptureExport(ImmutableArray<Capture> Captures);
 
-public sealed record MarkProvenance(ImmutableArray<string> From, string Method, string By, string License);
+public sealed record MarkProvenance(ImmutableArray<string> From, string Method, string By, string License,
+    ImmutableArray<string> Flags = default);
+
+public static class MarkReviewFlags
+{
+    public static readonly ImmutableArray<string> All = [ProfanityScanner.FlagHomograph, ProfanityScanner.FlagSdh, ProfanityScanner.FlagSpeakerPrefix];
+}
+
+public static class MarkLicenses
+{
+    public const string HouseholdPrivate = "household-private";
+    public const string HouseholdOriginal = "household-original";
+    public const string ExternalImport = "external-import";
+}
 
 /// <summary>mark-v1: one revision. Category, severity, action and digest are present together or not at all.</summary>
 public sealed record Mark(string Ref, int Rev, string BindingRev, long StartMs, long EndMs, string BoundsSource,
@@ -133,7 +146,8 @@ public sealed record Mark(string Ref, int Rev, string BindingRev, long StartMs, 
 }
 
 /// <summary>Exact values a person sets while refining. Category may be omitted when a subcategory names it.</summary>
-public sealed record MarkEdit(long StartMs, long EndMs, string? Category, string? Subcategory, int Severity, string Action);
+public sealed record MarkEdit(long StartMs, long EndMs, string? Category, string? Subcategory, int Severity, string Action,
+    ImmutableArray<string> ReviewFlags = default);
 
 public sealed record TaxonomyConcept(string Id, string Label, string Broader, int? DefaultSeverity = null,
     string? DefaultAction = null, bool Deprecated = false);
