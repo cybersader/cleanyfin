@@ -100,9 +100,9 @@
                 <details class="cf-advanced">
                     <summary>Advanced: hub sync and category filter</summary>
                     <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="ApiBaseUrl">cleanyfin hub URL (optional)</label>
-                        <input id="ApiBaseUrl" name="ApiBaseUrl" type="url" is="emby-input" />
-                        <div class="fieldDescription">e.g. http://localhost:8080, the cleanyfin server that holds crowdsourced segments. Leave blank to use your household's own marks only, with no hub lookups.</div>
+                        <label class="inputLabel inputLabelUnfocused" for="ApiBaseUrl">cleanyfin hub URLs (optional)</label>
+                        <input id="ApiBaseUrl" name="ApiBaseUrl" type="text" is="emby-input" />
+                        <div class="fieldDescription">Primary hub URL, optionally followed by comma-separated fallback mirror URLs (up to 5), for example http://localhost:8080, https://mirror.example.org. Segment lookups fail over in order when a hub is offline, while sharing household marks uses only the first URL. Leave blank to use your household's own marks only, with no hub lookups.</div>
                     </div>
                     <div class="inputContainer">
                         <div class="fieldDescription">Segments are signed with each Jellyfin user's own key; the hub records that key's id (<code>ed25519:…</code>) as the submitter. A signed-in user can read theirs at <code>/Cleanyfin/SigningIdentity</code>. The keys are derived from a private file in this server's plugin data and are never shown here.</div>
@@ -437,10 +437,36 @@
             if (curatorsOnly && count === 0) return 'Add at least one subscribed curator handle or key id before turning on curators-only mode.';
             return '';
         }
+        function cleanyfinValidateHubUrls(raw) {
+            var trimmed = (raw || '').trim();
+            if (!trimmed) return '';
+            var parts = trimmed.split(/[,\r\n]+/), seen = Object.create(null), count = 0;
+            for (var i = 0; i < parts.length; i++) {
+                var tok = parts[i].trim();
+                if (!tok) continue;
+                var parsed;
+                try { parsed = new URL(tok); } catch (e) {
+                    return 'Invalid hub URL "' + tok + '". Use full http:// or https:// addresses separated by commas.';
+                }
+                if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.host || parsed.username || parsed.password || parsed.search || parsed.hash) {
+                    return 'Invalid hub URL "' + tok + '". Only plain http:// or https:// base URLs are allowed.';
+                }
+                var norm = (parsed.origin + parsed.pathname).replace(/\/+$/, '').toLowerCase();
+                if (!seen[norm]) { seen[norm] = true; count++; }
+            }
+            if (count > 5) return 'At most 5 hub and mirror URLs are allowed.';
+            return '';
+        }
         var cleanyfinSaving = false;
         document.querySelector('#CleanyfinConfigForm').addEventListener('submit', function (e) {
             e.preventDefault();
             if (cleanyfinSaving) return false;
+            var rawApiBase = document.querySelector('#ApiBaseUrl').value;
+            var urlErr = cleanyfinValidateHubUrls(rawApiBase);
+            if (urlErr) {
+                cleanyfinError(urlErr);
+                return false;
+            }
             var rawCurators = document.querySelector('#SubscribedCurators').value;
             var curatorsOnly = Boolean(document.querySelector('#CuratorsOnly').checked);
             var curErr = cleanyfinValidateCurators(rawCurators, curatorsOnly);

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/cybersader/cleanyfin/server/internal/api"
+	"github.com/cybersader/cleanyfin/server/internal/mirror"
 	"github.com/cybersader/cleanyfin/server/internal/signing"
 	"github.com/cybersader/cleanyfin/server/internal/store"
 )
@@ -58,11 +59,13 @@ func newHTTPServer(addr string, h http.Handler, t serverTimeouts) *http.Server {
 
 // config is everything read from the environment.
 type config struct {
-	Addr         string
-	DBPath       string
-	MaxDBBytes   int64
-	ModeratorIDs []string // key ids derived from CLEANYFIN_MODERATOR_KEYS
-	API          api.Options
+	Addr           string
+	DBPath         string
+	MaxDBBytes     int64
+	ModeratorIDs   []string // key ids derived from CLEANYFIN_MODERATOR_KEYS
+	MirrorSource   string
+	MirrorInterval time.Duration
+	API            api.Options
 }
 
 const defaultMaxDBBytes = 1 << 30 // 1 GiB, roughly three million segments
@@ -72,10 +75,11 @@ const defaultMaxDBBytes = 1 << 30 // 1 GiB, roughly three million segments
 // replaced, so a typo cannot quietly switch a protection off.
 func loadConfig(getenv func(string) string) (config, error) {
 	c := config{
-		Addr:       ":8080",
-		DBPath:     "./cleanyfin.db",
-		MaxDBBytes: defaultMaxDBBytes,
-		API:        api.DefaultOptions(),
+		Addr:           ":8080",
+		DBPath:         "./cleanyfin.db",
+		MaxDBBytes:     defaultMaxDBBytes,
+		MirrorInterval: defaultMirrorInterval,
+		API:            api.DefaultOptions(),
 	}
 	if v := getenv("CLEANYFIN_ADDR"); v != "" {
 		c.Addr = v
@@ -92,6 +96,23 @@ func loadConfig(getenv func(string) string) (config, error) {
 			return config{}, fmt.Errorf("CLEANYFIN_READ_ONLY: %q must be true or false", v)
 		}
 		c.API.ReadOnly = ro
+	}
+	if v := strings.TrimSpace(getenv("CLEANYFIN_MIRROR_SOURCE")); v != "" {
+		baseURL, _, err := mirror.ParseSourceURL(v)
+		if err != nil {
+			return config{}, fmt.Errorf("CLEANYFIN_MIRROR_SOURCE: %w", err)
+		}
+		if !c.API.ReadOnly {
+			return config{}, errors.New("CLEANYFIN_MIRROR_SOURCE requires CLEANYFIN_READ_ONLY=true")
+		}
+		c.MirrorSource = baseURL
+	}
+	if v := strings.TrimSpace(getenv("CLEANYFIN_MIRROR_INTERVAL")); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < minMirrorInterval {
+			return config{}, fmt.Errorf("CLEANYFIN_MIRROR_INTERVAL: %q must be a valid Go duration >= %s", v, minMirrorInterval)
+		}
+		c.MirrorInterval = d
 	}
 	var err error
 	if c.MaxDBBytes, err = nonNegative(getenv, "CLEANYFIN_MAX_DB_BYTES", c.MaxDBBytes); err != nil {
@@ -169,6 +190,25 @@ func main() {
 		}
 	}
 
+	// Graceful shutdown on SIGINT/SIGTERM (resilience: clean SQLite close and
+	// prompt cancellation of any in-flight mirror sync).
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	var mirrorDone <-chan struct{}
+	if cfg.API.ReadOnly && cfg.MirrorSource != "" {
+		var err error
+		mirrorDone, err = startMirrorSync(ctx, st, logger, cfg.MirrorSource, cfg.MirrorInterval)
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				logger.Info("shutting down during initial mirror sync")
+				return
+			}
+			logger.Error("mirror sync setup failed", "err", err, "source", cfg.MirrorSource)
+			os.Exit(1)
+		}
+	}
+
 	srv := newHTTPServer(cfg.Addr, api.New(st, logger, cfg.API), defaultTimeouts)
 
 	proxies := make([]string, 0, len(cfg.API.TrustedProxies))
@@ -180,6 +220,8 @@ func main() {
 	logger.Info("cleanyfin-api config",
 		"addr", cfg.Addr, "db", cfg.DBPath,
 		"readOnly", cfg.API.ReadOnly,
+		"mirrorSource", cfg.MirrorSource,
+		"mirrorInterval", cfg.MirrorInterval.String(),
 		"corsOrigin", cfg.API.CORSOrigin,
 		"moderators", cfg.ModeratorIDs,
 		"hideQuorum", cfg.API.HideQuorum,
@@ -212,9 +254,6 @@ func main() {
 		}
 	}()
 
-	// Graceful shutdown on SIGINT/SIGTERM (resilience: clean SQLite close).
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 	<-ctx.Done()
 	logger.Info("shutting down")
 
@@ -222,5 +261,8 @@ func main() {
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("graceful shutdown failed", "err", err)
+	}
+	if mirrorDone != nil {
+		<-mirrorDone
 	}
 }
