@@ -363,6 +363,66 @@
               </div>
             </form>
             <p id="mod-status-feedback" class="status-line" aria-live="polite"></p>
+
+            <form id="release-form" class="form-stack form-subsection" data-write-only="true">
+              <h3>Approve or hide a release</h3>
+              <p class="section-note">This applies to all matching segments, including rows on other pages. Hiding approved segments requires the verified downvote quorum on each one.</p>
+              <div class="field-row">
+                <label class="field field-grow"><span class="field-label">Release fingerprint</span>
+                  <input id="release-fp" class="input mono" required autocomplete="off" spellcheck="false" placeholder="osh:... or jf:...">
+                </label>
+                <label class="field"><span class="field-label">Current status</span>
+                  <select id="release-from" class="select">
+                    <option value="pending">Pending only</option>
+                    <option value="approved">Approved only</option>
+                    <option value="hidden">Hidden only</option>
+                    <option value="">All statuses</option>
+                  </select>
+                </label>
+                <label class="field"><span class="field-label">New status</span>
+                  <select id="release-status" class="select"><option value="approved">Approved</option><option value="hidden">Hidden</option></select>
+                </label>
+              </div>
+              <label class="field"><span class="field-label">Reason (optional)</span><input class="input" id="release-reason" maxlength="280" autocomplete="off"></label>
+              <div class="action-row"><button class="btn btn-primary" type="submit">Apply to release</button></div>
+              <p id="release-feedback" class="status-line" aria-live="polite"></p>
+            </form>
+          </div>
+
+          <div class="section-block" data-write-only="true">
+            <h2>Emergency or DMCA takedown</h2>
+            <p class="section-note">This permanently removes the selected segments without a vote and blocks anyone from submitting those spans again. Keep names, contact information and notices outside the Hub.</p>
+            <form id="takedown-form" class="form-stack" autocomplete="off">
+              <label class="field"><span class="field-label">Enter one release fingerprint or up to 200 segment IDs separated by commas or spaces.</span>
+                <textarea id="takedown-target" class="input mono" rows="2" required spellcheck="false"></textarea>
+              </label>
+              <div class="field-row">
+                <label class="field"><span class="field-label">Internal case reference</span><input id="takedown-case" class="input" maxlength="80" required placeholder="CASE-123"></label>
+                <label class="field field-grow"><span class="field-label">Reason without personal information</span><input id="takedown-reason" class="input" maxlength="280" required placeholder="DMCA section 512 notice"></label>
+              </div>
+              <div class="action-row"><button class="btn btn-ghost" type="submit">Review permanent removal</button></div>
+              <p id="takedown-feedback" class="status-line" aria-live="polite"></p>
+            </form>
+          </div>
+
+          <div class="section-block" data-write-only="true">
+            <h2>Moderation log</h2>
+            <p class="section-note">Only moderators can read these entries. Clear the signing key to remove them from this screen.</p>
+            <form id="log-form" class="form-stack">
+              <div class="field-row">
+                <label class="field"><span class="field-label">Start after sequence number</span>
+                  <input id="log-after" class="input" type="number" min="0" value="0" required>
+                </label>
+                <div class="action-row"><button class="btn btn-ghost" type="submit">View moderation log</button></div>
+              </div>
+              <p id="log-feedback" class="status-line" aria-live="polite"></p>
+            </form>
+            <div class="table-wrap" id="log-wrap" hidden>
+              <table class="data-table">
+                <thead><tr><th>Sequence</th><th>Time (UTC)</th><th>Target</th><th>Change</th><th>Actor</th><th>Case</th><th>Reason</th></tr></thead>
+                <tbody id="log-rows"></tbody>
+              </table>
+            </div>
           </div>
 
           <div class="section-block" data-write-only="true">

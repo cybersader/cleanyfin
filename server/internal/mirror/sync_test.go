@@ -114,6 +114,19 @@ func TestSyncEndToEndAndCancellation(t *testing.T) {
 		t.Fatalf("unexpected sync result: %+v", res)
 	}
 
+	// The empty-sync guard must not keep a removed last segment alive.
+	if _, err := upStore.Takedown(t.Context(), fp, nil, "mod", "CASE-1", "withdrawn"); err != nil {
+		t.Fatal(err)
+	}
+	res, err = Sync(t.Context(), mirrorStore, Options{SourceURL: srv.URL})
+	if err != nil || res.Segments != 0 || res.Endorsements != 0 {
+		t.Fatalf("sync after takedown: %+v, %v", res, err)
+	}
+	rows, err := mirrorStore.SegmentsByFingerprint(t.Context(), fp, true)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("mirror retained removed rows: %v %v", rows, err)
+	}
+
 	// Cancelled context aborts cleanly.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

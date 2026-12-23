@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS calibration (
   status                  TEXT    NOT NULL DEFAULT 'pending',
   created_at              INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_pending_calibration ON calibration(submitter_id, source_fingerprint) WHERE status='pending';
 CREATE INDEX IF NOT EXISTS idx_calibration_source ON calibration(source_fingerprint);
 CREATE INDEX IF NOT EXISTS idx_calibration_source_hash ON calibration(source_fingerprint_hash);
 CREATE INDEX IF NOT EXISTS idx_calibration_natural_key_v2
@@ -125,6 +126,10 @@ func scanCalibrations(rows *sql.Rows) ([]Calibration, error) {
 // returns the existing record when the same submitter already submitted the
 // same (sourceFingerprint, targetFingerprint, offsetMs).
 func (s *Store) InsertCalibrationIdempotent(ctx context.Context, c Calibration) (Calibration, bool, error) {
+	return s.SubmitCalibration(ctx, c, false)
+}
+
+func (s *Store) SubmitCalibration(ctx context.Context, c Calibration, verifiedOnly bool) (Calibration, bool, error) {
 	if err := ValidateCalibration(c); err != nil {
 		return Calibration{}, false, err
 	}
@@ -134,6 +139,10 @@ func (s *Store) InsertCalibrationIdempotent(ctx context.Context, c Calibration) 
 	}
 	defer tx.Rollback()
 
+	quota, err := loadQuota(ctx, tx, c.SubmitterID, verifiedOnly)
+	if err != nil {
+		return Calibration{}, false, err
+	}
 	var existing Calibration
 	err = tx.QueryRowContext(ctx,
 		`SELECT `+calibrationColumns+` FROM calibration
@@ -153,6 +162,9 @@ func (s *Store) InsertCalibrationIdempotent(ctx context.Context, c Calibration) 
 		return Calibration{}, false, err
 	}
 
+	if err := quota.check(c.SourceFingerprint); err != nil {
+		return Calibration{}, false, err
+	}
 	if err := s.checkSize(ctx, tx); err != nil {
 		return Calibration{}, false, err
 	}

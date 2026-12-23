@@ -59,8 +59,9 @@ type MirrorMeta struct {
 
 // MirrorReplaceOptions control safety guards on ReplaceMirrorSegments.
 type MirrorReplaceOptions struct {
-	Force      bool // allow overwriting an existing non-mirror database
-	AllowEmpty bool // allow replacing a non-empty mirror with 0 segments
+	TakedownsApplied bool // the upstream explicitly reports removals on an empty published dump
+	Force            bool // allow overwriting an existing non-mirror database
+	AllowEmpty       bool // allow replacing a non-empty mirror with 0 segments
 }
 
 // ValidateMirrorSegment enforces the same structural, taxonomy, span-bound, and
@@ -219,7 +220,16 @@ func (s *Store) ReplaceMirrorFull(
 	}
 
 	// Guard 2: never silently wipe a populated mirror (segments, calibrations, or curators) on a suspicious empty response.
-	if !opts.AllowEmpty && ((len(segs) == 0 && existingSegs > 0) || (len(cals) == 0 && existingCals > 0) || (len(curators) == 0 && existingCurs > 0)) {
+	emptySegments := len(segs) == 0 && existingSegs > 0
+	if emptySegments && opts.TakedownsApplied && hasMirrorMeta != 0 {
+		// Only the same upstream can clear the last segment after a takedown.
+		var previous string
+		if err := tx.QueryRowContext(ctx, `SELECT value FROM mirror_meta WHERE key='source_url'`).Scan(&previous); err != nil {
+			return err
+		}
+		emptySegments = previous != sourceURL
+	}
+	if !opts.AllowEmpty && (emptySegments || (len(cals) == 0 && existingCals > 0) || (len(curators) == 0 && existingCurs > 0)) {
 		return ErrEmptyMirrorSync
 	}
 

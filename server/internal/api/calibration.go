@@ -99,7 +99,7 @@ func (a *API) dumpCalibrations(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) postCalibration(w http.ResponseWriter, r *http.Request) {
-	c, ok := a.authorizeWrite(w, r, maxSubmitBody)
+	c, ok := a.authorizeSubmission(w, r, maxSubmitBody)
 	if !ok {
 		return
 	}
@@ -125,7 +125,7 @@ func (a *API) postCalibration(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), store.ErrInvalidCalibration.Error()+": "))
 		return
 	}
-	saved, created, err := a.st.InsertCalibrationIdempotent(r.Context(), cal)
+	saved, created, err := a.st.SubmitCalibration(r.Context(), cal, a.opts.SubmissionPolicy == "verified")
 	if err != nil {
 		if errors.Is(err, store.ErrInvalidCalibration) {
 			writeErr(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), store.ErrInvalidCalibration.Error()+": "))

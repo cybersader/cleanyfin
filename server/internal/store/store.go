@@ -1,12 +1,12 @@
 // Package store is the SQLite persistence layer for cleanyfin segments.
 //
-// SQLite in WAL mode is the zero-ops default (backup = copy the file). A single
+// SQLite in WAL mode is the zero-ops default (use hubctl backup). A single
 // open connection serializes writes (SQLite is single-writer); this is ample at
 // v1 scale — graduate to Postgres only at SponsorBlock scale (tech-stack).
 //
 // Moderation model: every segment is 'pending' until a moderator approves it.
 // Votes are recorded per signing key and tallied, but no vote ever changes a
-// segment's status; only a moderator's transition does (SetStatus), and taking
+// segment's status; only a moderator can change status, and normally taking
 // an approved segment down also needs a quorum of verified voters.
 package store
 
@@ -146,6 +146,8 @@ CREATE TABLE IF NOT EXISTS segment (
   created_at   INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_segment_fingerprint ON segment(fingerprint);
+CREATE INDEX IF NOT EXISTS idx_pending_segment ON segment(submitter_id, fingerprint) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS idx_published_segment ON segment(id) WHERE status <> 'pending';
 
 CREATE TABLE IF NOT EXISTS vote (
   segment_id   TEXT    NOT NULL,
@@ -189,7 +191,7 @@ func OpenWithOptions(path string, opts Options) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // serialize writes; SQLite is single-writer
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := db.Exec(schema + takedownSchema); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -359,7 +361,7 @@ func (s *Store) InsertSegment(ctx context.Context, seg Segment) (Segment, error)
 
 // InsertSegmentIdempotent stores a new pending segment or, if the same
 // submitter already submitted the exact natural key
-// (fingerprint, startMs, endMs, category, severity, action, submitterId),
+// (fingerprint, durationMs, startMs, endMs, category, severity, action, submitterId),
 // returns the existing segment with created=false without growing the database.
 func (s *Store) InsertSegmentIdempotent(ctx context.Context, seg Segment) (Segment, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -368,8 +370,23 @@ func (s *Store) InsertSegmentIdempotent(ctx context.Context, seg Segment) (Segme
 	}
 	defer tx.Rollback()
 
+	saved, created, err := s.insertSegment(ctx, tx, seg, nil)
+	if err != nil {
+		return Segment{}, false, err
+	}
+	return saved, created, tx.Commit()
+}
+
+func (s *Store) insertSegment(ctx context.Context, tx *sql.Tx, seg Segment, quota *pendingQuota) (Segment, bool, error) {
+	var blocked bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM takedown WHERE natural_key_hash = ?)`, spanHash(seg)).Scan(&blocked); err != nil {
+		return Segment{}, false, err
+	}
+	if blocked {
+		return Segment{}, false, ErrTakenDown
+	}
 	var existing Segment
-	err = tx.QueryRowContext(ctx,
+	err := tx.QueryRowContext(ctx,
 		`SELECT `+segmentColumns+` FROM segment
 		 WHERE fingerprint = ? AND duration_ms = ? AND start_ms = ? AND end_ms = ? AND category = ? AND severity = ? AND action = ? AND submitter_id = ?
 		 ORDER BY created_at ASC LIMIT 1`,
@@ -385,6 +402,9 @@ func (s *Store) InsertSegmentIdempotent(ctx context.Context, seg Segment) (Segme
 		return Segment{}, false, err
 	}
 
+	if err := quota.check(seg.Fingerprint); err != nil {
+		return Segment{}, false, err
+	}
 	if err := s.checkSize(ctx, tx); err != nil {
 		return Segment{}, false, err
 	}
@@ -399,8 +419,8 @@ func (s *Store) InsertSegmentIdempotent(ctx context.Context, seg Segment) (Segme
 		seg.Category, seg.Severity, seg.Action, seg.SubmitterID, seg.Votes, seg.Status, seg.CreatedAt); err != nil {
 		return Segment{}, false, err
 	}
-	if err := tx.Commit(); err != nil {
-		return Segment{}, false, err
+	if quota != nil {
+		quota.add(seg.Fingerprint)
 	}
 	return seg, true, nil
 }
@@ -493,10 +513,19 @@ const dumpQuery = `SELECT ` + segmentColumns + ` FROM segment WHERE id > ? ORDER
 // [1, MaxDumpPageSize]. Keyset pagination on the immutable primary key means
 // a full walk sees every row that existed for the whole walk exactly once.
 func (s *Store) DumpPage(ctx context.Context, cursor string, limit int) (segs []Segment, next string, err error) {
+	return s.DumpSegments(ctx, cursor, limit, false)
+}
+
+// DumpSegments optionally omits pending rows before pagination.
+func (s *Store) DumpSegments(ctx context.Context, cursor string, limit int, publishedOnly bool) (segs []Segment, next string, err error) {
 	if limit < 1 || limit > MaxDumpPageSize {
 		limit = MaxDumpPageSize
 	}
-	rows, err := s.readDB.QueryContext(ctx, dumpQuery, cursor, limit+1)
+	query := dumpQuery
+	if publishedOnly {
+		query = `SELECT ` + segmentColumns + ` FROM segment WHERE id > ? AND status <> 'pending' ORDER BY id LIMIT ?`
+	}
+	rows, err := s.readDB.QueryContext(ctx, query, cursor, limit+1)
 	if err != nil {
 		return nil, "", err
 	}
@@ -599,25 +628,8 @@ func (s *Store) SetStatus(ctx context.Context, segmentID, actorID, status, reaso
 		}
 		return Segment{}, err
 	}
-	if current != status {
-		if err := recountSegment(ctx, tx, segmentID); err != nil {
-			return Segment{}, err
-		}
-		if current == StatusApproved && quorum > 0 {
-			var up, down int
-			if err := tx.QueryRowContext(ctx, `SELECT verified_up, verified_down FROM segment WHERE id = ?`, segmentID).Scan(&up, &down); err != nil {
-				return Segment{}, err
-			}
-			if down < quorum || down <= up {
-				return Segment{}, &QuorumError{Required: quorum, VerifiedDownvotes: down, VerifiedUpvotes: up}
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE segment SET status = ? WHERE id = ?`, status, segmentID); err != nil {
-			return Segment{}, err
-		}
-		if err := s.logChange(ctx, tx, "segment", segmentID, actorID, current, status, reason); err != nil {
-			return Segment{}, err
-		}
+	if err := s.changeStatus(ctx, tx, segmentID, actorID, current, status, reason, quorum); err != nil {
+		return Segment{}, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT `+segmentColumns+` FROM segment WHERE id = ?`, segmentID)
 	if err != nil {
@@ -631,6 +643,30 @@ func (s *Store) SetStatus(ctx context.Context, segmentID, actorID, status, reaso
 		return Segment{}, err
 	}
 	return segs[0], nil
+}
+
+func (s *Store) changeStatus(ctx context.Context, tx *sql.Tx, segmentID, actorID, current, status, reason string, quorum int) error {
+	if current != status {
+		if err := recountSegment(ctx, tx, segmentID); err != nil {
+			return err
+		}
+		if current == StatusApproved && quorum > 0 {
+			var up, down int
+			if err := tx.QueryRowContext(ctx, `SELECT verified_up, verified_down FROM segment WHERE id = ?`, segmentID).Scan(&up, &down); err != nil {
+				return err
+			}
+			if down < quorum || down <= up {
+				return &QuorumError{Required: quorum, VerifiedDownvotes: down, VerifiedUpvotes: up}
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE segment SET status = ? WHERE id = ?`, status, segmentID); err != nil {
+			return err
+		}
+		if err := s.logChange(ctx, tx, "segment", segmentID, actorID, current, status, reason); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) logChange(ctx context.Context, tx *sql.Tx, kind, target, actor, from, to, reason string) error {
@@ -750,22 +786,38 @@ func (s *Store) SyncModerators(ctx context.Context, keyIDs []string) error {
 
 // LogEntry is one moderation_log row.
 type LogEntry struct {
-	TargetKind, TargetID, ActorID, From, To, Reason string
-	CreatedAt                                       int64
+	Seq        int64  `json:"seq"`
+	TargetKind string `json:"targetKind"`
+	TargetID   string `json:"targetId"`
+	ActorID    string `json:"actorId"`
+	From       string `json:"from"`
+	To         string `json:"to"`
+	Reason     string `json:"reason"`
+	CaseRef    string `json:"caseRef,omitempty"`
+	CreatedAt  int64  `json:"createdAt"`
 }
 
 // ModerationLog returns the log entries for one target, oldest first.
 func (s *Store) ModerationLog(ctx context.Context, targetID string) ([]LogEntry, error) {
+	return s.logEntries(ctx, `WHERE m.target_id = ? ORDER BY m.seq`, targetID)
+}
+
+func (s *Store) ModerationPage(ctx context.Context, afterSeq int64, limit int) ([]LogEntry, error) {
+	return s.logEntries(ctx, `WHERE m.seq > ? ORDER BY m.seq LIMIT ?`, afterSeq, limit)
+}
+
+func (s *Store) logEntries(ctx context.Context, filter string, args ...any) ([]LogEntry, error) {
 	rows, err := s.readDB.QueryContext(ctx,
-		`SELECT target_kind,target_id,actor_id,from_value,to_value,reason,created_at FROM moderation_log WHERE target_id = ? ORDER BY seq`, targetID)
+		`SELECT m.seq,m.target_kind,m.target_id,m.actor_id,m.from_value,m.to_value,m.reason,m.created_at,COALESCE(t.case_ref,'')
+         FROM moderation_log m LEFT JOIN takedown t ON m.to_value='removed' AND t.target_id=m.target_id `+filter, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []LogEntry
+	out := make([]LogEntry, 0)
 	for rows.Next() {
 		var e LogEntry
-		if err := rows.Scan(&e.TargetKind, &e.TargetID, &e.ActorID, &e.From, &e.To, &e.Reason, &e.CreatedAt); err != nil {
+		if err := rows.Scan(&e.Seq, &e.TargetKind, &e.TargetID, &e.ActorID, &e.From, &e.To, &e.Reason, &e.CreatedAt, &e.CaseRef); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
