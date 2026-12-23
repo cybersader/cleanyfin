@@ -1,6 +1,6 @@
 ---
 title: Decisions (resolved)
-description: The decision log — R01–R12, each with its rationale and source; provisionally locked pending new evidence.
+description: The decision log (R01 through R15), each with its rationale and source.
 sidebar:
   order: 6
 ---
@@ -44,3 +44,12 @@ Support both so cleanyfin interoperates with the existing MCF ecosystem, Kodi, P
 
 **R12 — Convention: mirror the sibling-project scaffold.**
 `.claude/` numbered stubs + `knowledge-base/` temperature gradient + a planned Astro-Starlight `docs/` site + portagenty sessions (shell/agent/docs/share-docs/tests) with Tailscale path-mount `/cleanyfin` + stupid-easy Playwright smoke testing. *Why:* consistency across Cybersader projects; fast agent onboarding. *Source:* maintainer instruction, `KNOWLEDGE_BASE_PHILOSOPHY.md`.
+
+**R13 — Cooperative-first sequencing; server-side enforcement retained longer term (owner decision 2026-10-08).**
+Dependable filtering on explicitly supported cooperative clients (such as Jellyfin Web and Wholphin via native Media Segments) is the first-release target. Server-side per-profile enforcement and deliberate-bypass resistance remain on the longer-term roadmap — neither abandoned nor a prerequisite for initial releases — and stay gated on a defined threat model, feasibility spike covering original-media routes and alternate clients, playback compatibility and recovery evidence, and applicable legal review. Metadata filtering or remote commands alone are never represented as unbypassable enforcement. *Source:* owner sequencing decision (2026-10-08) and [Spike A](/cleanyfin/research/spike-a-enforcement/).
+
+**R14 — Authenticated per-user Ed25519 write path (`cleanyfin-request-v1`).**
+Marking surfaces write to the Go Hub either directly or through the Jellyfin plugin's authenticated user endpoints (`POST /Cleanyfin/Segments`, `/Cleanyfin/marking/*`), signed with each Jellyfin user's own derived Ed25519 key. API keys are refused (`403 NotAPerson`), and multi-URL `ApiBaseUrl` configurations send writes strictly to the primary Hub URL while failing over reads across mirrors. *Source:* [Spike B](/cleanyfin/research/spike-b-segment-write-api/) and [Architecture](/cleanyfin/design/architecture/).
+
+**R15 — Code and dataset licensing (locked 2026-07-21).**
+Code (server, plugin, delivery libraries, TV companion, PWA, and tooling) is licensed **AGPL-3.0-or-later** (`LICENSE`). Community segment and calibration datasets are dedicated under **CC0-1.0** (`DATA-LICENSE`). Because CC BY-NC-SA sources (such as SponsorBlock and MovieContentFilter datasets) conflict with CC0, they are never ingested into the CC0 corpus without independent compatible rights. *Source:* [Legal & IP landscape](/cleanyfin/research/legal/) and [Open Questions](/cleanyfin/project/open-questions/).
