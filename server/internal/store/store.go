@@ -18,6 +18,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -81,9 +82,13 @@ type Options struct {
 	Now func() time.Time
 }
 
-// Store wraps the database handle.
+// Store wraps the database handle. Writes are serialized through db (max 1
+// open connection); reads run concurrently against readDB in WAL mode so
+// read endpoints never stall behind a long-running write transaction such as
+// a periodic mirror sync.
 type Store struct {
 	db       *sql.DB
+	readDB   *sql.DB
 	maxBytes int64
 	now      func() time.Time
 }
@@ -192,16 +197,39 @@ func OpenWithOptions(path string, opts Options) (*Store, error) {
 	if now == nil {
 		now = time.Now
 	}
-	s := &Store{db: db, maxBytes: opts.MaxBytes, now: now}
+	s := &Store{db: db, readDB: db, maxBytes: opts.MaxBytes, now: now}
 	if err := s.migrate(context.Background()); err != nil {
 		db.Close()
 		return nil, err
 	}
+	if path != ":memory:" && !strings.HasPrefix(path, "file::memory:") {
+		readDSN := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=query_only(on)", path)
+		readDB, err := sql.Open("sqlite", readDSN)
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+		readDB.SetMaxOpenConns(4)
+		readDB.SetMaxIdleConns(4)
+		if err := readDB.PingContext(context.Background()); err != nil {
+			readDB.Close()
+			db.Close()
+			return nil, err
+		}
+		s.readDB = readDB
+	}
 	return s, nil
 }
 
-func (s *Store) Close() error                   { return s.db.Close() }
-func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
+func (s *Store) Close() error {
+	var readErr error
+	if s.readDB != nil && s.readDB != s.db {
+		readErr = s.readDB.Close()
+	}
+	return errors.Join(readErr, s.db.Close())
+}
+
+func (s *Store) Ping(ctx context.Context) error { return s.readDB.PingContext(ctx) }
 
 // migrate brings databases created by older versions up to the current schema.
 // Runs on every Open; idempotent.
@@ -406,7 +434,7 @@ func scanSegments(rows *sql.Rows) ([]Segment, error) {
 // SegmentsByFingerprint returns served segments for an exact release
 // fingerprint: approved ones, plus pending ones when includePending is set.
 func (s *Store) SegmentsByFingerprint(ctx context.Context, fp string, includePending bool) ([]Segment, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.readDB.QueryContext(ctx,
 		`SELECT `+segmentColumns+` FROM segment WHERE fingerprint = ? AND `+servedFilter(includePending)+` ORDER BY start_ms`, fp)
 	if err != nil {
 		return nil, err
@@ -449,7 +477,7 @@ func prefixUpperBound(prefix string) string {
 // exact fingerprint locally, so the server never learns the exact title.
 // prefix must be lowercase hex (the API validates it).
 func (s *Store) SegmentsByHashPrefix(ctx context.Context, prefix string, includePending bool) ([]Segment, error) {
-	rows, err := s.db.QueryContext(ctx, hashPrefixQuery(includePending), prefix, prefixUpperBound(prefix))
+	rows, err := s.readDB.QueryContext(ctx, hashPrefixQuery(includePending), prefix, prefixUpperBound(prefix))
 	if err != nil {
 		return nil, err
 	}
@@ -468,7 +496,7 @@ func (s *Store) DumpPage(ctx context.Context, cursor string, limit int) (segs []
 	if limit < 1 || limit > MaxDumpPageSize {
 		limit = MaxDumpPageSize
 	}
-	rows, err := s.db.QueryContext(ctx, dumpQuery, cursor, limit+1)
+	rows, err := s.readDB.QueryContext(ctx, dumpQuery, cursor, limit+1)
 	if err != nil {
 		return nil, "", err
 	}
@@ -728,7 +756,7 @@ type LogEntry struct {
 
 // ModerationLog returns the log entries for one target, oldest first.
 func (s *Store) ModerationLog(ctx context.Context, targetID string) ([]LogEntry, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.readDB.QueryContext(ctx,
 		`SELECT target_kind,target_id,actor_id,from_value,to_value,reason,created_at FROM moderation_log WHERE target_id = ? ORDER BY seq`, targetID)
 	if err != nil {
 		return nil, err
@@ -749,7 +777,7 @@ func (s *Store) ModerationLog(ctx context.Context, targetID string) ([]LogEntry,
 // "visible" is what default lookups serve: approved segments.
 func (s *Store) Stats(ctx context.Context) (map[string]int, error) {
 	out := map[string]int{"segments": 0, StatusPending: 0, StatusApproved: 0, StatusHidden: 0}
-	rows, err := s.db.QueryContext(ctx, `SELECT status, COUNT(*) FROM segment GROUP BY status`)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT status, COUNT(*) FROM segment GROUP BY status`)
 	if err != nil {
 		return nil, err
 	}

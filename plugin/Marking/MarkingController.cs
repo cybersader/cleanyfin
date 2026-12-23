@@ -131,7 +131,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     private string ConfiguredHubUrl()
     {
         var cfg = ConfigurationOverride is not null ? ConfigurationOverride() : Plugin.Instance?.Configuration;
-        return (cfg is null ? string.Empty : cfg.ApiBaseUrl?.Trim() ?? string.Empty).TrimEnd('/');
+        return PluginConfiguration.PrimaryUrl(cfg?.ApiBaseUrl);
     }
 
     [HttpGet("test-playback")]

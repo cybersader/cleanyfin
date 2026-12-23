@@ -7,6 +7,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestReplaceMirrorSegmentsAtomicAndQueryableByHash(t *testing.T) {
@@ -121,5 +122,52 @@ func TestReplaceMirrorRefusesLiveHubDBUnlessForce(t *testing.T) {
 	}
 	if err := st.ReplaceMirrorSegments(context.Background(), "https://hub.example", incoming, MirrorReplaceOptions{Force: true}); err != nil {
 		t.Fatalf("Force should permit overwrite, got %v", err)
+	}
+}
+
+func TestConcurrentReadsDoNotStallDuringWriteTransaction(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "wal-concurrent.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	fp := "osh:abcdef0123456789"
+	seed := []Segment{{
+		ID: "00000000000000000000000000000001", Fingerprint: fp,
+		DurationMs: 600_000, StartMs: 10_000, EndMs: 12_000,
+		Category: "profanity", Severity: 2, Action: "mute",
+		SubmitterID: "ed25519:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Status:      StatusApproved, CreatedAt: 1_700_000_000,
+	}}
+	if err := st.ReplaceMirrorSegments(context.Background(), "https://hub.example", seed, MirrorReplaceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold an active write transaction on the serialized writer connection (simulating a long mirror sync).
+	tx, err := st.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(context.Background(), `DELETE FROM segment`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Concurrent reads must still succeed immediately via readDB and see the pre-commit snapshot.
+	readCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	got, err := st.SegmentsByFingerprint(readCtx, fp, false)
+	if err != nil {
+		t.Fatalf("concurrent read failed during active write tx: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != seed[0].ID {
+		t.Fatalf("expected pre-commit snapshot row during active write tx, got %+v", got)
+	}
+	if err := st.Ping(readCtx); err != nil {
+		t.Fatalf("concurrent Ping failed during active write tx: %v", err)
+	}
+	if meta, err := st.MirrorInfo(readCtx); err != nil || meta.SegmentCount != 1 {
+		t.Fatalf("concurrent MirrorInfo failed during active write tx: %+v, err=%v", meta, err)
 	}
 }

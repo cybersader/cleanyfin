@@ -130,7 +130,7 @@ func (s *Store) ExportCuratorBundle(ctx context.Context, handleOrID string, priv
 			ErrBundleKeyMismatch, profile.Handle, profile.CuratorID, keyID)
 	}
 
-	segRows, err := s.db.QueryContext(ctx, `
+	segRows, err := s.readDB.QueryContext(ctx, `
 		SELECT seg.id, seg.fingerprint, seg.start_ms, seg.end_ms, seg.category, seg.severity, seg.action, ce.locked, seg.duration_ms
 		FROM curator_endorsement ce
 		JOIN segment seg ON seg.id = ce.segment_id
@@ -156,7 +156,7 @@ func (s *Store) ExportCuratorBundle(ctx context.Context, handleOrID string, priv
 		return CuratorBundle{}, err
 	}
 
-	calRows, err := s.db.QueryContext(ctx, `
+	calRows, err := s.readDB.QueryContext(ctx, `
 		SELECT id, source_fingerprint, target_fingerprint, offset_ms, source_duration_ms, target_duration_ms, anchor_count
 		FROM calibration
 		WHERE status = 'approved'
@@ -312,6 +312,17 @@ func VerifyCuratorBundle(raw []byte) (CuratorBundle, error) {
 	}
 	if !ed25519.Verify(pub, BundleSigningMessage(computed), sig) {
 		return CuratorBundle{}, fmt.Errorf("%w: Ed25519 signature verification failed", ErrInvalidBundle)
+	}
+
+	// Enforce exact canonical byte equality so Unicode case-folding quirks in
+	// encoding/json (for example "ſegments" vs "segments") or alternate encodings
+	// can never smuggle unverified fields past verification.
+	reencoded, err := MarshalCuratorBundle(bundle)
+	if err != nil {
+		return CuratorBundle{}, fmt.Errorf("%w: re-encode: %v", ErrInvalidBundle, err)
+	}
+	if !bytes.Equal(raw, reencoded) {
+		return CuratorBundle{}, fmt.Errorf("%w: bundle is not in canonical JSON encoding", ErrInvalidBundle)
 	}
 
 	return bundle, nil

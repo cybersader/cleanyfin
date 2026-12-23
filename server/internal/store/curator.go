@@ -223,7 +223,7 @@ func (s *Store) ListCurators(ctx context.Context) ([]CuratorProfile, error) {
 		LEFT JOIN submitter sub ON sub.id = cp.curator_id
 		WHERE (%s) IN ('verified', 'moderator')
 		ORDER BY cp.handle ASC`, effectiveCuratorTrustSQL, effectiveCuratorTrustSQL)
-	rows, err := s.db.QueryContext(ctx, query)
+	rows, err := s.readDB.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +252,7 @@ func (s *Store) GetCurator(ctx context.Context, handleOrID string) (CuratorProfi
 		WHERE (cp.handle = ? OR cp.curator_id = ?) AND (%s) IN ('verified', 'moderator')
 		LIMIT 1`, effectiveCuratorTrustSQL, effectiveCuratorTrustSQL)
 	var p CuratorProfile
-	err := s.db.QueryRowContext(ctx, query, handleOrID, handleOrID).Scan(
+	err := s.readDB.QueryRowContext(ctx, query, handleOrID, handleOrID).Scan(
 		&p.CuratorID, &p.Handle, &p.DisplayName, &p.Description, &p.UpdatedAt, &p.Trust, &p.EndorsementCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CuratorProfile{}, ErrNotFound
@@ -451,7 +451,7 @@ func (s *Store) AnnotateSegmentsWithCurators(ctx context.Context, segs []Segment
 			cClause,
 			strings.Join(sPlaceholders, ","),
 		)
-		rows, err := s.db.QueryContext(ctx, query, args...)
+		rows, err := s.readDB.QueryContext(ctx, query, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -526,7 +526,7 @@ func (s *Store) DumpCuratorsPage(ctx context.Context, cursor string, limit int) 
 		  AND cp.curator_id > ?
 		ORDER BY cp.curator_id ASC
 		LIMIT ?`, effectiveCuratorTrustSQL, effectiveCuratorTrustSQL)
-	rows, err := s.db.QueryContext(ctx, query, cursor, limit+1)
+	rows, err := s.readDB.QueryContext(ctx, query, cursor, limit+1)
 	if err != nil {
 		return nil, "", err
 	}
@@ -574,7 +574,7 @@ func (s *Store) DumpCuratorEndorsementsPage(ctx context.Context, cursor string, 
 		  AND (ce.curator_id > ? OR (ce.curator_id = ? AND ce.segment_id > ?))
 		ORDER BY ce.curator_id ASC, ce.segment_id ASC
 		LIMIT ?`, effectiveCuratorTrustSQL)
-	rows, err := s.db.QueryContext(ctx, query, curAfter, curAfter, segAfter, limit+1)
+	rows, err := s.readDB.QueryContext(ctx, query, curAfter, curAfter, segAfter, limit+1)
 	if err != nil {
 		return nil, "", err
 	}

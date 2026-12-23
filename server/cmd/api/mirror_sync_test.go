@@ -161,10 +161,54 @@ func TestMirrorSyncRefusesNonMirrorLiveHubDB(t *testing.T) {
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	called := false
 	_, err = startMirrorSyncWithRunner(context.Background(), liveStore, logger, "https://hub.example.org", time.Minute, func(context.Context) (mirror.Result, error) {
-		return mirror.Result{}, store.ErrNotAMirrorDB
+		called = true
+		return mirror.Result{}, nil
 	})
 	if !errors.Is(err, store.ErrNotAMirrorDB) {
 		t.Fatalf("expected ErrNotAMirrorDB, got %v", err)
+	}
+	if called {
+		t.Fatal("sync runner must not be invoked when CheckMirrorTarget rejects a live hub DB")
+	}
+}
+
+func TestMirrorSyncDoesNotBlockServerStartupWhenUpstreamHangs(t *testing.T) {
+	mirrorStore, err := store.Open(filepath.Join(t.TempDir(), "mirror.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mirrorStore.Close()
+
+	started := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	t0 := time.Now()
+	done, err := startMirrorSyncWithRunner(ctx, mirrorStore, logger, "https://hub.example.org", time.Minute, func(syncCtx context.Context) (mirror.Result, error) {
+		close(started)
+		<-syncCtx.Done()
+		return mirror.Result{}, syncCtx.Err()
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if elapsed := time.Since(t0); elapsed > 500*time.Millisecond {
+		t.Fatalf("startMirrorSyncWithRunner blocked for %v while upstream hung", elapsed)
+	}
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background initial sync did not start promptly")
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("mirror sync goroutine did not exit promptly after cancel")
 	}
 }

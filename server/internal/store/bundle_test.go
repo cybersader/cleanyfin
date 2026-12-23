@@ -237,11 +237,16 @@ func TestVerifyCuratorBundleFailsClosedOnTamperingAndUnknownFields(t *testing.T)
 		t.Fatalf("expected failure on unknown field, got %v", err)
 	}
 
-	// 4. Duplicate JSON key smuggling.
+	// 4. Duplicate JSON key smuggling (exact ASCII duplicate and Unicode case-folding duplicate "ſegments").
 	dupKey := bytes.Replace(validRaw, []byte(`"scheme": "cleanyfin-curator-bundle-v1",`),
 		[]byte(`"scheme": "cleanyfin-curator-bundle-v1", "scheme": "cleanyfin-curator-bundle-v1",`), 1)
 	if _, err := VerifyCuratorBundle(dupKey); !errors.Is(err, ErrInvalidBundle) {
 		t.Fatalf("expected failure on duplicate JSON key, got %v", err)
+	}
+	unicodeFoldDup := bytes.Replace(validRaw, []byte(`"segments": [`),
+		[]byte(`"ſegments": [], "segments": [`), 1)
+	if _, err := VerifyCuratorBundle(unicodeFoldDup); !errors.Is(err, ErrInvalidBundle) {
+		t.Fatalf("expected failure on Unicode case-folded duplicate key, got %v", err)
 	}
 
 	// 5. Trailing garbage after valid JSON.

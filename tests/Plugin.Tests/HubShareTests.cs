@@ -323,6 +323,18 @@ public sealed class HubShareTests
         var unconfRes = await Results.Run(await unconfiguredController.ShareHub("00000000000000000000000000000001"), unconfiguredController.HttpContext);
         Assert.Equal(409, unconfRes.Status);
         Assert.Contains("HubNotConfigured", unconfRes.Body);
+
+        // Multi-URL ApiBaseUrl with malformed primary/mirror only exposes valid primary URL; all-malformed behaves as unconfigured.
+        var malformedController = new MarkingController(FakeAuth.Person(person))
+        {
+            ControllerContext = new ControllerContext { HttpContext = Results.NewContext() },
+            ConfigurationOverride = () => new PluginConfiguration { ApiBaseUrl = "ftp://invalid.example.com, javascript:alert(1)" },
+        };
+        var malformedRes = await Results.Run(await malformedController.ShareHub("00000000000000000000000000000001"), malformedController.HttpContext);
+        Assert.Equal(409, malformedRes.Status);
+        Assert.Contains("HubNotConfigured", malformedRes.Body);
+
+        Assert.Equal("https://hub.example.com", PluginConfiguration.PrimaryUrl("https://hub.example.com/, https://mirror.example.org/"));
     }
 
     private sealed class StubHandler(Func<HttpRequestMessage, byte[], HttpResponseMessage> respond) : HttpMessageHandler

@@ -167,7 +167,7 @@ public class SegmentsController : ControllerBase
         }
 
         var config = _configuration();
-        var apiBase = (config is null ? "http://localhost:8080" : config.ApiBaseUrl?.Trim() ?? string.Empty).TrimEnd('/');
+        var apiBase = config is null ? "http://localhost:8080" : PluginConfiguration.PrimaryUrl(config.ApiBaseUrl);
         if (apiBase.Length == 0)
         {
             // Household-only mode: no hub is configured, so there is nowhere to send a community mark.
