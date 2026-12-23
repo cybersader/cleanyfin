@@ -113,8 +113,8 @@ public sealed class HubShareTests
             using var doc = JsonDocument.Parse(bodyBytes);
             int count = doc.RootElement.GetProperty("segments").GetArrayLength();
             chunkSizes.Add(count);
-            // Simulate 10 deduplicated in the first chunk, all created in subsequent chunks.
-            int dedup = chunkSizes.Count == 1 ? 10 : 0;
+            // Simulate 10 deduplicated in the first large chunk, all created in subsequent chunks.
+            int dedup = chunkSizes.Count == 1 && count >= 10 ? 10 : 0;
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent($$"""{"created":{{count - dedup}},"deduplicated":{{dedup}}}""", Encoding.UTF8, "application/json"),
@@ -122,19 +122,42 @@ public sealed class HubShareTests
         });
 
         using var client = new HttpClient(handler);
-        var marks = Enumerable.Range(0, HubShare.MaxBatch + 5)
+        var marks255 = Enumerable.Range(0, 255)
             .Select(i => MakeMark($"mark:{i}", i * 2_000L, i * 2_000L + 1_000L, "profanity", 2, "mute"))
             .ToArray();
 
-        var res = await HubShare.ShareAsync(client, "https://hub.example.com", Key, Fingerprint, 7_200_000, marks,
-            () => FixedNow, HubRequestSigning.NewNonce, CancellationToken.None);
+        // A 255-mark film completes in one click across three 100-item chunks.
+        var confirmed = new HashSet<HubShare.SegmentKey>();
+        var res255 = await HubShare.ShareAsync(client, "https://hub.example.com", Key, Fingerprint, 7_200_000, marks255,
+            () => FixedNow, HubRequestSigning.NewNonce, CancellationToken.None, confirmedKeys: confirmed);
 
-        Assert.Equal([100, 100, 50], chunkSizes);
-        Assert.Equal(240, res.Submitted);
-        Assert.Equal(10, res.AlreadyShared);
-        Assert.Equal(5, res.Skipped);
-        Assert.Equal(0, res.Failed);
-        Assert.Equal("BatchLimitReached", res.StoppedReason);
+        Assert.Equal([100, 100, 55], chunkSizes);
+        Assert.Equal(245, res255.Submitted);
+        Assert.Equal(10, res255.AlreadyShared);
+        Assert.Equal(0, res255.Skipped);
+        Assert.Equal(0, res255.Failed);
+        Assert.Null(res255.StoppedReason);
+        Assert.Equal(255, confirmed.Count);
+
+        // Above MaxBatch (2000), BatchLimitReached is reported and a second click resumes and finishes the remainder.
+        chunkSizes.Clear();
+        confirmed.Clear();
+        var hugeMarks = Enumerable.Range(0, HubShare.MaxBatch + 5)
+            .Select(i => MakeMark($"huge:{i}", i * 2_000L, i * 2_000L + 1_000L, "profanity", 2, "mute"))
+            .ToArray();
+        var pass1 = await HubShare.ShareAsync(client, "https://hub.example.com", Key, Fingerprint, 10_000_000, hugeMarks,
+            () => FixedNow, HubRequestSigning.NewNonce, CancellationToken.None, confirmedKeys: confirmed);
+        Assert.Equal(20, chunkSizes.Count);
+        Assert.Equal(5, pass1.Skipped);
+        Assert.Equal("BatchLimitReached", pass1.StoppedReason);
+
+        chunkSizes.Clear();
+        var pass2 = await HubShare.ShareAsync(client, "https://hub.example.com", Key, Fingerprint, 10_000_000, hugeMarks,
+            () => FixedNow, HubRequestSigning.NewNonce, CancellationToken.None, confirmedKeys: confirmed);
+        Assert.Equal([5], chunkSizes);
+        Assert.Equal(5, pass2.Submitted);
+        Assert.Equal(HubShare.MaxBatch, pass2.AlreadyShared);
+        Assert.Null(pass2.StoppedReason);
     }
 
     [Theory]
@@ -342,11 +365,19 @@ public sealed class HubShareTests
     }
 
     [Fact]
-    public async Task MarkingControllerShareHubRefusesApiKeysAndUnconfiguredHub()
+    public async Task MarkingControllerShareHubRefusesApiKeysMissingCc0AndUnconfiguredHub()
     {
+        static Microsoft.AspNetCore.Http.HttpContext WithCc0Body(string json)
+        {
+            var ctx = Results.NewContext();
+            ctx.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(json));
+            ctx.Request.ContentType = "application/json";
+            return ctx;
+        }
+
         var apiKeyController = new MarkingController(FakeAuth.ApiKey())
         {
-            ControllerContext = new ControllerContext { HttpContext = Results.NewContext() },
+            ControllerContext = new ControllerContext { HttpContext = WithCc0Body("""{"cc0":true}""") },
             ConfigurationOverride = () => new PluginConfiguration { ApiBaseUrl = "https://hub.example.com" },
         };
         var apiKeyRes = await Results.Run(await apiKeyController.ShareHub("00000000000000000000000000000001"), apiKeyController.HttpContext);
@@ -354,9 +385,19 @@ public sealed class HubShareTests
         Assert.Contains("NotAPerson", apiKeyRes.Body);
 
         var person = Results.NewUser("reviewer");
+        // Missing or false cc0 dedication must be refused server-side even before Hub lookup.
+        var noCc0Controller = new MarkingController(FakeAuth.Person(person))
+        {
+            ControllerContext = new ControllerContext { HttpContext = WithCc0Body("{}") },
+            ConfigurationOverride = () => new PluginConfiguration { ApiBaseUrl = "https://hub.example.com" },
+        };
+        var noCc0Res = await Results.Run(await noCc0Controller.ShareHub("00000000000000000000000000000001"), noCc0Controller.HttpContext);
+        Assert.Equal(400, noCc0Res.Status);
+        Assert.Contains("Cc0ConfirmationRequired", noCc0Res.Body);
+
         var unconfiguredController = new MarkingController(FakeAuth.Person(person))
         {
-            ControllerContext = new ControllerContext { HttpContext = Results.NewContext() },
+            ControllerContext = new ControllerContext { HttpContext = WithCc0Body("""{"cc0":true}""") },
             ConfigurationOverride = () => new PluginConfiguration { ApiBaseUrl = "" },
         };
         var unconfRes = await Results.Run(await unconfiguredController.ShareHub("00000000000000000000000000000001"), unconfiguredController.HttpContext);
@@ -366,7 +407,7 @@ public sealed class HubShareTests
         // Multi-URL ApiBaseUrl with malformed primary/mirror only exposes valid primary URL; all-malformed behaves as unconfigured.
         var malformedController = new MarkingController(FakeAuth.Person(person))
         {
-            ControllerContext = new ControllerContext { HttpContext = Results.NewContext() },
+            ControllerContext = new ControllerContext { HttpContext = WithCc0Body("""{"cc0":true}""") },
             ConfigurationOverride = () => new PluginConfiguration { ApiBaseUrl = "ftp://invalid.example.com, javascript:alert(1)" },
         };
         var malformedRes = await Results.Run(await malformedController.ShareHub("00000000000000000000000000000001"), malformedController.HttpContext);
@@ -374,6 +415,86 @@ public sealed class HubShareTests
         Assert.Contains("HubNotConfigured", malformedRes.Body);
 
         Assert.Equal("https://hub.example.com", PluginConfiguration.PrimaryUrl("https://hub.example.com/, https://mirror.example.org/"));
+    }
+
+    [Fact]
+    public async Task RejectsNonJson200BatchReplyDistinguishesPendingQuotaAndResumesLegacyShares()
+    {
+        // 1. HTML login page returned with HTTP 200 must fail closed as UpstreamInvalid, never count as submitted.
+        var htmlHandler = new StubHandler((_, _) => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("<html><body>Login</body></html>", Encoding.UTF8, "text/html"),
+        });
+        using var htmlClient = new HttpClient(htmlHandler);
+        var threeMarks = new[]
+        {
+            MakeMark("m1", 10_000, 12_000, "profanity", 2, "mute"),
+            MakeMark("m2", 20_000, 22_000, "profanity", 2, "mute"),
+            MakeMark("m3", 30_000, 32_000, "profanity", 2, "mute"),
+        };
+        var htmlRes = await HubShare.ShareAsync(htmlClient, "https://hub.example.com", Key, Fingerprint, 600_000,
+            threeMarks, () => FixedNow, HubRequestSigning.NewNonce, CancellationToken.None);
+        Assert.Equal(0, htmlRes.Submitted);
+        Assert.Equal(3, htmlRes.Failed);
+        Assert.Equal("UpstreamInvalid", htmlRes.StoppedReason);
+
+        // 2. 429 with pending_quota_exceeded maps to PendingQuotaExceeded (not HubRateLimited).
+        var quotaHandler = new StubHandler((_, _) => new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+        {
+            Content = new StringContent("""{"error":"new keys may hold at most 600 pending rows","code":"pending_quota_exceeded"}""", Encoding.UTF8, "application/json"),
+        });
+        using var quotaClient = new HttpClient(quotaHandler);
+        var quotaRes = await HubShare.ShareAsync(quotaClient, "https://hub.example.com", Key, Fingerprint, 600_000,
+            threeMarks, () => FixedNow, HubRequestSigning.NewNonce, CancellationToken.None);
+        Assert.Equal("PendingQuotaExceeded", quotaRes.StoppedReason);
+
+        // 3. Partial batch with 451 takedown surfaces RejectionSummary instead of dropping the reason.
+        var partialHandler = new StubHandler((_, _) => new HttpResponseMessage(HttpStatusCode.Created)
+        {
+            Content = new StringContent("""{"submitted":2,"duplicates":0,"rejected":1,"results":[{"index":0,"status":201,"id":"a"},{"index":1,"status":201,"id":"b"},{"index":2,"status":451,"code":"takedown_blocked","error":"removed"}]}""", Encoding.UTF8, "application/json"),
+        });
+        using var partialClient = new HttpClient(partialHandler);
+        var partialRes = await HubShare.ShareAsync(partialClient, "https://hub.example.com", Key, Fingerprint, 600_000,
+            threeMarks, () => FixedNow, HubRequestSigning.NewNonce, CancellationToken.None);
+        Assert.Equal(2, partialRes.Submitted);
+        Assert.Equal(1, partialRes.Failed);
+        Assert.Contains("takedown", partialRes.RejectionSummary, StringComparison.OrdinalIgnoreCase);
+
+        // 4. Legacy non-batch Hub that rate-limits after 2 marks resumes and finishes mark #3 via confirmedKeys.
+        int singleSent = 0;
+        var legacyHandler = new StubHandler((req, _) =>
+        {
+            if (req.RequestUri!.AbsolutePath == HubRequestSigning.SegmentsBatchPath)
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            singleSent++;
+            if (singleSent == 3)
+            {
+                var limited = new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+                {
+                    Content = new StringContent("""{"error":"slow down"}""", Encoding.UTF8, "application/json"),
+                };
+                limited.Headers.Add("Retry-After", "60");
+                return limited;
+            }
+            return new HttpResponseMessage(HttpStatusCode.Created)
+            {
+                Content = new StringContent("""{"id":"ok","status":"pending"}""", Encoding.UTF8, "application/json"),
+            };
+        });
+        using var legacyClient = new HttpClient(legacyHandler);
+        var confirmed = new HashSet<HubShare.SegmentKey>();
+        var firstPass = await HubShare.ShareAsync(legacyClient, "https://legacy.example.com", Key, Fingerprint, 600_000,
+            threeMarks, () => FixedNow, HubRequestSigning.NewNonce, CancellationToken.None, confirmedKeys: confirmed);
+        Assert.Equal(2, firstPass.Submitted);
+        Assert.Equal("HubRateLimited", firstPass.StoppedReason);
+        Assert.Equal(2, confirmed.Count);
+
+        var secondPass = await HubShare.ShareAsync(legacyClient, "https://legacy.example.com", Key, Fingerprint, 600_000,
+            threeMarks, () => FixedNow, HubRequestSigning.NewNonce, CancellationToken.None, confirmedKeys: confirmed);
+        Assert.Equal(1, secondPass.Submitted);
+        Assert.Equal(2, secondPass.AlreadyShared);
+        Assert.Null(secondPass.StoppedReason);
+        Assert.Equal(3, confirmed.Count);
     }
 
     private sealed class StubHandler(Func<HttpRequestMessage, byte[], HttpResponseMessage> respond) : HttpMessageHandler

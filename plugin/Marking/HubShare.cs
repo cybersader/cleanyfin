@@ -22,7 +22,8 @@ internal sealed record HubShareResult(
     int Skipped,
     int Failed,
     string? StoppedReason,
-    int ExcludedExternal = 0);
+    int ExcludedExternal = 0,
+    string? RejectionSummary = null);
 
 /// <summary>
 /// Signs and submits accepted household marks to the configured cleanyfin hub using each user's per-user
@@ -35,7 +36,7 @@ internal sealed record HubShareResult(
 /// </summary>
 internal static class HubShare
 {
-    internal const int MaxBatch = 250;
+    internal const int MaxBatch = 2_000;
     internal const int BatchChunkSize = 100;
     internal const long MaxDurationMs = 48L * 60 * 60 * 1000;
     internal const long MaxSpanMs = 10L * 60 * 1000;
@@ -214,7 +215,8 @@ internal static class HubShare
         Func<DateTimeOffset> clock,
         Func<string> nonce,
         CancellationToken cancellationToken,
-        IMarkingStore? store = null)
+        IMarkingStore? store = null,
+        ISet<SegmentKey>? confirmedKeys = null)
     {
         var baseUrl = apiBase.TrimEnd('/');
         var batchUrl = baseUrl + HubRequestSigning.SegmentsBatchPath;
@@ -252,7 +254,7 @@ internal static class HubShare
                 payload.Severity,
                 payload.Action,
                 payload.SubmitterId);
-            if (!seen.Add(segKey))
+            if (!seen.Add(segKey) || (confirmedKeys is not null && confirmedKeys.Contains(segKey)))
             {
                 alreadyShared++;
                 continue;
@@ -269,6 +271,7 @@ internal static class HubShare
         }
 
         bool useBatch = true;
+        var rejectionCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         for (int offset = 0; offset < payloads.Count && stoppedReason is null; offset += BatchChunkSize)
         {
             int count = Math.Min(BatchChunkSize, payloads.Count - offset);
@@ -280,7 +283,9 @@ internal static class HubShare
                     new SubmitSegmentsBatchPayload { Segments = chunk },
                     SegmentsController.HubJson);
                 int status;
+                bool hasRetryAfter;
                 byte[] replyBytes;
+                bool readOk;
                 try
                 {
                     using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -290,7 +295,8 @@ internal static class HubShare
                     HubRequestSigning.Sign(req, key, HubRequestSigning.SegmentsBatchPath, batchBody, clock(), nonce());
                     using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
                     status = (int)resp.StatusCode;
-                    replyBytes = await ReadSafeReplyAsync(resp.Content, cts.Token).ConfigureAwait(false);
+                    hasRetryAfter = resp.Headers.RetryAfter is not null || resp.Headers.Contains("Retry-After");
+                    (readOk, replyBytes) = await ReadSafeReplyAsync(resp.Content, cts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -305,10 +311,43 @@ internal static class HubShare
 
                 if (status is >= 200 and < 300)
                 {
-                    var (cSubmitted, cAlready, cFailed) = ParseBatchResponse(replyBytes, chunk.Count);
-                    submitted += cSubmitted;
-                    alreadyShared += cAlready;
-                    failed += cFailed;
+                    var parsedBatch = readOk
+                        ? ParseBatchResponse(replyBytes, chunk.Count)
+                        : BatchParseResult.Invalid;
+                    if (!parsedBatch.Valid)
+                    {
+                        failed += chunk.Count;
+                        stoppedReason = "UpstreamInvalid";
+                        break;
+                    }
+
+                    submitted += parsedBatch.Submitted;
+                    alreadyShared += parsedBatch.AlreadyShared;
+                    failed += parsedBatch.Failed;
+                    MergeRejectionReasons(rejectionCounts, parsedBatch.RejectionCounts);
+                    if (confirmedKeys is not null)
+                    {
+                        if (parsedBatch.ConfirmedIndices is not null)
+                        {
+                            foreach (var idx in parsedBatch.ConfirmedIndices)
+                            {
+                                if (idx >= 0 && idx < chunk.Count)
+                                    confirmedKeys.Add(KeyOf(chunk[idx]));
+                            }
+                        }
+                        else if (parsedBatch.Failed == 0)
+                        {
+                            foreach (var p in chunk)
+                                confirmedKeys.Add(KeyOf(p));
+                        }
+                    }
+
+                    if (parsedBatch.TerminalStop is not null)
+                    {
+                        stoppedReason = parsedBatch.TerminalStop;
+                        break;
+                    }
+
                     continue;
                 }
 
@@ -320,7 +359,7 @@ internal static class HubShare
                 else if (status == 400 && chunk.Count > 1)
                 {
                     // Fall back to sequential for this chunk so one rejected mark does not discard valid siblings.
-                    var seq = await SendSequentialChunkAsync(client, singleUrl, key, chunk, clock, nonce, cancellationToken).ConfigureAwait(false);
+                    var seq = await SendSequentialChunkAsync(client, singleUrl, key, chunk, clock, nonce, cancellationToken, confirmedKeys, rejectionCounts).ConfigureAwait(false);
                     submitted += seq.Submitted;
                     alreadyShared += seq.AlreadyShared;
                     failed += seq.Failed;
@@ -330,7 +369,7 @@ internal static class HubShare
                 else
                 {
                     failed += chunk.Count;
-                    stoppedReason = MapTerminalStatus(status);
+                    stoppedReason = MapTerminalStatus(status, readOk ? replyBytes : [], hasRetryAfter);
                     if (stoppedReason is not null)
                     {
                         break;
@@ -342,7 +381,7 @@ internal static class HubShare
 
             if (!useBatch)
             {
-                var seq = await SendSequentialChunkAsync(client, singleUrl, key, chunk, clock, nonce, cancellationToken).ConfigureAwait(false);
+                var seq = await SendSequentialChunkAsync(client, singleUrl, key, chunk, clock, nonce, cancellationToken, confirmedKeys, rejectionCounts).ConfigureAwait(false);
                 submitted += seq.Submitted;
                 alreadyShared += seq.AlreadyShared;
                 failed += seq.Failed;
@@ -355,8 +394,17 @@ internal static class HubShare
             stoppedReason = "BatchLimitReached";
         }
 
-        return new HubShareResult(key.KeyId, fingerprint, submitted, alreadyShared, skipped, failed, stoppedReason, excludedExternal);
+        var rejectionSummary = FormatRejectionSummary(rejectionCounts);
+        return new HubShareResult(key.KeyId, fingerprint, submitted, alreadyShared, skipped, failed, stoppedReason, excludedExternal, rejectionSummary);
     }
+
+    private static SegmentKey KeyOf(SubmitSegmentPayload payload) => new(
+        payload.StartMs,
+        payload.EndMs,
+        payload.Category,
+        payload.Severity,
+        payload.Action,
+        payload.SubmitterId);
 
     private static async Task<(int Submitted, int AlreadyShared, int Failed, string? StoppedReason)> SendSequentialChunkAsync(
         HttpClient client,
@@ -365,7 +413,9 @@ internal static class HubShare
         IReadOnlyList<SubmitSegmentPayload> chunk,
         Func<DateTimeOffset> clock,
         Func<string> nonce,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ISet<SegmentKey>? confirmedKeys,
+        Dictionary<string, int> rejectionCounts)
     {
         int submitted = 0;
         int alreadyShared = 0;
@@ -377,6 +427,8 @@ internal static class HubShare
             var body = JsonSerializer.SerializeToUtf8Bytes(chunk[i], SegmentsController.HubJson);
             int status;
             bool deduplicatedHeader = false;
+            bool hasRetryAfter = false;
+            bool readOk = true;
             byte[] replyBytes = [];
             try
             {
@@ -387,14 +439,15 @@ internal static class HubShare
                 HubRequestSigning.Sign(req, key, HubRequestSigning.SegmentsPath, body, clock(), nonce());
                 using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
                 status = (int)resp.StatusCode;
+                hasRetryAfter = resp.Headers.RetryAfter is not null || resp.Headers.Contains("Retry-After");
                 if (resp.Headers.TryGetValues("X-Cleanyfin-Deduplicated", out var vals))
                 {
                     deduplicatedHeader = vals.Any(v => string.Equals(v, "true", StringComparison.OrdinalIgnoreCase));
                 }
 
-                if (status == 200 && !deduplicatedHeader)
+                if ((status == 200 && !deduplicatedHeader) || status >= 400)
                 {
-                    replyBytes = await ReadSafeReplyAsync(resp.Content, cts.Token).ConfigureAwait(false);
+                    (readOk, replyBytes) = await ReadSafeReplyAsync(resp.Content, cts.Token).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -410,7 +463,8 @@ internal static class HubShare
 
             if (status is >= 200 and < 300)
             {
-                if (deduplicatedHeader || (status == 200 && HasTruthyFlag(replyBytes, "deduplicated")))
+                confirmedKeys?.Add(KeyOf(chunk[i]));
+                if (deduplicatedHeader || (status == 200 && readOk && HasTruthyFlag(replyBytes, "deduplicated")))
                 {
                     alreadyShared++;
                 }
@@ -423,7 +477,13 @@ internal static class HubShare
             }
 
             failed++;
-            stoppedReason = MapTerminalStatus(status);
+            var reason = ClassifyErrorLabel(status, readOk ? replyBytes : [], hasRetryAfter);
+            if (reason is not null)
+            {
+                rejectionCounts[reason] = rejectionCounts.GetValueOrDefault(reason) + 1;
+            }
+
+            stoppedReason = MapTerminalStatus(status, readOk ? replyBytes : [], hasRetryAfter);
             if (stoppedReason is not null)
             {
                 break;
@@ -433,27 +493,90 @@ internal static class HubShare
         return (submitted, alreadyShared, failed, stoppedReason);
     }
 
-    private static string? MapTerminalStatus(int status) => status switch
+    private static string? MapTerminalStatus(int status, byte[] replyBytes, bool hasRetryAfter)
     {
-        401 => "HubUnauthorized",
-        403 => "HubForbidden",
-        405 => "HubReadOnly",
-        429 => "HubRateLimited",
-        507 => "HubStorageFull",
-        >= 500 => "UpstreamUnavailable",
-        _ => null,
-    };
+        if (status == 429)
+        {
+            return IsPendingQuotaReply(replyBytes, hasRetryAfter) ? "PendingQuotaExceeded" : "HubRateLimited";
+        }
 
-    private static async Task<byte[]> ReadSafeReplyAsync(HttpContent? content, CancellationToken cancellationToken)
+        return status switch
+        {
+            401 => "HubUnauthorized",
+            403 => "HubForbidden",
+            405 => "HubReadOnly",
+            451 => "TakedownBlocked",
+            507 => "HubStorageFull",
+            >= 500 => "UpstreamUnavailable",
+            _ => null,
+        };
+    }
+
+    private static bool IsPendingQuotaReply(byte[] replyBytes, bool hasRetryAfter)
+    {
+        if (replyBytes.Length > 0)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(replyBytes);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    var code = TryGetStringProperty(doc.RootElement, "code");
+                    if (string.Equals(code, "pending_quota_exceeded", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                    var err = TryGetStringProperty(doc.RootElement, "error");
+                    if (err is not null && err.Contains("pending", StringComparison.OrdinalIgnoreCase) &&
+                        (err.Contains("limit", StringComparison.OrdinalIgnoreCase) || err.Contains("quota", StringComparison.OrdinalIgnoreCase)))
+                        return true;
+                    if (TryGetArrayProperty(doc.RootElement, "results", out var results))
+                    {
+                        foreach (var item in results.EnumerateArray())
+                        {
+                            if (item.ValueKind != JsonValueKind.Object)
+                                continue;
+                            var itemCode = TryGetStringProperty(item, "code");
+                            var itemErr = TryGetStringProperty(item, "error");
+                            if (string.Equals(itemCode, "pending_quota_exceeded", StringComparison.OrdinalIgnoreCase) ||
+                                (itemErr is not null && itemErr.Contains("pending", StringComparison.OrdinalIgnoreCase)))
+                                return true;
+                        }
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                // Ignore malformed JSON on error response.
+            }
+        }
+
+        return false;
+    }
+
+    private static string? ClassifyErrorLabel(int status, byte[] replyBytes, bool hasRetryAfter)
+    {
+        if (status == 451)
+            return "blocked by hub takedown";
+        if (status == 429)
+            return IsPendingQuotaReply(replyBytes, hasRetryAfter) ? "pending review quota reached" : "hub rate limit";
+        if (status == 403)
+            return "not permitted by hub";
+        if (status == 507)
+            return "hub storage full";
+        if (status == 400)
+            return "rejected by hub validation";
+        return null;
+    }
+
+    private static async Task<(bool Ok, byte[] Bytes)> ReadSafeReplyAsync(HttpContent? content, CancellationToken cancellationToken)
     {
         if (content is null)
         {
-            return [];
+            return (true, []);
         }
 
         try
         {
-            return await CleanyfinSegmentProvider.ReadBoundedAsync(content, MaxReplyBytes, cancellationToken).ConfigureAwait(false);
+            return (true, await CleanyfinSegmentProvider.ReadBoundedAsync(content, MaxReplyBytes, cancellationToken).ConfigureAwait(false));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -461,7 +584,7 @@ internal static class HubShare
         }
         catch (Exception)
         {
-            return [];
+            return (false, []);
         }
     }
 
@@ -484,11 +607,23 @@ internal static class HubShare
         }
     }
 
-    internal static (int Submitted, int AlreadyShared, int Failed) ParseBatchResponse(byte[] jsonBytes, int chunkSize)
+    internal sealed record BatchParseResult(
+        bool Valid,
+        int Submitted,
+        int AlreadyShared,
+        int Failed,
+        List<int>? ConfirmedIndices,
+        Dictionary<string, int>? RejectionCounts,
+        string? TerminalStop)
+    {
+        internal static readonly BatchParseResult Invalid = new(false, 0, 0, 0, null, null, null);
+    }
+
+    internal static BatchParseResult ParseBatchResponse(byte[] jsonBytes, int chunkSize)
     {
         if (jsonBytes.Length == 0)
         {
-            return (chunkSize, 0, 0);
+            return BatchParseResult.Invalid;
         }
 
         try
@@ -497,7 +632,94 @@ internal static class HubShare
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
             {
-                return (chunkSize, 0, 0);
+                return BatchParseResult.Invalid;
+            }
+
+            List<int>? confirmedIndices = null;
+            Dictionary<string, int>? rejectionCounts = null;
+            string? terminalStop = null;
+            int arrayCreated = 0;
+            int arrayDedup = 0;
+            int arrayFailed = 0;
+            bool hasArray = TryGetArrayProperty(root, "results", out var array) || TryGetArrayProperty(root, "segments", out array);
+            if (hasArray)
+            {
+                confirmedIndices = [];
+                rejectionCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+                int idx = 0;
+                foreach (var item in array.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object)
+                    {
+                        return BatchParseResult.Invalid;
+                    }
+
+                    int itemIdx = TryGetIntProperty(item, "index", out var parsedIdx) ? parsedIdx : idx;
+                    bool hasNumStatus = TryGetIntProperty(item, "status", out var numStatus);
+                    var statusStr = TryGetStringProperty(item, "status");
+                    var codeStr = TryGetStringProperty(item, "code");
+                    var errorStr = TryGetStringProperty(item, "error");
+                    bool isError = !string.IsNullOrEmpty(errorStr) ||
+                        (hasNumStatus && numStatus >= 400) ||
+                        string.Equals(statusStr, "error", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(statusStr, "rejected", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(statusStr, "failed", StringComparison.OrdinalIgnoreCase);
+                    if (isError)
+                    {
+                        arrayFailed++;
+                        string label;
+                        if (numStatus == 451 || string.Equals(codeStr, "takedown_blocked", StringComparison.OrdinalIgnoreCase))
+                        {
+                            label = "blocked by hub takedown";
+                        }
+                        else if (numStatus == 429 && (string.Equals(codeStr, "pending_quota_exceeded", StringComparison.OrdinalIgnoreCase) ||
+                            (errorStr is not null && errorStr.Contains("pending", StringComparison.OrdinalIgnoreCase))))
+                        {
+                            label = "pending review quota reached";
+                            terminalStop ??= "PendingQuotaExceeded";
+                        }
+                        else if (numStatus == 507 || string.Equals(codeStr, "storage_full", StringComparison.OrdinalIgnoreCase))
+                        {
+                            label = "hub storage full";
+                            terminalStop ??= "HubStorageFull";
+                        }
+                        else if (numStatus == 403 || string.Equals(codeStr, "submission_forbidden", StringComparison.OrdinalIgnoreCase))
+                        {
+                            label = "not permitted by hub";
+                        }
+                        else
+                        {
+                            label = !string.IsNullOrEmpty(errorStr) ? errorStr : "rejected by hub";
+                        }
+
+                        rejectionCounts[label] = rejectionCounts.GetValueOrDefault(label) + 1;
+                    }
+                    else if ((hasNumStatus && numStatus == 200) ||
+                        (TryGetBooleanProperty(item, "deduplicated", out var isDedup) && isDedup) ||
+                        (TryGetBooleanProperty(item, "duplicate", out var isDup) && isDup) ||
+                        (TryGetBooleanProperty(item, "alreadyShared", out var isAlready) && isAlready) ||
+                        string.Equals(statusStr, "duplicate", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(statusStr, "deduplicated", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(statusStr, "existing", StringComparison.OrdinalIgnoreCase))
+                    {
+                        arrayDedup++;
+                        confirmedIndices.Add(itemIdx);
+                    }
+                    else if ((hasNumStatus && numStatus == 201) ||
+                        string.Equals(statusStr, "created", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(statusStr, "submitted", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(statusStr, "ok", StringComparison.OrdinalIgnoreCase))
+                    {
+                        arrayCreated++;
+                        confirmedIndices.Add(itemIdx);
+                    }
+                    else
+                    {
+                        return BatchParseResult.Invalid;
+                    }
+
+                    idx++;
+                }
             }
 
             bool hasTopCreated = TryGetIntProperty(root, "created", out var topCreated)
@@ -511,55 +733,39 @@ internal static class HubShare
 
             if (hasTopCreated || hasTopDedup || hasTopFailed)
             {
-                return (Math.Max(0, topCreated), Math.Max(0, topDedup), Math.Max(0, topFailed));
+                if (topCreated < 0 || topDedup < 0 || topFailed < 0)
+                    return BatchParseResult.Invalid;
+                if (topCreated + topDedup + topFailed != chunkSize)
+                    return BatchParseResult.Invalid;
+                return new BatchParseResult(true, topCreated, topDedup, topFailed, confirmedIndices, rejectionCounts, terminalStop);
             }
 
-            if (TryGetArrayProperty(root, "results", out var array) || TryGetArrayProperty(root, "segments", out array))
+            if (hasArray && arrayCreated + arrayDedup + arrayFailed == chunkSize)
             {
-                int created = 0;
-                int dedup = 0;
-                int failed = 0;
-                foreach (var item in array.EnumerateArray())
-                {
-                    if (item.ValueKind != JsonValueKind.Object)
-                    {
-                        created++;
-                        continue;
-                    }
-
-                    var status = TryGetStringProperty(item, "status");
-                    var error = TryGetStringProperty(item, "error");
-                    if (!string.IsNullOrEmpty(error) ||
-                        string.Equals(status, "error", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(status, "rejected", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(status, "failed", StringComparison.OrdinalIgnoreCase))
-                    {
-                        failed++;
-                    }
-                    else if ((TryGetBooleanProperty(item, "deduplicated", out var isDedup) && isDedup) ||
-                        (TryGetBooleanProperty(item, "duplicate", out var isDup) && isDup) ||
-                        (TryGetBooleanProperty(item, "alreadyShared", out var isAlready) && isAlready) ||
-                        string.Equals(status, "duplicate", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(status, "deduplicated", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(status, "existing", StringComparison.OrdinalIgnoreCase))
-                    {
-                        dedup++;
-                    }
-                    else
-                    {
-                        created++;
-                    }
-                }
-
-                return (created, dedup, failed);
+                return new BatchParseResult(true, arrayCreated, arrayDedup, arrayFailed, confirmedIndices, rejectionCounts, terminalStop);
             }
         }
         catch (JsonException)
         {
-            // Fall through to optimistic chunk count when a 2xx reply body is non-JSON.
+            return BatchParseResult.Invalid;
         }
 
-        return (chunkSize, 0, 0);
+        return BatchParseResult.Invalid;
+    }
+
+    private static void MergeRejectionReasons(Dictionary<string, int> target, Dictionary<string, int>? source)
+    {
+        if (source is null) return;
+        foreach (var (k, v) in source)
+        {
+            target[k] = target.GetValueOrDefault(k) + v;
+        }
+    }
+
+    private static string? FormatRejectionSummary(Dictionary<string, int> counts)
+    {
+        if (counts.Count == 0) return null;
+        return string.Join(", ", counts.OrderByDescending(kv => kv.Value).Take(3).Select(kv => $"{kv.Value} {kv.Key}"));
     }
 
     private static bool TryGetIntProperty(JsonElement obj, string name, out int value)

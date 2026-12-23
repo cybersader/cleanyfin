@@ -258,6 +258,23 @@ public sealed class SubtitleProfanityTests
         Assert.Empty(s.Flags);
         Assert.Equal("DICK: What the fuck!", s.PreviewText);
 
+        // Non-homograph profanity before a colon ("Bullshit: you never called.") is preserved and flagged as speaker-prefix.
+        var profanityBeforeColon = ProfanityScanner.Scan([new SubtitleCue(1, 1_000, 3_000, "Bullshit: you never called.")], minSeverity: 2, padMs: 0);
+        var bs = Assert.Single(profanityBeforeColon.Suggestions);
+        Assert.Equal("bullshit", Assert.Single(bs.MatchedTerms));
+        Assert.Contains(ProfanityScanner.FlagSpeakerPrefix, bs.Flags);
+
+        // Persisted review flags round-trip through mark-v1 serialization without storing subtitle text.
+        var parsedWithFlags = MarkingRequests.ParseSubtitleMarks(Encoding.UTF8.GetBytes("""{"marks":[{"startMs":1000,"endMs":2000,"severity":2,"action":"skip","flags":["homograph","speaker-prefix"]}]}"""));
+        Assert.True(parsedWithFlags.Accepted);
+        var flagStore = new InMemoryMarkingStore();
+        var flagSvc = new MarkingService(flagStore, HouseholdGovernance(selfApproval: true), Taxonomy.Empty, new FixedClock(new DateTimeOffset(2026, 12, 23, 0, 0, 0, TimeSpan.Zero)));
+        var flaggedMark = flagSvc.ProposeFromSubtitle("mark:sub:flag1", BindingRev, parsedWithFlags.Value!.Marks[0], Reviewer);
+        Assert.True(flaggedMark.Accepted);
+        var reparsedFlagged = MarkingDocuments.ParseMark(MarkingDocuments.WriteMark(flaggedMark.Value!));
+        Assert.True(reparsedFlagged.Accepted);
+        Assert.Equal(["homograph", "speaker-prefix"], reparsedFlagged.Value!.Provenance.Flags.ToArray());
+
         // SDH bracket matches are flagged "sdh" (and "homograph" when applicable), while spoken hits outside brackets are not flagged "sdh".
         var sdhCues = new[]
         {

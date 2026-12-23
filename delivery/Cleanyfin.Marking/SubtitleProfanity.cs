@@ -154,6 +154,7 @@ public static partial class ProfanityScanner
     public const long MaxPadMs = 2_000;
     public const string FlagSdh = "sdh";
     public const string FlagHomograph = "homograph";
+    public const string FlagSpeakerPrefix = "speaker-prefix";
 
     private sealed record Rule(string Label, int Severity, Regex Pattern);
 
@@ -191,12 +192,24 @@ public static partial class ProfanityScanner
         "pussy", "pussies",
     };
 
-    internal static string StripSpeakerPrefixes(string text)
+    internal static string StripSpeakerPrefixes(string text) => StripSpeakerPrefixes(text, out _);
+
+    internal static string StripSpeakerPrefixes(string text, out List<string> strippedPrefixes)
     {
+        strippedPrefixes = [];
         if (string.IsNullOrEmpty(text))
             return string.Empty;
-        var stripped = LineStartSpeakerPrefix.Replace(text, string.Empty);
-        stripped = MidCueSpeakerPrefix.Replace(stripped, " ");
+        var collected = strippedPrefixes;
+        var stripped = LineStartSpeakerPrefix.Replace(text, m =>
+        {
+            collected.Add(m.Value);
+            return string.Empty;
+        });
+        stripped = MidCueSpeakerPrefix.Replace(stripped, m =>
+        {
+            collected.Add(m.Value);
+            return " ";
+        });
         return stripped.Trim();
     }
 
@@ -266,8 +279,8 @@ public static partial class ProfanityScanner
 
         foreach (var cue in cues)
         {
-            var scanText = StripSpeakerPrefixes(cue.Text);
-            if (scanText.Length == 0)
+            var scanText = StripSpeakerPrefixes(cue.Text, out var strippedPrefixes);
+            if (scanText.Length == 0 && strippedPrefixes.Count == 0)
                 continue;
             var outsideSdh = MaskSdhBrackets(scanText);
             bool hasSdhBrackets = !string.Equals(outsideSdh, scanText, StringComparison.Ordinal);
@@ -276,28 +289,64 @@ public static partial class ProfanityScanner
             List<string>? matched = null;
             bool sdhOnlyMatch = false;
             bool homographMatch = false;
+            bool speakerPrefixMatch = false;
 
-            foreach (var rule in Rules)
+            if (scanText.Length > 0)
             {
-                if (rule.Severity < floor)
-                    continue;
-                var matches = rule.Pattern.Matches(scanText);
-                if (matches.Count == 0)
-                    continue;
-                if (rule.Severity > maxSev)
-                    maxSev = rule.Severity;
-                matched ??= [];
-                if (!matched.Contains(rule.Label, StringComparer.Ordinal))
-                    matched.Add(rule.Label);
-                if (hasSdhBrackets && !rule.Pattern.IsMatch(outsideSdh))
-                    sdhOnlyMatch = true;
-                for (int m = 0; m < matches.Count; m++)
+                foreach (var rule in Rules)
                 {
-                    if (HomographTokens.Contains(matches[m].Value))
+                    if (rule.Severity < floor)
+                        continue;
+                    var matches = rule.Pattern.Matches(scanText);
+                    if (matches.Count == 0)
+                        continue;
+                    if (rule.Severity > maxSev)
+                        maxSev = rule.Severity;
+                    matched ??= [];
+                    if (!matched.Contains(rule.Label, StringComparer.Ordinal))
+                        matched.Add(rule.Label);
+                    if (hasSdhBrackets && !rule.Pattern.IsMatch(outsideSdh))
+                        sdhOnlyMatch = true;
+                    for (int m = 0; m < matches.Count; m++)
                     {
-                        homographMatch = true;
-                        break;
+                        if (HomographTokens.Contains(matches[m].Value))
+                        {
+                            homographMatch = true;
+                            break;
+                        }
                     }
+                }
+            }
+
+            // If a stripped speaker prefix itself contains non-homograph profanity (for example "Bullshit: you never called."),
+            // preserve the suggestion flagged as speaker-prefix while still ignoring character-name homographs like "DICK:".
+            if (strippedPrefixes.Count > 0)
+            {
+                var prefixText = string.Join(' ', strippedPrefixes);
+                foreach (var rule in Rules)
+                {
+                    if (rule.Severity < floor)
+                        continue;
+                    var matches = rule.Pattern.Matches(prefixText);
+                    if (matches.Count == 0)
+                        continue;
+                    bool hasNonHomograph = false;
+                    for (int m = 0; m < matches.Count; m++)
+                    {
+                        if (!HomographTokens.Contains(matches[m].Value))
+                        {
+                            hasNonHomograph = true;
+                            break;
+                        }
+                    }
+                    if (!hasNonHomograph)
+                        continue;
+                    if (rule.Severity > maxSev)
+                        maxSev = rule.Severity;
+                    matched ??= [];
+                    if (!matched.Contains(rule.Label, StringComparer.Ordinal))
+                        matched.Add(rule.Label);
+                    speakerPrefixMatch = true;
                 }
             }
 
@@ -323,6 +372,8 @@ public static partial class ProfanityScanner
                 flags.Add(FlagSdh);
             if (homographMatch)
                 flags.Add(FlagHomograph);
+            if (speakerPrefixMatch)
+                flags.Add(FlagSpeakerPrefix);
 
             suggestions.Add(new SubtitleSuggestion(
                 cue.Index,

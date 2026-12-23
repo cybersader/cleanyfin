@@ -112,9 +112,14 @@ public static class MarkingDocuments
         var f = Object(root, "markVersion", "ref", "rev", "bindingRev", "startMs", "endMs", "boundsSource", "?category",
             "?subcategory", "?severity", "?action", "state", "provenance", "editedBy", "?contentSha256");
         Check(Integer(f["markVersion"]) == 1, MarkingRefusal.UnsupportedVersion);
-        var p = Object(f["provenance"], "from", "method", "by", "license");
+        var p = Object(f["provenance"], "from", "method", "by", "license", "?flags");
         var from = Array(p["from"], 64).Select(Reference).ToImmutableArray();
         Check(from.Distinct(StringComparer.Ordinal).Count() == from.Length, MarkingRefusal.DuplicateReference);
+        ImmutableArray<string> flags = default;
+        if (Optional(p, "flags") is { } pf)
+        {
+            flags = Array(pf, 8).Select(fl => OneOf(fl, MarkReviewFlags.All)).Distinct(StringComparer.Ordinal).ToImmutableArray();
+        }
         string? subcategory = null;
         if (Optional(f, "subcategory") is { } s)
         {
@@ -126,7 +131,7 @@ public static class MarkingDocuments
             Optional(f, "category") is { } c ? OneOf(c, CoreCategories.All, MarkingRefusal.UnknownCategory) : null, subcategory,
             Optional(f, "severity") is { } sev ? (int)Integer(sev, 0, 3) : null,
             Optional(f, "action") is { } a ? OneOf(a, Actions) : null, OneOf(f["state"], States),
-            new(from, OneOf(p["method"], Methods), Reference(p["by"]), Reference(p["license"])), Reference(f["editedBy"]),
+            new(from, OneOf(p["method"], Methods), Reference(p["by"]), Reference(p["license"]), flags), Reference(f["editedBy"]),
             Optional(f, "contentSha256") is { } d ? Digest(d) : null);
         CheckMark(mark);
         return mark;
@@ -168,6 +173,13 @@ public static class MarkingDocuments
         w.WriteString("method", m.Provenance.Method);
         w.WriteString("by", m.Provenance.By);
         w.WriteString("license", m.Provenance.License);
+        if (!m.Provenance.Flags.IsDefaultOrEmpty)
+        {
+            w.WriteStartArray("flags");
+            foreach (var fl in m.Provenance.Flags)
+                w.WriteStringValue(fl);
+            w.WriteEndArray();
+        }
         w.WriteEndObject();
         w.WriteString("editedBy", m.EditedBy);
         if (m.ContentSha256 is { } d)

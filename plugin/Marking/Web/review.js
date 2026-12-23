@@ -616,7 +616,7 @@ function renderLists() {
       piece('time', 'mono', `${fmt(m.startMs, true)}–${fmt(m.endMs, true)}`),
       piece('span', 'what', what),
       piece('span', 'pill', m.boundsSource === 'capture-window' ? `${m.state}, rough` : m.state, m.state),
-      ctx && needsContextCheck(ctx.flags) ? piece('span', 'pill flag-context', 'Check context') : null,
+      markNeedsContext(m) ? piece('span', 'pill flag-context', 'Check context') : null,
       isExternalImportMark(m) ? piece('span', 'pill flag-external', 'external') : null,
       m.fileChanged ? piece('span', 'flag', 'FILE CHANGED, review again') : null,
     ], [], () => select(m.ref));
@@ -757,16 +757,21 @@ async function propose() {
 
 async function decide(kind, { autoAdvance = true } = {}) {
   const m = state.mark;
-  if (!m || $(`${kind}Btn`).disabled) return;
-  const nextRef = autoAdvance ? nextUnreviewedMark(state.detail?.marks, m.ref) : null;
-  const res = await marking(`marks/${encodeURIComponent(m.ref)}/${kind}`, { method: 'POST', body: { rev: m.rev } });
-  if (res.status !== 200) { status(`Not ${kind}ed: ${res.refusal ?? res.status}.`, 'refused'); return; }
-  status(`${kind === 'accept' ? 'Accepted' : 'Rejected'} rev ${m.rev} (audit #${res.body.seq}).`, `${kind}ed`);
-  await loadItem(state.itemId, nextRef ?? m.ref);
-  if (nextRef && state.detail?.marks?.some((x) => x.ref === nextRef)) {
-    select(nextRef);
-    const row = $('marks').querySelector(`li[data-ref="${CSS.escape(nextRef)}"]`);
-    row?.scrollIntoView({ block: 'nearest' });
+  if (state.deciding || !m || $(`${kind}Btn`).disabled) return;
+  state.deciding = true;
+  try {
+    const nextRef = autoAdvance ? nextUnreviewedMark(state.detail?.marks, m.ref) : null;
+    const res = await marking(`marks/${encodeURIComponent(m.ref)}/${kind}`, { method: 'POST', body: { rev: m.rev } });
+    if (res.status !== 200) { status(`Not ${kind}ed: ${res.refusal ?? res.status}.`, 'refused'); return; }
+    status(`${kind === 'accept' ? 'Accepted' : 'Rejected'} rev ${m.rev} (audit #${res.body.seq}).`, `${kind}ed`);
+    await loadItem(state.itemId, nextRef ?? m.ref);
+    if (nextRef && state.detail?.marks?.some((x) => x.ref === nextRef)) {
+      select(nextRef);
+      const row = $('marks').querySelector(`li[data-ref="${CSS.escape(nextRef)}"]`);
+      row?.scrollIntoView({ block: 'nearest' });
+    }
+  } finally {
+    state.deciding = false;
   }
 }
 
@@ -838,28 +843,31 @@ async function shareToHub() {
   updateHubShareActions();
   status(`Signing and sharing ${shareable.length} mark(s) to hub…`, 'proposed');
   try {
-    const res = await marking(`items/${itemId}/share-hub`, { method: 'POST', body: {} });
+    const res = await marking(`items/${itemId}/share-hub`, { method: 'POST', body: { cc0: true } });
     if (state.itemId !== itemId) return;
     if (res.status !== 200) {
       const ext = res.body?.excludedExternal > 0 ? ` (${res.body.excludedExternal} external import mark(s) excluded)` : '';
       status(`Could not share to hub: ${res.refusal ?? res.status}${ext}.`, 'refused');
       return;
     }
-    const { submitted, alreadyShared, skipped, failed, excludedExternal, stoppedReason, keyId } = res.body;
+    const { submitted, alreadyShared, skipped, failed, excludedExternal, stoppedReason, rejectionSummary, keyId } = res.body;
     const reasonText = {
       HubReadOnly: 'the configured hub is a read-only mirror (submit writes to the upstream hub)',
       HubRateLimited: 'hub rate limit reached; wait a minute and click Share again to resume remaining marks',
-      HubForbidden: 'this contributor key is banned on the hub',
+      PendingQuotaExceeded: 'your signing key reached its pending review limit on the hub; wait for a moderator to approve existing marks before sharing more',
+      TakedownBlocked: 'the hub permanently removed that release span and blocked resubmission',
+      HubForbidden: 'this contributor key is not permitted to submit to the hub',
       HubUnauthorized: 'hub rejected the request signature or clock skew',
       HubStorageFull: 'hub storage limit reached',
+      UpstreamInvalid: 'hub returned an unreadable or unexpected response',
       UpstreamUnavailable: 'hub could not be reached',
-      BatchLimitReached: 'batch cap of 250 new marks reached; click Share again to send the rest',
+      BatchLimitReached: 'batch cap reached; click Share again to send remaining marks',
     }[stoppedReason] ?? stoppedReason;
     const parts = [`Shared ${submitted} mark(s) to hub as ${keyId} (pending moderator approval)`];
     if (alreadyShared > 0) parts.push(`${alreadyShared} already on hub`);
     if (excludedExternal > 0) parts.push(`${excludedExternal} external import mark(s) excluded`);
     if (skipped > 0) parts.push(`${skipped} skipped (outside hub bounds)`);
-    if (failed > 0) parts.push(`${failed} failed`);
+    if (failed > 0) parts.push(rejectionSummary ? `${failed} failed (${rejectionSummary})` : `${failed} failed`);
     if (reasonText) parts.push(`stopped: ${reasonText}`);
     if (!failed && !stoppedReason) $('hubCc0Confirm').checked = false;
     status(`${parts.join('; ')}.`, failed > 0 || stoppedReason ? 'refused' : 'published');
@@ -1202,7 +1210,9 @@ async function addSubtitleMarks() {
   const indices = [...state.subChecked].sort((a, b) => a - b);
   const marks = indices.map((idx) => {
     const s = state.subSuggestions[idx];
-    return { startMs: s.startMs, endMs: s.endMs, category: 'profanity', severity: s.severity, action };
+    const entry = { startMs: s.startMs, endMs: s.endMs, category: 'profanity', severity: s.severity, action };
+    if (Array.isArray(s.flags) && s.flags.length > 0) entry.flags = s.flags;
+    return entry;
   });
   $('subAddBtn').disabled = true;
   $('subStatus').textContent = `Adding ${marks.length} proposed mark${marks.length === 1 ? '' : 's'}…`;
@@ -1242,6 +1252,7 @@ async function addSubtitleMarks() {
 }
 
 function markNeedsContext(m) {
+  if (needsContextCheck(m?.provenance?.flags)) return true;
   const ctx = state.markContext.get(m.ref);
   return Boolean(ctx && needsContextCheck(ctx.flags));
 }
@@ -1584,9 +1595,11 @@ document.addEventListener('keydown', (e) => {
     i: setIn, I: setIn, o: setOut, O: setOut,
     j: () => stepQueue(1), J: () => stepQueue(1),
     k: () => stepQueue(-1), K: () => stepQueue(-1),
-    Enter: () => propose(),
-    a: () => decide('accept', { autoAdvance: true }), A: () => decide('accept', { autoAdvance: true }),
-    x: () => decide('reject', { autoAdvance: true }), X: () => decide('reject', { autoAdvance: true }),
+    Enter: () => { if (!e.repeat) void propose(); },
+    a: () => { if (!e.repeat) void decide('accept', { autoAdvance: true }); },
+    A: () => { if (!e.repeat) void decide('accept', { autoAdvance: true }); },
+    x: () => { if (!e.repeat) void decide('reject', { autoAdvance: true }); },
+    X: () => { if (!e.repeat) void decide('reject', { autoAdvance: true }); },
     l: () => auditionClip({ toggle: true }), L: () => auditionClip({ toggle: true }),
     t: togglePreviewMute, T: togglePreviewMute,
     u: toggleSound, U: toggleSound,

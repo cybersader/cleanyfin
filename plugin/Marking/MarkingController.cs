@@ -58,6 +58,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     internal Func<string, long, long, CancellationToken, Task<Stream?>>? AudioPreviewProviderOverride { get; init; }
     internal Func<string, Guid, (Video? Video, Governance Governance)>? AudioPreviewAccessOverride { get; init; }
     private const int MaxBody = 64 * 1024;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(Guid UserId, string HubUrl, string Fingerprint), HashSet<HubShare.SegmentKey>> ConfirmedHubShares = new();
     private static readonly string[] VersionedAssetResources =
     [
         "marking.css",
@@ -947,8 +948,10 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     /// </summary>
     [HttpPost("items/{itemId}/share-hub")]
     public async Task<IActionResult> ShareHub(string itemId) =>
-        await ActAsync(await Body(), async (h, user, _) =>
+        await ActAsync(await Body(), async (h, user, body) =>
         {
+            if (!HasCc0Confirmation(body))
+                return Refuse("Cc0ConfirmationRequired", 400);
             var apiBase = ConfiguredHubUrl();
             if (apiBase.Length == 0)
                 return Refuse("HubNotConfigured", 409);
@@ -989,6 +992,14 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             if (durationMs <= 0)
                 return Refuse("UnknownDuration", 409);
             var fingerprint = Moviehash.Fingerprint(video.Path, video.Id);
+            var cacheKey = (user, apiBase, fingerprint);
+            if (ConfirmedHubShares.Count > 512 && !ConfirmedHubShares.ContainsKey(cacheKey))
+                ConfirmedHubShares.Clear();
+            var sharedSet = ConfirmedHubShares.GetOrAdd(cacheKey, _ => []);
+            HashSet<HubShare.SegmentKey> workingConfirmed;
+            lock (sharedSet)
+                workingConfirmed = new HashSet<HubShare.SegmentKey>(sharedSet);
+
             var client = httpClientFactory.CreateClient(NamedClient.Default);
             var shared = await HubShare.ShareAsync(
                 client,
@@ -999,9 +1010,13 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                 accepted,
                 ClockOverride ?? (() => DateTimeOffset.UtcNow),
                 NonceOverride ?? HubRequestSigning.NewNonce,
-                HttpContext.RequestAborted).ConfigureAwait(false);
+                HttpContext.RequestAborted,
+                confirmedKeys: workingConfirmed).ConfigureAwait(false);
 
-            return Json(new JsonObject
+            lock (sharedSet)
+                sharedSet.UnionWith(workingConfirmed);
+
+            var replyObj = new JsonObject
             {
                 ["keyId"] = shared.KeyId,
                 ["fingerprint"] = shared.Fingerprint,
@@ -1011,8 +1026,28 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                 ["failed"] = shared.Failed,
                 ["excludedExternal"] = excludedExternal + shared.ExcludedExternal,
                 ["stoppedReason"] = shared.StoppedReason,
-            });
+            };
+            if (!string.IsNullOrEmpty(shared.RejectionSummary))
+                replyObj["rejectionSummary"] = shared.RejectionSummary;
+            return Json(replyObj);
         });
+
+    private static bool HasCc0Confirmation(byte[] body)
+    {
+        if (body.Length == 0)
+            return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return false;
+            return doc.RootElement.TryGetProperty("cc0", out var el) && el.ValueKind == JsonValueKind.True;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
 
     // The production resolver always goes through Visible and the current household governance. No Hub
     // request, media read or key creation happens inside the household lock.
@@ -1202,10 +1237,14 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                 if (!Path.IsPathFullyQualified(video.Path) || video.Path.Any(char.IsControl) || !System.IO.File.Exists(video.Path))
                     return Refuse("UnknownItem", 404);
                 var encoder = mediaEncoder ?? HttpContext.RequestServices?.GetService(typeof(IMediaEncoder)) as IMediaEncoder;
-                var ffmpegPath = encoder?.EncoderPath;
-                if (string.IsNullOrWhiteSpace(ffmpegPath) || !Path.IsPathFullyQualified(ffmpegPath))
+                var ffmpegPath = encoder?.EncoderPath?.Trim();
+                bool validFfmpeg = !string.IsNullOrWhiteSpace(ffmpegPath) && !ffmpegPath.Any(char.IsControl) &&
+                    (Path.IsPathFullyQualified(ffmpegPath) ||
+                     string.Equals(ffmpegPath, "ffmpeg", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(ffmpegPath, "ffmpeg.exe", StringComparison.OrdinalIgnoreCase));
+                if (!validFfmpeg)
                     return Refuse("AudioPreviewUnavailable", 503);
-                audioStream = await RenderAudioPreviewWavAsync(ffmpegPath, video.Path, startMs.Value, effectiveEndMs, HttpContext.RequestAborted).ConfigureAwait(false);
+                audioStream = await RenderAudioPreviewWavAsync(ffmpegPath!, video.Path, startMs.Value, effectiveEndMs, HttpContext.RequestAborted).ConfigureAwait(false);
                 if (audioStream is null)
                     return Refuse("AudioPreviewFailed", 502);
             }

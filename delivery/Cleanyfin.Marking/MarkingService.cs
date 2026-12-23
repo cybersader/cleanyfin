@@ -126,8 +126,9 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
         Require(governance.MayMark(actor), MarkingRefusal.NotPermitted);
         Require(exact.Action != "cut", MarkingRefusal.InvalidValue);
         var (category, subcategory) = Classify(exact, previousSubcategory: null);
+        var flags = exact.ReviewFlags.IsDefaultOrEmpty ? default : exact.ReviewFlags.Distinct(StringComparer.Ordinal).ToImmutableArray();
         return Create(WithDigest(new Mark(markRef, 1, bindingRev, exact.StartMs, exact.EndMs, Mark.ReviewerBounds, category,
-            subcategory, exact.Severity, exact.Action, Proposed, new([], method, actor, license), actor, null)));
+            subcategory, exact.Severity, exact.Action, Proposed, new([], method, actor, license, flags), actor, null)));
     });
 
     /// <summary>

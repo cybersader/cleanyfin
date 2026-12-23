@@ -19,9 +19,9 @@ export function captureBracket(c) {
     : [Math.max(0, c.atMs - 2000), Math.max(0, c.atMs + 2000)];
 }
 
-/** True when a subtitle suggestion carries R10 context-check flags (homograph or SDH bracket match). */
+/** True when a subtitle suggestion carries R10 context-check flags (homograph, SDH bracket, or speaker prefix match). */
 export function needsContextCheck(flags) {
-  return Array.isArray(flags) && (flags.includes('homograph') || flags.includes('sdh'));
+  return Array.isArray(flags) && (flags.includes('homograph') || flags.includes('sdh') || flags.includes('speaker-prefix'));
 }
 
 /** True when a mark originated from an external filter import and is blocked from Hub CC0 sharing. */
