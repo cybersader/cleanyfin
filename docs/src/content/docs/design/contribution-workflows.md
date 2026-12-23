@@ -1,74 +1,61 @@
 ---
 title: Contribution Workflows
-description: How a segment goes from "someone noticed something" to trusted, published, and mirrorable — marking, moderation, curators, and the automation gate.
+description: How a mark goes from a couch button press to a reviewed household skip, a signed Hub contribution, a curator endorsement, and a mirrored dataset.
 sidebar:
   order: 4
 ---
 
-> Backed by [federation architecture](/cleanyfin/research/federation/) and [taxonomy & data model](/cleanyfin/research/taxonomy/). Siblings: [Data Model](/cleanyfin/design/data-model/) (the schema being written), [Architecture](/cleanyfin/design/architecture/) (the three components), [Tradeoffs](/cleanyfin/project/tradeoffs/), [Concepts](/cleanyfin/design/concepts/).
+> Backed by [federation architecture](/cleanyfin/research/federation/) and [taxonomy and data model](/cleanyfin/research/taxonomy/). See also [Data Model](/cleanyfin/design/data-model/), [Architecture](/cleanyfin/design/architecture/), and [On-TV Quick-Mark](/cleanyfin/design/tv-quick-mark/).
 
-The value of cleanyfin is the **shared, moderated dataset of tagged segments** — not any one client. This page covers how a segment goes from "someone noticed something" to "trusted, published, mirrorable." The whole pipeline is SponsorBlock's proven recipe (R08–R10), specialized to a family-safety tool where a *missed* filter breaks trust.
+Cleanyfin separates fast, zero-friction **capturing** while watching from deliberate **reviewing**, **moderation**, and **curation** afterward. That keeps movie night uninterrupted while protecting households from unvetted or vandalized filters.
 
-## The marking flow (companion PWA)
+## 1. Capturing while watching
 
-The marking client is the thin, static PWA embedded in the Go server binary (R05 stack). A contributor watches their own copy and stamps segments in three taps — **no account, ever** (R08, hard constraint #4).
+Four marking surfaces feed the same household capture store on your Jellyfin server:
 
-```
-watch own file → tap IN → tap OUT → pick category + severity → (optional action) → Submit
-        │                                                                 │
-        │  PWA computes the release fingerprint of the local file          ▼
-        │  (OpenSubtitles moviehash + exact duration — R04)      POST /api/segments
-        ▼                                                        {fingerprint, start_ms,
-   offline? → queue in a local outbox table, sync when online     end_ms, category, severity,
-   (CRDT/outbox lives ONLY in the client — federation R6/R8)       action, submitter_id}
-```
+- **Jellyfin Web OSD:** Click the Cleanyfin control in the video player bar, press `Shift+M` for an instant timestamp mark, or press `Shift+S` to start and close a scene span.
+- **Phone shortcut (`/cleanyfin`):** Open `/cleanyfin` from your phone home screen (QR code in Jellyfin plugin settings) to tap **Mark**, pick a rough category, or start/stop a span against whatever is playing in the household.
+- **Google TV / Android TV Quick-Mark:** Press your configured spare remote button to open the on-screen Quick-Mark drawer (capture, start/end scene span, or scan an offline QR code to jump into your phone) or fire a silent instant mark that can arm a 3-minute phone handoff banner.
+- **Standalone PWA (`pwa/`):** Optional browser app for marking directly against Jellyfin `/Sessions` and submitting to a Hub.
 
-- Times are captured and stored as **integer milliseconds, release-relative**; converted to Jellyfin ticks (×10000) or EDL seconds only at export (R06, taxonomy R6).
-- The submission is keyed to `(title_ref, release fingerprint)`, never a raw filename — that portability is the keystone (R04, [Data Model](/cleanyfin/design/data-model/)).
-- **Metadata only, never media (R01).** The PWA transmits timestamps + category + edit-decision. It never uploads a clip, a frame, a screenshot, an audio snippet, or a subtitle line "for reference." This is a *contribution-level* constraint, not just a distribution one — the submit endpoint has no media field to populate. It is the legal keystone (Family Movie Act / ClearPlay side of the line; see [Problem](/cleanyfin/vision/problem/)).
+All timestamps are stored as **integer milliseconds relative to the release**, and no audio, video, screenshot, or subtitle text is ever transmitted to a Hub (R01).
 
-## The moderation model (R08)
+## 2. Reviewing, cross-rip calibration, and Hub voting (`/cleanyfin/review`)
 
-No gates — reputation and voting, mirroring SponsorBlock at millions of segments.
+After the movie (or via the 3-minute phone handoff), a household reviewer opens `/cleanyfin/review`:
 
-| Mechanism | Rule | Why |
-|---|---|---|
-| Pseudonymous ID | Local UUID hashed 5000× (SHA-256) → public `submitter_id`. No email/account. | Reputation without PII (hard constraint #4). |
-| Voting | `POST /api/vote` up/down, or a category-reclassification vote. | Community self-correction. |
-| Auto-hide | Segment score **≤ −2** → hidden from everyone (still retained in DB). | Cheap vandalism resistance. |
-| Shadowban | A flagged vandal's segments stay visible only to their originating IP; silently hidden from all others; auto-applies to future submits. | Removes the feedback loop that motivates vandals. |
-| Curator locks | A curator-locked segment always wins over unlocked ones; removable only by curators. | Stops churn once a segment is timed perfectly. |
-| Exposure | Weighted-random display gives brand-new segments views so they can accrue votes. | Cold segments still get a chance. |
+1. **Refine and publish locally:** Trim exact start and end timestamps, pick the category (`profanity`, `sexual_dialogue`, `sex_scene`, `nudity`, `violence`, `gore`, `disturbing`, `substance_use`, `crude`), severity (`0` to `3`), and action (`skip`, `mute`, or `mark`), then approve for native Jellyfin playback.
+2. **Inspect and vote on Hub segments:** When a Hub is configured, Review fetches matching community segments using k-anonymity hash-prefix queries so reviewers can compare them against local marks and cast signed **upvote (`+1`)** or **downvote (`-1`)** signals (`POST /Cleanyfin/marking/hub-vote`) using their per-user Ed25519 key.
+3. **Share accepted marks to the Hub:** Reviewers can publish accepted household marks to the primary Hub (`POST /Cleanyfin/marking/items/{itemId}/share-hub`), with duplicate detection and per-user Ed25519 signing (`cleanyfin-request-v1`).
+4. **Compare subtitles for cross-rip calibration (R04):** If your copy is a different rip from a release that already has Hub segments, you can select or upload a reference `.srt`/`.vtt` file in `/cleanyfin/review`. `SubtitleAlignment.cs` compares normalized cue timing strictly inside your Jellyfin server, displays the computed millisecond offset and anchor count, and lets you publish a signed metadata-only calibration (`sourceFingerprint`, `targetFingerprint`, `offsetMs`, durations, and anchor count) to `POST /api/v1/calibrations`.
+5. **Export portable files:** Download **MovieContentFilter `.mcf` (1.1.0)** or **Kodi/mpv `.edl`** files directly from Review or from the Hub's embedded Web UI.
 
-Privacy: queries use the **k-anonymity hash-prefix** (`GET /api/segments/:sha256HashPrefix`, first ~4 chars of the title/release hash) so a node never learns which movie a household is filtering.
+## 3. Hub moderation and embedded Web UI (`/`)
 
-## Curators & trust circles (R09)
+Every Go Hub serves a zero-external-dependency Web UI at `/` with four tabs (**Overview**, **Lookup & Export**, **Curators**, and **Sign & Moderate**):
 
-Subsidiarity without ActivityPub: a curator is just a **namespace inside the one open dataset** that households subscribe to, not a separate server.
+| Mechanism | Shipped rule | Why |
+| --- | --- | --- |
+| **Per-key Ed25519 identity** | Writes are signed with `cleanyfin-request-v1` (method, path, timestamp, nonce, body SHA-256). No email or password account is required. | Prevents spoofing and replay without collecting PII. |
+| **Browser WebCrypto signing** | The Hub Web UI signs requests locally in browser memory using the WebCrypto Ed25519 API. Private keys are never transmitted to the server. | Safe moderation and curator management from any browser without installing CLI tools. |
+| **Moderator approval** | New submissions start `pending` and are never served by default until a configured moderator (`CLEANYFIN_MODERATOR_KEYS`) marks them `approved`. | Stops unvetted or hostile skips from reaching households. |
+| **Verified-voter takedown quorum** | Taking down an `approved` segment (`approved -> hidden`) requires at least `CLEANYFIN_HIDE_QUORUM` verified/moderator downvotes and more verified downvotes than upvotes. | Prevents unilateral takedowns while keeping vandalism easy to reverse. |
+| **Rate limits and size caps** | Per-IP and per-key write rate limits, span caps (at most 10 minutes and 20% of runtime), and optional SQLite `CLEANYFIN_MAX_DB_BYTES` guard. | Protects self-hosted Hubs on modest hardware. |
 
-- A household follows one or more curators whose standards match theirs (e.g. a stricter faith-based set vs. a lighter language-only set). Conflicting community norms coexist as competing/overlapping segment sets.
-- **Precedence rule (the tie-breaker):** `subscribed-curator-locked > community-voted > unmoderated`. Show provenance per applied edit ("skipped by <curator>") so "why was this skipped?" is always answerable.
-- Bootstrapping: start with a small maintainer-blessed curator set + open self-declared curators users subscribe to at their own risk. Curator lists are themselves forkable so no single moderator is a chokepoint. Signed, curator-scoped Git bundles are the designed upgrade path (federation R7) — not built for v1.
+## 4. Curators, self-syncing mirrors, and signed Git bundles (R09)
 
-## The automation gate (R10)
+- **Curator Directory:** Verified contributors and moderators can publish a handle, display name, and bio on the Hub, then endorse or lock approved segments. Households copy handles from the Hub's **Curators** tab into Jellyfin's `SubscribedCurators` setting (and can optionally enable `CuratorsOnly`).
+- **Zero-trust precedence:** The Jellyfin plugin enforces precedence locally in this order: **household marks > subscribed curator locked segments > subscribed curator endorsed segments > general approved community segments**, scoped per category so an excluded category can never suppress an allowed one.
+- **Self-syncing read-only mirrors:** Anyone can mirror a Hub using `docker-compose.mirror.yml` (`CLEANYFIN_READ_ONLY=true` and `CLEANYFIN_MIRROR_SOURCE=<upstream>`). Mirrors sync segments, calibrations, curator profiles, and endorsements atomically on a 15-minute schedule and refuse to overwrite a writable Hub database.
+- **Signed Git curator bundles (`cleanyfin-curator-bundle-v1`):** Curators can export their endorsed segments and calibrations into a deterministic, timestamp-free, Ed25519-signed JSON file suitable for Git hosting:
 
-Auto-detection solves cold-start for the biggest category (profanity/Language) cheaply — but a family-safety tool cannot ship unreviewed. Every automated path is **suggestion-only**:
-
-```
-subtitle word-list match ─┐
-                          ├─→ status = 'auto_suggested', votes = 0
-AI classification ────────┘              │
-                                         ▼
-                      human confirm (1 reviewer) OR N upvotes
-                                         │
-                                         ▼
-                                status = 'published'  ← only these count as trusted
+```bash
+hubctl export-bundle -db /data/cleanyfin.db -curator family-safe -key curator.pem -out family-safe.bundle.json
+hubctl verify-bundle -in family-safe.bundle.json
 ```
 
-- Run subtitle↔audio alignment (ffsubsync-style) **before** deriving mute timings; subtitles drift vs. audio.
-- Default auto-mutes to **whole-cue** (safe, over-mutes) rather than word-level narrowing (error-prone; the Scunthorpe problem). Reviewers tighten to word-level on confirmation.
-- `auto_suggested` segments are never emitted to players and never included in public dumps as trusted — they live in the review queue only.
+Verification enforces exact canonical JSON bytes, sorted order, keyId-to-publicKey binding, SHA-256 payload digest, and Ed25519 signature checks before trusting any bundle.
 
-## Related decisions
+## 5. Automation gate (R10)
 
-R01 (metadata-only), R04 (fingerprint keying), R05 (taxonomy), R08 (moderation), R09 (curators), R10 (automation gate). Open items that touch this flow: Sybil/rate-limit defense depth, whether mirrors ever accept upstream submissions — see [Open Questions](/cleanyfin/project/open-questions/).
+Automated subtitle word-list scans stay strictly **suggestion-only**: scanned matches enter a household's review queue and never become active Jellyfin skips or Hub submissions until a human reviewer explicitly confirms and approves them.
