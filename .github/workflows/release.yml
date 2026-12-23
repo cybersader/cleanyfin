@@ -98,14 +98,18 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
       - name: Select the APK variant
         id: variant
         env:
-          SIGNED: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          PUBLISH: ${{ needs.prepare.outputs.publish }}
+          SIGNED: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' }}
         run: |
           if [[ $SIGNED == true ]]; then
             printf 'build=Release\n' >> "$GITHUB_OUTPUT"
+          elif [[ $PUBLISH == true ]]; then
+            printf 'Published releases require ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, and ANDROID_KEY_ALIAS secrets.\n' >&2
+            exit 1
           else
             printf 'build=Debug\n' >> "$GITHUB_OUTPUT"
           fi
@@ -189,9 +193,9 @@ jobs:
           name: release-hubctl
           path: assets/*.tar.gz
           if-no-files-found: error
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         if: env.PUBLISH == 'true'
         with:
           registry: ghcr.io
