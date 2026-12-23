@@ -5,13 +5,14 @@
 name: Deploy docs to GitHub Pages
 
 on:
-  # Rebuild + redeploy only when the docs site or this workflow changes.
   push:
     branches: [main]
     paths:
       - 'docs/**'
+      - 'plugin/manifest.json'
+      - 'tools/release/build_manifest.py'
       - '.github/workflows/deploy-docs.yml'
-  # Allow manual runs from the Actions tab.
+  # The release workflow dispatches a refresh after publishing new packages.
   workflow_dispatch:
 
 # Least-privilege token that can deploy to Pages via OIDC (official Pages pattern).
@@ -48,6 +49,11 @@ jobs:
       - name: Build site
         run: bun run build
         working-directory: docs
+
+      - name: Include the latest Jellyfin catalog at /cleanyfin/manifest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release/build_manifest.py latest --output docs/dist/manifest.json
 
       # Upload docs/dist — already built with base '/cleanyfin', so it is
       # correct for the project site as-is.

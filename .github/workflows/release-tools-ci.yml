@@ -1,0 +1,33 @@
+name: Release Tools CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tools/release/**'
+      - 'plugin/manifest.json'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/release-tools-ci.yml'
+  pull_request:
+    paths:
+      - 'tools/release/**'
+      - 'plugin/manifest.json'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/release-tools-ci.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-tools-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run release catalog builder tests
+        run: python3 -m unittest discover -s tools/release -v
+      - name: Validate plugin/manifest.json
+        run: python3 -c 'import json; data = json.load(open("plugin/manifest.json")); assert isinstance(data, list) and len(data) == 1'
