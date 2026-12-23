@@ -144,6 +144,36 @@ public class PhoneAccessTests
         Assert.StartsWith("<svg", r.Body, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task PagesAndModulesIncludeContentHashCacheBusters()
+    {
+        var c1 = Controller();
+        var cap = await Results.Run(c1.CapturePage(), c1.HttpContext);
+        Assert.Equal(200, cap.Status);
+        Assert.Equal("no-store", cap.Headers.CacheControl.ToString());
+        Assert.Matches(@"href=""assets/marking\.css\?v=[0-9a-f]{12}""", cap.Body);
+        Assert.Matches(@"src=""assets/capture\.js\?v=[0-9a-f]{12}""", cap.Body);
+
+        var c2 = Controller();
+        var rev = await Results.Run(c2.ReviewPage(), c2.HttpContext);
+        Assert.Equal(200, rev.Status);
+        Assert.Equal("no-store", rev.Headers.CacheControl.ToString());
+        Assert.Matches(@"href=""assets/marking\.css\?v=[0-9a-f]{12}""", rev.Body);
+        Assert.Matches(@"src=""assets/review\.js\?v=[0-9a-f]{12}""", rev.Body);
+
+        var c3 = Controller();
+        var revJs = await Results.Run(c3.Asset("review.js"), c3.HttpContext);
+        Assert.Equal(200, revJs.Status);
+        Assert.Matches(@"from '\./common\.js\?v=[0-9a-f]{12}';", revJs.Body);
+        Assert.Matches(@"from '\./review-core\.js\?v=[0-9a-f]{12}';", revJs.Body);
+
+        var c4 = Controller();
+        var capJs = await Results.Run(c4.Asset("capture.js"), c4.HttpContext);
+        Assert.Equal(200, capJs.Status);
+        Assert.Matches(@"from '\./common\.js\?v=[0-9a-f]{12}';", capJs.Body);
+        Assert.Matches(@"from '\./capture-core\.js\?v=[0-9a-f]{12}';", capJs.Body);
+    }
+
     [Theory]
     [InlineData("manifest.webmanifest")]
     [InlineData("../configPage.html")]

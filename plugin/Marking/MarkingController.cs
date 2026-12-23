@@ -49,6 +49,16 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     internal Func<DateTimeOffset>? ClockOverride { get; init; }
     internal Func<string>? NonceOverride { get; init; }
     private const int MaxBody = 64 * 1024;
+    private static readonly string[] VersionedAssetResources =
+    [
+        "marking.css",
+        "common.js",
+        "capture.js",
+        "capture-core.js",
+        "review.js",
+        "review-core.js",
+    ];
+    private static readonly Lazy<string> MarkingAssetVersion = new(ComputeMarkingAssetVersion);
     private static readonly Dictionary<string, string> Assets = new(StringComparer.Ordinal)
     {
         ["common.js"] = "text/javascript; charset=utf-8",
@@ -96,13 +106,46 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             return NotFound();
         using var m = new MemoryStream();
         s.CopyTo(m);
+        var bytes = m.ToArray();
+        var v = MarkingAssetVersion.Value;
+        if (name is "capture.html" or "review.html")
+        {
+            var html = Encoding.UTF8.GetString(bytes)
+                .Replace("href=\"assets/marking.css\"", $"href=\"assets/marking.css?v={v}\"", StringComparison.Ordinal)
+                .Replace("src=\"assets/capture.js\"", $"src=\"assets/capture.js?v={v}\"", StringComparison.Ordinal)
+                .Replace("src=\"assets/review.js\"", $"src=\"assets/review.js?v={v}\"", StringComparison.Ordinal);
+            bytes = Encoding.UTF8.GetBytes(html);
+        }
+        else if (name is "capture.js" or "review.js")
+        {
+            var js = Encoding.UTF8.GetString(bytes)
+                .Replace("from './common.js';", $"from './common.js?v={v}';", StringComparison.Ordinal)
+                .Replace("from './capture-core.js';", $"from './capture-core.js?v={v}';", StringComparison.Ordinal)
+                .Replace("from './review-core.js';", $"from './review-core.js?v={v}';", StringComparison.Ordinal);
+            bytes = Encoding.UTF8.GetBytes(js);
+        }
         var h = Response.Headers;
-        h.CacheControl = "no-cache";
+        h.CacheControl = name is "capture.html" or "review.html" ? "no-store" : "no-cache";
         h["X-Content-Type-Options"] = "nosniff";
         h["Referrer-Policy"] = "no-referrer";
         h["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
             "media-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
-        return File(m.ToArray(), type);
+        return File(bytes, type);
+    }
+
+    private static string ComputeMarkingAssetVersion()
+    {
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var resource in VersionedAssetResources)
+        {
+            using var stream = typeof(MarkingController).Assembly.GetManifestResourceStream("Cleanyfin.Marking.Web." + resource);
+            if (stream is null)
+                continue;
+            using var ms = new MemoryStream();
+            stream.CopyTo(ms);
+            hasher.AppendData(ms.ToArray());
+        }
+        return Convert.ToHexString(hasher.GetHashAndReset())[..12].ToLowerInvariant();
     }
 
     // ---------------- identity ----------------
