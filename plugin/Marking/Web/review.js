@@ -1,18 +1,29 @@
-import { $, fmt, loginForm, marking, session, signOut, streamUrl } from './common.js';
-import { STANDARD_NOTE, captureBracket, parseTime, publishMessage } from './review-core.js';
+import { $, fmt, loginForm, marking, markingBlob, session, signOut, streamUrl } from './common.js';
+import {
+  STANDARD_NOTE, auditionWindow, captureBracket, effectiveMuted, isExternalImportMark,
+  needsContextCheck, nextMarkInQueue, nextUnreviewedMark, parseTime, publishMessage,
+  shouldSimulateMute, triageStats,
+} from './review-core.js';
 
 // The closed core list, in the order the 1-9 keys pick them (same enum as annotation-snapshot-v1).
 const CORE = ['profanity', 'sexual_dialogue', 'sex_scene', 'nudity', 'violence', 'gore', 'disturbing', 'substance_use', 'crude'];
 const HINT = { language: 'profanity', violence: 'violence' };
 
 const video = $('video');
+const audioPreview = $('audioPreview');
 const state = {
   me: null, itemId: null, detail: null, mark: null, frame: null, inMs: null, outMs: null,
   fps: null, clock: null, timingRow: null, timingFault: null, chain: Promise.resolve(),
   // Standard browser timing: the capture a new mark is placed from, and why the preview cannot play here.
   captureRef: null, videoError: null,
+  // Audio auditioning and simulated mute preview state.
+  userMuted: false, previewMute: false, looping: false, loopMode: null,
+  loopStartMs: null, loopEndMs: null, audioStartMs: null, audioEndMs: null,
+  audioCacheKey: null, audioObjectUrl: null, audioGen: 0, audioAbort: null, rafId: null,
   // Subtitle profanity scan state (ephemeral preview text never leaves the browser).
   subTracks: [], subSuggestions: [], subChecked: new Set(), subUploadText: null, subItemId: null, libTimer: null,
+  // Ephemeral in-session cue quotes/flags keyed by mark ref (never persisted to disk or Hub).
+  markContext: new Map(),
   // MCF/EDL import preview state.
   importFormat: null, importEntries: [], importChecked: new Set(), importItemId: null,
   // Hub share in-flight lock so edition polls or selection changes cannot re-enable double submits.
@@ -213,6 +224,226 @@ function typed(which) {
   render();
 }
 
+// ---------------- audio auditioning & simulated mute preview ----------------
+
+function activeSpan() {
+  if (state.inMs != null && state.outMs != null && state.outMs > state.inMs) return [state.inMs, state.outMs];
+  if (state.mark && state.mark.endMs > state.mark.startMs) return [state.mark.startMs, state.mark.endMs];
+  return [null, null];
+}
+
+function updateAudioControls() {
+  const soundBtn = $('soundBtn');
+  const previewBtn = $('previewMuteBtn');
+  const auditionBtn = $('auditionBtn');
+  soundBtn.setAttribute('aria-pressed', state.userMuted ? 'false' : 'true');
+  soundBtn.textContent = state.userMuted ? 'Sound: muted (U)' : 'Sound: on (U)';
+  previewBtn.setAttribute('aria-pressed', state.previewMute ? 'true' : 'false');
+  previewBtn.textContent = state.previewMute ? 'Preview mute: on (T)' : 'Preview mute (T)';
+  const [spanIn, spanOut] = activeSpan();
+  auditionBtn.disabled = !state.itemId || spanIn == null || spanOut == null || spanOut <= spanIn;
+  auditionBtn.setAttribute('aria-pressed', state.looping ? 'true' : 'false');
+  auditionBtn.textContent = state.looping ? 'Stop loop (L)' : 'Audition clip (L)';
+}
+
+function applyAudioMuteState() {
+  const [spanIn, spanOut] = activeSpan();
+  const videoNow = !state.videoError && !video.paused ? currentMs() : null;
+  const audioNow = state.audioStartMs != null && !audioPreview.paused
+    ? state.audioStartMs + audioPreview.currentTime * 1000
+    : null;
+  const simVideo = shouldSimulateMute(videoNow, spanIn, spanOut, state.previewMute);
+  const simAudio = shouldSimulateMute(audioNow, spanIn, spanOut, state.previewMute);
+  video.muted = effectiveMuted(state.userMuted, simVideo);
+  audioPreview.muted = effectiveMuted(state.userMuted, simAudio);
+  $('previewMuteBtn').dataset.simMuted = (simVideo || simAudio) ? '1' : '0';
+  $('audioMuteBadge').hidden = !simAudio;
+  if (state.looping && state.loopMode === 'video' && !video.paused && videoNow != null &&
+      state.loopEndMs != null && state.loopStartMs != null && videoNow >= state.loopEndMs) {
+    seekMs(state.loopStartMs);
+  }
+}
+
+function muteTick() {
+  state.rafId = null;
+  applyAudioMuteState();
+  if (!video.paused || !audioPreview.paused) {
+    state.rafId = requestAnimationFrame(muteTick);
+  }
+}
+
+function ensureMuteTick() {
+  applyAudioMuteState();
+  if (state.rafId == null && (!video.paused || !audioPreview.paused)) {
+    state.rafId = requestAnimationFrame(muteTick);
+  }
+}
+
+function toggleSound() {
+  state.userMuted = !state.userMuted;
+  applyAudioMuteState();
+  updateAudioControls();
+}
+
+function togglePreviewMute() {
+  state.previewMute = !state.previewMute;
+  applyAudioMuteState();
+  updateAudioControls();
+}
+
+function stopLoop({ pauseMedia = true } = {}) {
+  state.looping = false;
+  state.loopMode = null;
+  state.audioGen++;
+  if (state.audioAbort) {
+    state.audioAbort.abort();
+    state.audioAbort = null;
+  }
+  if (pauseMedia) {
+    video.pause();
+    audioPreview.pause();
+  }
+  applyAudioMuteState();
+  updateAudioControls();
+}
+
+function releaseAudioClip() {
+  stopLoop({ pauseMedia: true });
+  if (state.audioObjectUrl) {
+    URL.revokeObjectURL(state.audioObjectUrl);
+    state.audioObjectUrl = null;
+  }
+  state.audioCacheKey = null;
+  state.audioStartMs = null;
+  state.audioEndMs = null;
+  audioPreview.removeAttribute('src');
+  audioPreview.load();
+  $('audioBar').hidden = true;
+  $('audioMuteBadge').hidden = true;
+}
+
+async function auditionSpan(spanIn, spanOut, { toggle = true } = {}) {
+  if (toggle && state.looping) {
+    stopLoop();
+    return;
+  }
+  const itemId = state.itemId;
+  if (!itemId) return;
+  const win = auditionWindow(spanIn, spanOut, durationMs());
+  if (!win) {
+    status('Choose a mark or set valid start and end times before auditioning.', 'refused');
+    return;
+  }
+  const [winStart, winEnd] = win;
+  stopLoop({ pauseMedia: true });
+  state.loopStartMs = winStart;
+  state.loopEndMs = winEnd;
+  if (!state.videoError) seekMs(winStart);
+
+  const key = `${itemId}:${winStart}:${winEnd}`;
+  const gen = ++state.audioGen;
+  $('audioBar').hidden = false;
+
+  if (state.audioCacheKey === key && state.audioObjectUrl) {
+    state.audioStartMs = winStart;
+    state.audioEndMs = winEnd;
+    state.looping = true;
+    state.loopMode = 'audio';
+    audioPreview.currentTime = 0;
+    $('audioStatus').textContent = `Looping audio clip ${fmt(winStart, true)} to ${fmt(winEnd, true)}`;
+    updateAudioControls();
+    ensureMuteTick();
+    audioPreview.play().catch(() => {});
+    return;
+  }
+
+  $('audioStatus').textContent = `Loading audio clip ${fmt(winStart, true)} to ${fmt(winEnd, true)}…`;
+  const controller = new AbortController();
+  state.audioAbort = controller;
+  try {
+    const res = await markingBlob(`items/${itemId}/audio-preview?startMs=${winStart}&endMs=${winEnd}`, { signal: controller.signal });
+    if (gen !== state.audioGen || state.itemId !== itemId) return;
+    if (res.status === 200 && res.blob) {
+      if (state.audioObjectUrl) URL.revokeObjectURL(state.audioObjectUrl);
+      state.audioObjectUrl = URL.createObjectURL(res.blob);
+      state.audioCacheKey = key;
+      state.audioStartMs = winStart;
+      state.audioEndMs = winEnd;
+      audioPreview.src = state.audioObjectUrl;
+      state.looping = true;
+      state.loopMode = 'audio';
+      $('audioStatus').textContent = `Looping audio clip ${fmt(winStart, true)} to ${fmt(winEnd, true)}`;
+      updateAudioControls();
+      ensureMuteTick();
+      await audioPreview.play().catch(() => {});
+      return;
+    }
+    if (!state.videoError) {
+      $('audioBar').hidden = true;
+      state.looping = true;
+      state.loopMode = 'video';
+      seekMs(winStart);
+      updateAudioControls();
+      ensureMuteTick();
+      await video.play().catch(() => {});
+      return;
+    }
+    $('audioStatus').textContent = `Audio preview unavailable (${res.refusal ?? res.status}).`;
+    status(`Audio preview unavailable (${res.refusal ?? res.status}).`, 'refused');
+    updateAudioControls();
+  } catch (err) {
+    if (err?.name === 'AbortError' || gen !== state.audioGen) return;
+    if (!state.videoError) {
+      $('audioBar').hidden = true;
+      state.looping = true;
+      state.loopMode = 'video';
+      seekMs(winStart);
+      updateAudioControls();
+      ensureMuteTick();
+      await video.play().catch(() => {});
+      return;
+    }
+    $('audioStatus').textContent = 'Audio preview failed to load.';
+    updateAudioControls();
+  } finally {
+    if (state.audioAbort === controller) state.audioAbort = null;
+  }
+}
+
+function auditionClip({ toggle = true } = {}) {
+  const [spanIn, spanOut] = activeSpan();
+  if (spanIn == null || spanOut == null || spanOut <= spanIn) {
+    if (toggle && state.looping) { stopLoop(); return; }
+    status('Choose a mark or set start and end times before auditioning.', 'refused');
+    return;
+  }
+  void auditionSpan(spanIn, spanOut, { toggle });
+}
+
+function nudgeOut(deltaMs) {
+  if (!canEdit() || state.outMs == null) return;
+  let next = clampMs(state.outMs + deltaMs);
+  if (state.inMs != null && next <= state.inMs) next = state.inMs + 1;
+  state.outMs = next;
+  render();
+}
+
+function nudgeInOrTransport(deltaMs) {
+  if (!state.videoError) return nudgeBy(deltaMs);
+  if (!canEdit() || state.inMs == null) return;
+  let next = clampMs(state.inMs + deltaMs);
+  if (state.outMs != null && next >= state.outMs) next = Math.max(0, state.outMs - 1);
+  state.inMs = next;
+  render();
+}
+
+function contextCheckLabel(flags) {
+  const tags = [];
+  if (flags.includes('homograph')) tags.push('homograph');
+  if (flags.includes('sdh')) tags.push('SDH');
+  return tags.length ? `Check context (${tags.join(', ')})` : 'Check context';
+}
+
 // ---------------- render ----------------
 
 function canEdit() {
@@ -275,10 +506,46 @@ function render() {
   const m = state.mark;
   $('markTitle').textContent = m ? `${m.ref.slice(0, 13)}… rev ${m.rev}, ${m.state}${m.boundsSource === 'capture-window' ? ', rough' : ''}` : '(choose a mark)';
   if (!m && state.captureRef) $('markTitle').textContent = '(new mark from a phone capture)';
+  const cueBox = $('cueContext');
+  const ctx = m ? state.markContext.get(m.ref) : null;
+  if (ctx) {
+    cueBox.hidden = false;
+    const metaNodes = (ctx.matchedTerms ?? []).map((term) => piece('span', 'sub-term', term));
+    if (needsContextCheck(ctx.flags)) metaNodes.push(piece('span', 'pill flag-context', contextCheckLabel(ctx.flags)));
+    $('cueContextMeta').replaceChildren(...metaNodes);
+    $('cueContextText').textContent = ctx.previewText;
+  } else {
+    cueBox.hidden = true;
+    $('cueContextMeta').replaceChildren();
+    $('cueContextText').textContent = '';
+  }
   document.body.dataset.refine = refine ? '1' : '0';
+  updateTriageBar();
+  updateAudioControls();
+  applyAudioMuteState();
   updateSubtitleActions();
   updateAcceptAllButton();
   updateInteropActions();
+}
+
+function updateTriageBar() {
+  const bar = $('triageBar');
+  const marks = state.detail?.marks ?? [];
+  const stats = triageStats(marks);
+  bar.hidden = stats.total === 0;
+  if (stats.total === 0) return;
+  $('triageProgress').textContent = `${stats.reviewed} / ${stats.total} reviewed`;
+  $('prevMarkBtn').disabled = stats.total < 2;
+  $('nextMarkBtn').disabled = stats.total < 2;
+}
+
+function stepQueue(delta) {
+  const marks = state.detail?.marks ?? [];
+  const nextRef = nextMarkInQueue(marks, state.mark?.ref ?? null, delta);
+  if (!nextRef) return;
+  select(nextRef);
+  const row = $('marks').querySelector(`li[data-ref="${CSS.escape(nextRef)}"]`);
+  row?.scrollIntoView({ block: 'nearest' });
 }
 
 const piece = (tag, cls, text, dataState) => {
@@ -344,10 +611,13 @@ function renderLists() {
   $('markCount').textContent = String(d.marks.length);
   $('marks').replaceChildren(...d.marks.map((m) => {
     const what = m.category ? `${m.category}${m.subcategory ? ` (${m.subcategory})` : ''}, severity ${m.severity}, ${m.action}` : 'not classified';
+    const ctx = state.markContext.get(m.ref);
     const el = li([
       piece('time', 'mono', `${fmt(m.startMs, true)}–${fmt(m.endMs, true)}`),
       piece('span', 'what', what),
       piece('span', 'pill', m.boundsSource === 'capture-window' ? `${m.state}, rough` : m.state, m.state),
+      ctx && needsContextCheck(ctx.flags) ? piece('span', 'pill flag-context', 'Check context') : null,
+      isExternalImportMark(m) ? piece('span', 'pill flag-external', 'external') : null,
       m.fileChanged ? piece('span', 'flag', 'FILE CHANGED, review again') : null,
     ], [], () => select(m.ref));
     el.dataset.ref = m.ref;
@@ -359,7 +629,13 @@ function renderLists() {
 // ---------------- actions ----------------
 
 async function loadItem(itemId, keepMark) {
-  if (state.itemId !== itemId) resetHubFeedback();
+  if (state.itemId !== itemId) {
+    resetHubFeedback();
+    releaseAudioClip();
+    state.markContext.clear();
+    $('hubCc0Confirm').checked = false;
+    $('importOrigin').value = 'external';
+  }
   state.itemId = itemId;
   const res = await marking(`items/${itemId}`);
   if (state.itemId !== itemId) return;
@@ -408,6 +684,7 @@ function select(ref) {
   const m = state.detail.marks.find((x) => x.ref === ref);
   state.mark = m ?? null;
   if (!m) return;
+  stopLoop({ pauseMedia: true });
   state.captureRef = null;
   const capture = state.detail.captures.find((c) => m.provenance.from.includes(c.ref));
   $('category').value = m.category ?? HINT[capture?.category] ?? (CORE.includes(capture?.category) ? capture.category : '');
@@ -478,13 +755,19 @@ async function propose() {
   await loadItem(state.itemId, m.ref);
 }
 
-async function decide(kind) {
+async function decide(kind, { autoAdvance = true } = {}) {
   const m = state.mark;
   if (!m || $(`${kind}Btn`).disabled) return;
+  const nextRef = autoAdvance ? nextUnreviewedMark(state.detail?.marks, m.ref) : null;
   const res = await marking(`marks/${encodeURIComponent(m.ref)}/${kind}`, { method: 'POST', body: { rev: m.rev } });
   if (res.status !== 200) { status(`Not ${kind}ed: ${res.refusal ?? res.status}.`, 'refused'); return; }
   status(`${kind === 'accept' ? 'Accepted' : 'Rejected'} rev ${m.rev} (audit #${res.body.seq}).`, `${kind}ed`);
-  await loadItem(state.itemId, m.ref);
+  await loadItem(state.itemId, nextRef ?? m.ref);
+  if (nextRef && state.detail?.marks?.some((x) => x.ref === nextRef)) {
+    select(nextRef);
+    const row = $('marks').querySelector(`li[data-ref="${CSS.escape(nextRef)}"]`);
+    row?.scrollIntoView({ block: 'nearest' });
+  }
 }
 
 async function publish() {
@@ -493,26 +776,49 @@ async function publish() {
   status(publishMessage(res.body), 'published');
 }
 
-function shareableAcceptedMarks() {
-  if (!state.me?.mayReview || !state.detail?.binding || !state.detail?.marks) return [];
-  return state.detail.marks.filter((m) => m.state === 'accepted' && !m.fileChanged && m.category && m.action && m.severity != null);
+function acceptedMarksSplit() {
+  if (!state.me?.mayReview || !state.detail?.binding || !state.detail?.marks) return { shareable: [], external: [] };
+  const accepted = state.detail.marks.filter((m) => m.state === 'accepted' && !m.fileChanged && m.category && m.action && m.severity != null);
+  const shareable = [];
+  const external = [];
+  for (const m of accepted) {
+    if (isExternalImportMark(m)) external.push(m);
+    else shareable.push(m);
+  }
+  return { shareable, external };
 }
 
 function updateHubShareActions() {
   const btn = $('shareHubBtn');
   const info = $('hubShareInfo');
+  const cc0Wrap = $('hubCc0Wrap');
+  const cc0Box = $('hubCc0Confirm');
+  const excludedNote = $('hubExcludedNote');
   if (!btn || !info) return;
   const isReviewer = Boolean(state.me?.mayReview);
   btn.hidden = !isReviewer;
   info.hidden = !isReviewer;
-  if (!isReviewer) return;
+  if (cc0Wrap) cc0Wrap.hidden = !isReviewer || !state.me?.hubConfigured;
+  if (!isReviewer) {
+    if (excludedNote) excludedNote.hidden = true;
+    return;
+  }
   if (!state.me?.hubConfigured) {
     btn.disabled = true;
+    if (excludedNote) excludedNote.hidden = true;
     info.textContent = 'Household-only mode (set a Hub API URL in Cleanyfin settings to share).';
     return;
   }
-  const count = shareableAcceptedMarks().length;
-  btn.disabled = state.hubSharing || !state.itemId || !state.detail?.binding || count === 0;
+  const { shareable, external } = acceptedMarksSplit();
+  if (excludedNote) {
+    excludedNote.hidden = external.length === 0;
+    if (external.length > 0) {
+      excludedNote.textContent = `${external.length} accepted mark${external.length === 1 ? '' : 's'} came from an external import and ${external.length === 1 ? 'is' : 'are'} excluded from Hub sharing (still usable locally and in .mcf / .edl exports).`;
+    }
+  }
+  const count = shareable.length;
+  const confirmed = Boolean(cc0Box?.checked);
+  btn.disabled = state.hubSharing || !state.itemId || !state.detail?.binding || count === 0 || !confirmed;
   btn.textContent = state.hubSharing
     ? 'Sharing to hub…'
     : count > 0 ? `Share ${count} accepted mark${count === 1 ? '' : 's'} to hub` : 'Share accepted marks to hub';
@@ -521,13 +827,13 @@ function updateHubShareActions() {
 
 async function shareToHub() {
   const itemId = state.itemId;
-  const shareable = shareableAcceptedMarks();
-  if (state.hubSharing || !itemId || !state.me?.hubConfigured || shareable.length === 0) return;
+  const { shareable } = acceptedMarksSplit();
+  if (state.hubSharing || !itemId || !state.me?.hubConfigured || shareable.length === 0 || !$('hubCc0Confirm').checked) return;
   const keyNote = state.me.hubKeyId ? ` under ${state.me.hubKeyId}` : '';
   const title = state.detail?.item?.name ?? 'this title';
   if (!window.confirm(
-    `Share ${shareable.length} accepted metadata-only mark(s) for "${title}" to the configured Cleanyfin hub${keyNote}? ` +
-    'Marks already on the hub are skipped automatically; new marks land pending until a hub moderator approves them. Household custom labels are never sent.')) return;
+    `Permanently dedicate ${shareable.length} accepted metadata-only mark(s) for "${title}" to the public domain under CC0-1.0 and share them to the configured Cleanyfin hub${keyNote}? ` +
+    'Marks already on the hub are skipped automatically; new marks land pending until a hub moderator approves them. Household custom labels and external imports are never sent.')) return;
   state.hubSharing = true;
   updateHubShareActions();
   status(`Signing and sharing ${shareable.length} mark(s) to hub…`, 'proposed');
@@ -535,10 +841,11 @@ async function shareToHub() {
     const res = await marking(`items/${itemId}/share-hub`, { method: 'POST', body: {} });
     if (state.itemId !== itemId) return;
     if (res.status !== 200) {
-      status(`Could not share to hub: ${res.refusal ?? res.status}.`, 'refused');
+      const ext = res.body?.excludedExternal > 0 ? ` (${res.body.excludedExternal} external import mark(s) excluded)` : '';
+      status(`Could not share to hub: ${res.refusal ?? res.status}${ext}.`, 'refused');
       return;
     }
-    const { submitted, alreadyShared, skipped, failed, stoppedReason, keyId } = res.body;
+    const { submitted, alreadyShared, skipped, failed, excludedExternal, stoppedReason, keyId } = res.body;
     const reasonText = {
       HubReadOnly: 'the configured hub is a read-only mirror (submit writes to the upstream hub)',
       HubRateLimited: 'hub rate limit reached; wait a minute and click Share again to resume remaining marks',
@@ -550,9 +857,11 @@ async function shareToHub() {
     }[stoppedReason] ?? stoppedReason;
     const parts = [`Shared ${submitted} mark(s) to hub as ${keyId} (pending moderator approval)`];
     if (alreadyShared > 0) parts.push(`${alreadyShared} already on hub`);
+    if (excludedExternal > 0) parts.push(`${excludedExternal} external import mark(s) excluded`);
     if (skipped > 0) parts.push(`${skipped} skipped (outside hub bounds)`);
     if (failed > 0) parts.push(`${failed} failed`);
     if (reasonText) parts.push(`stopped: ${reasonText}`);
+    if (!failed && !stoppedReason) $('hubCc0Confirm').checked = false;
     status(`${parts.join('; ')}.`, failed > 0 || stoppedReason ? 'refused' : 'published');
   } finally {
     state.hubSharing = false;
@@ -815,16 +1124,26 @@ function renderSubtitleSuggestions() {
     sev.dataset.sev = String(s.severity);
     meta.append(sev);
     for (const term of s.matchedTerms ?? []) meta.append(piece('span', 'sub-term', term));
+    if (needsContextCheck(s.flags)) meta.append(piece('span', 'pill flag-context', contextCheckLabel(s.flags)));
     if (s.alreadyCovered) meta.append(piece('span', 'pill', 'already marked', 'accepted'));
     row.append(cb, meta);
+    const rowActions = document.createElement('div');
+    rowActions.className = 'sub-pick-actions';
     if (!state.videoError && state.detail?.binding) {
       const jump = document.createElement('button');
       jump.type = 'button';
       jump.className = 'small ghost';
       jump.textContent = 'Jump';
       jump.addEventListener('click', () => seekMs(s.startMs));
-      row.append(jump);
+      rowActions.append(jump);
     }
+    const audition = document.createElement('button');
+    audition.type = 'button';
+    audition.className = 'small ghost';
+    audition.textContent = 'Audition';
+    audition.addEventListener('click', () => void auditionSpan(s.startMs, s.endMs, { toggle: false }));
+    rowActions.append(audition);
+    row.append(rowActions);
     row.append(piece('p', 'sub-quote', s.previewText));
     return row;
   }));
@@ -857,11 +1176,19 @@ async function runSubtitleScan(uploadText = null) {
     state.subItemId = itemId;
     state.subSuggestions = suggestions ?? [];
     state.subChecked = new Set();
-    state.subSuggestions.forEach((s, i) => { if (!s.alreadyCovered) state.subChecked.add(i); });
+    let flaggedCount = 0;
+    state.subSuggestions.forEach((s, i) => {
+      if (needsContextCheck(s.flags)) {
+        if (!s.alreadyCovered) flaggedCount++;
+        return;
+      }
+      if (!s.alreadyCovered) state.subChecked.add(i);
+    });
     const fresh = state.subChecked.size;
+    const flaggedNote = flaggedCount > 0 ? `, ${flaggedCount} flagged to check context` : '';
     $('subStatus').textContent = matchCount === 0
       ? `Scanned ${cueCount} cues: no profanity matches at this severity.`
-      : `Scanned ${cueCount} cues: ${matchCount} match${matchCount === 1 ? '' : 'es'} (${fresh} new).${!state.detail?.binding ? ' Waiting for file verification before adding marks.' : ''}`;
+      : `Scanned ${cueCount} cues: ${matchCount} match${matchCount === 1 ? '' : 'es'} (${fresh} selected${flaggedNote}).${!state.detail?.binding ? ' Waiting for file verification before adding marks.' : ''}`;
     renderSubtitleSuggestions();
   } finally {
     if (state.itemId === itemId) updateSubtitleActions();
@@ -892,11 +1219,21 @@ async function addSubtitleMarks() {
       return;
     }
     added += res.body.count;
-    firstRef ??= res.body.marks?.[0]?.ref ?? null;
-    for (const idx of chunkIdx) {
-      state.subSuggestions[idx].alreadyCovered = true;
+    const createdMarks = res.body.marks ?? [];
+    firstRef ??= createdMarks[0]?.ref ?? null;
+    chunkIdx.forEach((idx, offset) => {
+      const sug = state.subSuggestions[idx];
+      const created = createdMarks[offset];
+      if (created?.ref && sug) {
+        state.markContext.set(created.ref, {
+          previewText: sug.previewText ?? '',
+          matchedTerms: Array.isArray(sug.matchedTerms) ? sug.matchedTerms : [],
+          flags: Array.isArray(sug.flags) ? sug.flags : [],
+        });
+      }
+      sug.alreadyCovered = true;
       state.subChecked.delete(idx);
-    }
+    });
   }
   renderSubtitleSuggestions();
   $('subStatus').textContent = `Added ${added} proposed mark${added === 1 ? '' : 's'}. Review or accept them, then Publish.`;
@@ -904,11 +1241,16 @@ async function addSubtitleMarks() {
   await loadItem(itemId, firstRef);
 }
 
+function markNeedsContext(m) {
+  const ctx = state.markContext.get(m.ref);
+  return Boolean(ctx && needsContextCheck(ctx.flags));
+}
+
 function eligibleBatchMarks() {
   if (!state.me?.mayReview || !state.detail?.marks) return [];
   return state.detail.marks.filter((m) =>
     m.state === 'proposed' && !m.fileChanged && m.boundsSource === 'reviewer' &&
-    m.category && m.action && m.severity != null &&
+    m.category && m.action && m.severity != null && !markNeedsContext(m) &&
     (state.me.selfApproval || (m.provenance?.by !== state.me.user && m.editedBy !== state.me.user)));
 }
 
@@ -1011,6 +1353,7 @@ async function previewImportFile(file) {
   state.importItemId = itemId;
   state.importFormat = res.body.format;
   state.importEntries = res.body.entries ?? [];
+  $('importOrigin').value = 'external';
   state.importChecked = new Set();
   state.importEntries.forEach((e, i) => { if (!e.alreadyCovered) state.importChecked.add(i); });
   const fresh = state.importChecked.size;
@@ -1033,12 +1376,13 @@ async function addImportedMarks() {
   });
   $('importAddBtn').disabled = true;
   $('interopStatus').textContent = `Adding ${marks.length} imported mark${marks.length === 1 ? '' : 's'}…`;
+  const origin = $('importOrigin').value === 'self' ? 'self' : 'external';
   let added = 0;
   let firstRef = null;
   for (let i = 0; i < marks.length; i += 250) {
     const chunk = marks.slice(i, i + 250);
     const chunkIdx = indices.slice(i, i + 250);
-    const res = await marking(`items/${itemId}/import-marks`, { method: 'POST', body: { format: state.importFormat, marks: chunk } });
+    const res = await marking(`items/${itemId}/import-marks`, { method: 'POST', body: { format: state.importFormat, origin, marks: chunk } });
     if (state.itemId !== itemId) return;
     if (res.status !== 201) {
       $('interopStatus').textContent = `Import refused: ${res.refusal ?? res.status}.`;
@@ -1092,13 +1436,27 @@ $('fwd1s').addEventListener('click', () => nudgeBy(1000));
 $('startEdit').addEventListener('change', () => typed('in'));
 $('endEdit').addEventListener('change', () => typed('out'));
 $('action').addEventListener('change', () => render());
-$('playBtn').addEventListener('click', () => (video.paused ? video.play() : video.pause()));
+$('playBtn').addEventListener('click', () => {
+  if (state.loopMode === 'audio' || (state.videoError && state.audioObjectUrl)) {
+    if (audioPreview.paused) audioPreview.play().catch(() => {});
+    else audioPreview.pause();
+    return;
+  }
+  if (video.paused) video.play().catch(() => {});
+  else video.pause();
+});
+$('auditionBtn').addEventListener('click', () => auditionClip({ toggle: true }));
+$('soundBtn').addEventListener('click', toggleSound);
+$('previewMuteBtn').addEventListener('click', togglePreviewMute);
+$('prevMarkBtn').addEventListener('click', () => stepQueue(-1));
+$('nextMarkBtn').addEventListener('click', () => stepQueue(1));
+$('hubCc0Confirm').addEventListener('change', updateHubShareActions);
 $('goForm').addEventListener('submit', (e) => { e.preventDefault(); void goTo($('goTo').value); $('goTo').blur(); });
 $('setIn').addEventListener('click', setIn);
 $('setOut').addEventListener('click', setOut);
 $('proposeBtn').addEventListener('click', () => void propose());
-$('acceptBtn').addEventListener('click', () => void decide('accept'));
-$('rejectBtn').addEventListener('click', () => void decide('reject'));
+$('acceptBtn').addEventListener('click', () => void decide('accept', { autoAdvance: true }));
+$('rejectBtn').addEventListener('click', () => void decide('reject', { autoAdvance: true }));
 $('publishBtn').addEventListener('click', () => void publish());
 $('shareHubBtn').addEventListener('click', () => void shareToHub());
 $('acceptAllBtn').addEventListener('click', () => void acceptAllProposed());
@@ -1118,7 +1476,9 @@ for (const id of ['subSeverity', 'subPad']) {
 }
 $('subSelectNew').addEventListener('click', () => {
   state.subChecked = new Set();
-  state.subSuggestions.forEach((s, i) => { if (!s.alreadyCovered) state.subChecked.add(i); });
+  state.subSuggestions.forEach((s, i) => {
+    if (!s.alreadyCovered && !needsContextCheck(s.flags)) state.subChecked.add(i);
+  });
   renderSubtitleSuggestions();
 });
 $('subSelectNone').addEventListener('click', () => { state.subChecked.clear(); renderSubtitleSuggestions(); });
@@ -1147,10 +1507,35 @@ $('librarySearch').addEventListener('input', (e) => {
 });
 $('itemSelect').addEventListener('change', (e) => { if (e.target.value) void loadItem(e.target.value); });
 $('signOutBtn').addEventListener('click', async () => { await signOut(); location.reload(); });
-video.addEventListener('play', () => { $('playBtn').textContent = 'Pause'; });
-video.addEventListener('pause', () => { $('playBtn').textContent = 'Play'; });
+video.addEventListener('play', () => {
+  $('playBtn').textContent = 'Pause';
+  if (!audioPreview.paused) audioPreview.pause();
+  ensureMuteTick();
+});
+video.addEventListener('pause', () => {
+  $('playBtn').textContent = 'Play';
+  applyAudioMuteState();
+});
+audioPreview.addEventListener('play', () => {
+  if (!video.paused) video.pause();
+  ensureMuteTick();
+});
+audioPreview.addEventListener('pause', () => {
+  applyAudioMuteState();
+});
+audioPreview.addEventListener('ended', () => {
+  if (state.looping && state.loopMode === 'audio') {
+    audioPreview.currentTime = 0;
+    audioPreview.play().catch(() => {});
+  } else {
+    applyAudioMuteState();
+  }
+});
 // Standard timing reads the playback clock, so keep the readout current while it plays or seeks.
-for (const ev of ['timeupdate', 'seeked']) video.addEventListener(ev, () => { if (state.detail && !frameNav()) render(); });
+for (const ev of ['timeupdate', 'seeked']) video.addEventListener(ev, () => {
+  applyAudioMuteState();
+  if (state.detail && !frameNav()) render();
+});
 video.addEventListener('loadeddata', () => { video.closest('.player')?.classList.remove('unplayable'); });
 video.addEventListener('error', () => {
   const code = video.error?.code;
@@ -1158,7 +1543,7 @@ video.addEventListener('error', () => {
   video.closest('.player')?.classList.add('unplayable');
   const note = $('videoNote');
   note.textContent = `Direct preview is not playable in this browser (${state.videoError}; files such as MKV, HEVC or AC-3 often are not). ` +
-    'You can still type start and end times, use phone captures, and propose, accept and publish marks.';
+    'Click Audition clip (L) to play a bounded server audio preview around any mark, or type start and end times.';
   note.hidden = false;
   if (state.detail) render();
 });
@@ -1183,13 +1568,39 @@ function shortcutTarget(e) {
 document.addEventListener('keydown', (e) => {
   if (!shortcutTarget(e)) return;
   const k = e.key;
+  if (k === '{' || (e.shiftKey && (k === '[' || e.code === 'BracketLeft'))) {
+    e.preventDefault();
+    nudgeOut(-100);
+    return;
+  }
+  if (k === '}' || (e.shiftKey && (k === ']' || e.code === 'BracketRight'))) {
+    e.preventDefault();
+    nudgeOut(100);
+    return;
+  }
   const acts = {
     ',': () => stepFrame(-1), '.': () => stepFrame(1),
-    '[': () => nudgeBy(-100), ']': () => nudgeBy(100), i: setIn, I: setIn, o: setOut, O: setOut,
-    Enter: () => propose(), a: () => decide('accept'), A: () => decide('accept'),
+    '[': () => nudgeInOrTransport(-100), ']': () => nudgeInOrTransport(100),
+    i: setIn, I: setIn, o: setOut, O: setOut,
+    j: () => stepQueue(1), J: () => stepQueue(1),
+    k: () => stepQueue(-1), K: () => stepQueue(-1),
+    Enter: () => propose(),
+    a: () => decide('accept', { autoAdvance: true }), A: () => decide('accept', { autoAdvance: true }),
+    x: () => decide('reject', { autoAdvance: true }), X: () => decide('reject', { autoAdvance: true }),
+    l: () => auditionClip({ toggle: true }), L: () => auditionClip({ toggle: true }),
+    t: togglePreviewMute, T: togglePreviewMute,
+    u: toggleSound, U: toggleSound,
     s: () => { $('severity').value = String((Number($('severity').value) + 1) % 4); },
     S: () => { $('severity').value = String((Number($('severity').value) + 1) % 4); },
-    ' ': () => (video.paused ? video.play() : video.pause()),
+    ' ': () => {
+      if (state.loopMode === 'audio' || (state.videoError && state.audioObjectUrl)) {
+        if (audioPreview.paused) audioPreview.play().catch(() => {});
+        else audioPreview.pause();
+        return;
+      }
+      if (video.paused) video.play().catch(() => {});
+      else video.pause();
+    },
   };
   if (/^[1-9]$/.test(k)) { $('category').value = CORE[Number(k) - 1]; e.preventDefault(); return; }
   if (acts[k]) { e.preventDefault(); void acts[k](); }

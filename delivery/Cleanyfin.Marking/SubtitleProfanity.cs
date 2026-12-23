@@ -16,7 +16,8 @@ public sealed record SubtitleSuggestion(
     int Severity,
     ImmutableArray<string> MatchedTerms,
     string PreviewText,
-    bool AlreadyCovered);
+    bool AlreadyCovered,
+    ImmutableArray<string> Flags = default);
 
 public sealed record SubtitleScanReport(int CueCount, ImmutableArray<SubtitleSuggestion> Suggestions);
 
@@ -151,6 +152,8 @@ public static partial class ProfanityScanner
 {
     public const int MaxPreviewLength = 180;
     public const long MaxPadMs = 2_000;
+    public const string FlagSdh = "sdh";
+    public const string FlagHomograph = "homograph";
 
     private sealed record Rule(string Label, int Severity, Regex Pattern);
 
@@ -158,6 +161,57 @@ public static partial class ProfanityScanner
     // delimit cleanly while substrings ("classic", "assassin", "cockpit", "scunthorpe", "shell", "scrap", "dickens")
     // and benign markdown/math ("*fun*", "5*5") never falsely match. Atomic trailing groups prevent ReDoS backtracking.
     private static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(250);
+
+    // Strips line-start speaker prefixes ("DICK: Look out!", "- COCKNEY MAN: Blimey", "DR. DICK (O.S.): Hey")
+    // as well as mid-cue dialogue turn prefixes after a dash separator ("... - COCKNEY MAN: Blimey").
+    private static readonly Regex LineStartSpeakerPrefix = new(
+        @"^(?:\s*[-\u2013\u2014]\s*)?[A-Z][A-Za-z0-9'\-.#]*(?:\s+[A-Z][A-Za-z0-9'\-.#]*){0,3}(?:\s*\([^)]{1,24}\))?:\s*(?=\S|$)",
+        RegexOptions.Multiline | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        MatchTimeout);
+
+    private static readonly Regex MidCueSpeakerPrefix = new(
+        @"(?<=\s)[-\u2013\u2014]\s+[A-Z][A-Za-z0-9'\-.#]*(?:\s+[A-Z][A-Za-z0-9'\-.#]*){0,3}(?:\s*\([^)]{1,24}\))?:\s*(?=\S|$)",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        MatchTimeout);
+
+    // Matches SDH sound/speaker description brackets [...] and (...).
+    private static readonly Regex SdhBracketRegex = new(
+        @"\[[^\[\]]*\]|\([^()]*\)",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        MatchTimeout);
+
+    // Whole-word terms with common benign meanings (names, animals, objects, theology, UK slang) requiring human review.
+    private static readonly HashSet<string> HomographTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "dick", "dicks",
+        "cock", "cocks",
+        "hell",
+        "ass", "asses",
+        "fag", "fags",
+        "pussy", "pussies",
+    };
+
+    internal static string StripSpeakerPrefixes(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return string.Empty;
+        var stripped = LineStartSpeakerPrefix.Replace(text, string.Empty);
+        stripped = MidCueSpeakerPrefix.Replace(stripped, " ");
+        return stripped.Trim();
+    }
+
+    private static string MaskSdhBrackets(string text)
+    {
+        var current = text;
+        for (int pass = 0; pass < 3; pass++)
+        {
+            var next = SdhBracketRegex.Replace(current, " ");
+            if (string.Equals(next, current, StringComparison.Ordinal))
+                break;
+            current = next;
+        }
+        return current;
+    }
 
     private static Rule Word(string label, int severity, string innerPattern) =>
         new(label, severity, new Regex($@"(?<![\p{{L}}\p{{Nd}}\*])(?:{innerPattern})(?![\p{{L}}\p{{Nd}}\*])",
@@ -212,20 +266,39 @@ public static partial class ProfanityScanner
 
         foreach (var cue in cues)
         {
+            var scanText = StripSpeakerPrefixes(cue.Text);
+            if (scanText.Length == 0)
+                continue;
+            var outsideSdh = MaskSdhBrackets(scanText);
+            bool hasSdhBrackets = !string.Equals(outsideSdh, scanText, StringComparison.Ordinal);
+
             int maxSev = 0;
             List<string>? matched = null;
+            bool sdhOnlyMatch = false;
+            bool homographMatch = false;
 
             foreach (var rule in Rules)
             {
                 if (rule.Severity < floor)
                     continue;
-                if (!rule.Pattern.IsMatch(cue.Text))
+                var matches = rule.Pattern.Matches(scanText);
+                if (matches.Count == 0)
                     continue;
                 if (rule.Severity > maxSev)
                     maxSev = rule.Severity;
                 matched ??= [];
                 if (!matched.Contains(rule.Label, StringComparer.Ordinal))
                     matched.Add(rule.Label);
+                if (hasSdhBrackets && !rule.Pattern.IsMatch(outsideSdh))
+                    sdhOnlyMatch = true;
+                for (int m = 0; m < matches.Count; m++)
+                {
+                    if (HomographTokens.Contains(matches[m].Value))
+                    {
+                        homographMatch = true;
+                        break;
+                    }
+                }
             }
 
             if (matched is null || maxSev < floor)
@@ -245,6 +318,12 @@ public static partial class ProfanityScanner
                 ? cue.Text
                 : cue.Text[..(MaxPreviewLength - 1)].TrimEnd() + "…";
 
+            var flags = ImmutableArray.CreateBuilder<string>();
+            if (sdhOnlyMatch)
+                flags.Add(FlagSdh);
+            if (homographMatch)
+                flags.Add(FlagHomograph);
+
             suggestions.Add(new SubtitleSuggestion(
                 cue.Index,
                 start,
@@ -252,7 +331,8 @@ public static partial class ProfanityScanner
                 maxSev,
                 matched.ToImmutableArray(),
                 preview,
-                covered));
+                covered,
+                flags.ToImmutable()));
         }
 
         return new SubtitleScanReport(cues.Count, suggestions.ToImmutable());

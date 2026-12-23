@@ -62,16 +62,30 @@
       <h2>Captures <span id="captureCount" class="count"></span></h2>
       <ol id="captures" class="list"></ol>
       <h2>Marks <span id="markCount" class="count"></span></h2>
+      <div id="triageBar" class="triage-bar" hidden>
+        <span id="triageProgress" class="mono triage-progress">0 / 0 reviewed</span>
+        <span class="seg">
+          <button id="prevMarkBtn" type="button" class="small" title="Previous mark (K)" aria-label="Previous mark">Prev (K)</button>
+          <button id="nextMarkBtn" type="button" class="small" title="Next mark (J)" aria-label="Next mark">Next (J)</button>
+        </span>
+      </div>
       <button id="acceptAllBtn" class="small block" hidden>Accept all proposed</button>
       <ol id="marks" class="list"></ol>
     </aside>
 
     <section class="stage" aria-label="Preview">
       <div class="player">
-        <video id="video" preload="auto" playsinline muted></video>
+        <video id="video" preload="auto" playsinline></video>
         <p class="player-empty">Choose a title to review</p>
       </div>
       <p id="videoNote" class="video-note" role="status" hidden></p>
+      <div id="audioBar" class="audio-bar panel" hidden>
+        <div class="audio-bar-head">
+          <span id="audioStatus" class="mono">Audio clip ready</span>
+          <span id="audioMuteBadge" class="pill" hidden>Muted in span</span>
+        </div>
+        <audio id="audioPreview" preload="auto" controls></audio>
+      </div>
       <div class="stage-panel panel">
         <div class="readout">
           <span id="frameReadout" class="mono" data-frame="" data-ms="">–</span>
@@ -91,6 +105,9 @@
             <button id="fwd1s" title="Forward 1 second" aria-label="Forward 1 second">+1 s</button>
           </span>
           <button id="playBtn" title="Play or pause (space)">Play</button>
+          <button id="auditionBtn" type="button" title="Loop audio clip with 2 s pre-roll (L)" aria-pressed="false">Audition clip (L)</button>
+          <button id="soundBtn" type="button" title="Toggle sound mute (U)" aria-pressed="true">Sound: on (U)</button>
+          <button id="previewMuteBtn" type="button" title="Simulate mute inside mark span (T)" aria-pressed="false">Preview mute (T)</button>
         </div>
         <form id="goForm" class="go">
           <label for="goTo">Go to</label>
@@ -98,14 +115,20 @@
         </form>
         <details class="shortcuts"><summary>Keyboard shortcuts</summary>
           <dl>
+            <div><dt><kbd>J</kbd><kbd>K</kbd></dt><dd>Next or previous mark</dd></div>
+            <div><dt><kbd>A</kbd></dt><dd>Accept and advance</dd></div>
+            <div><dt><kbd>X</kbd></dt><dd>Reject and advance</dd></div>
+            <div><dt><kbd>L</kbd></dt><dd>Loop 2 s pre-roll clip</dd></div>
+            <div><dt><kbd>T</kbd></dt><dd>Toggle simulated mute preview</dd></div>
+            <div><dt><kbd>U</kbd></dt><dd>Toggle audio sound</dd></div>
             <div><dt><kbd>,</kbd><kbd>.</kbd></dt><dd>Previous or next frame</dd></div>
             <div><dt><kbd>[</kbd><kbd>]</kbd></dt><dd>Back or forward 100 ms</dd></div>
+            <div><dt><kbd>Shift+[</kbd><kbd>Shift+]</kbd></dt><dd>Nudge end time by 100 ms</dd></div>
             <div><dt><kbd>I</kbd><kbd>O</kbd></dt><dd>First or last affected frame</dd></div>
             <div><dt><kbd>1</kbd>–<kbd>9</kbd></dt><dd>Category</dd></div>
             <div><dt><kbd>S</kbd></dt><dd>Next severity</dd></div>
             <div><dt><kbd>Space</kbd></dt><dd>Play or pause</dd></div>
             <div><dt><kbd>Enter</kbd></dt><dd>Propose</dd></div>
-            <div><dt><kbd>A</kbd></dt><dd>Accept</dd></div>
           </dl>
         </details>
       </div>
@@ -145,7 +168,7 @@
                 <button id="subAddBtn" type="button" class="primary small">Add proposed marks</button>
               </div>
               <ol id="subList" class="sub-list"></ol>
-              <p class="hint">Subtitle text is shown for review only and is never stored in marks or snapshots.</p>
+              <p class="hint">Subtitle text is shown for review only and is never stored in marks or snapshots. Matches marked Check context are left unchecked until you review them.</p>
             </div>
           </div>
         </details>
@@ -184,6 +207,12 @@
               <button id="exportMcfBtn" type="button">Export .mcf</button>
               <button id="exportEdlBtn" type="button">Export .edl</button>
             </div>
+            <label class="import-origin">Source of imported filter file
+              <select id="importOrigin">
+                <option value="external" selected>Downloaded from another site / external source (local use only, blocked from Hub)</option>
+                <option value="self">I created this file myself (eligible for CC0 Hub sharing)</option>
+              </select>
+            </label>
             <p id="interopStatus" class="status" aria-live="polite"></p>
             <div id="importResults" class="sub-results" hidden>
               <div class="sub-toolbar">
@@ -202,6 +231,11 @@
 
     <section class="editor panel" aria-labelledby="editorTitle">
       <h2 id="editorTitle">Mark <span id="markTitle" class="mono"></span></h2>
+
+      <div id="cueContext" class="cue-context" hidden>
+        <div id="cueContextMeta" class="sub-meta"></div>
+        <p id="cueContextText" class="cue-context-text"></p>
+      </div>
 
       <div class="section">
         <h3><span class="step" aria-hidden="true">1</span> Bounds</h3>
@@ -236,7 +270,7 @@
         <div class="actions">
           <button id="proposeBtn">Propose (Enter)</button>
           <button id="acceptBtn" class="accept primary">Accept (A)</button>
-          <button id="rejectBtn" class="quiet-danger">Reject</button>
+          <button id="rejectBtn" class="quiet-danger">Reject (X)</button>
         </div>
         <p id="editStatus" class="status" aria-live="polite"></p>
       </div>
@@ -244,6 +278,11 @@
       <div id="publishSection" class="section publish-section">
         <h3><span class="step" aria-hidden="true">4</span> Publish</h3>
         <button id="publishBtn" class="publish">Publish accepted marks</button>
+        <p id="hubExcludedNote" class="hint" hidden></p>
+        <label id="hubCc0Wrap" class="cc0-check" hidden>
+          <input type="checkbox" id="hubCc0Confirm" />
+          <span>I created these marks myself (or derived them from my own copy) and permanently dedicate them to the public domain under CC0-1.0.</span>
+        </label>
         <button id="shareHubBtn" class="small">Share accepted marks to hub</button>
         <p id="hubShareInfo" class="hint mono"></p>
       </div>

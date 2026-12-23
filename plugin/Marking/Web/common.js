@@ -65,6 +65,20 @@ export async function jf(path, { method = 'GET', body } = {}) {
 
 export const marking = (path, options) => jf(`/Cleanyfin/marking/${path}`, options);
 
+/** Binary fetch against the marking API (e.g. bounded WAV audio preview) using the same person auth header. */
+export async function markingBlob(path, { signal } = {}) {
+  const s = session();
+  const headers = { Authorization: header(s?.device ?? 'Browser', s?.token) };
+  const res = await fetch(`${BASE}/Cleanyfin/marking/${path}`, { method: 'GET', headers, signal });
+  if (res.status === 401) localStorage.removeItem(AUTH_KEY);
+  if (!res.ok) {
+    let parsed = null;
+    try { parsed = await res.json(); } catch { parsed = null; }
+    return { status: res.status, blob: null, refusal: res.headers.get('X-Cleanyfin-Refusal') ?? parsed?.refusal ?? null };
+  }
+  return { status: res.status, blob: await res.blob(), refusal: null };
+}
+
 /** The original, through Jellyfin's ordinary static stream. A video element cannot send headers, so the token rides in ApiKey. */
 export function streamUrl(itemId) {
   const s = session();

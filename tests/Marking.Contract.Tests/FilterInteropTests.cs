@@ -155,6 +155,7 @@ public sealed class FilterInteropTests
         var ok = svc.ProposeFromImport("mark:i1", BindingRev, new(1_000, 2_000, "profanity", null, 2, "mute"), "import:mcf", Reviewer);
         Assert.True(ok.Accepted);
         Assert.Equal("import:mcf", ok.Value!.Provenance.Method);
+        Assert.Equal(MarkLicenses.ExternalImport, ok.Value.Provenance.License);
         Assert.Equal("proposed", ok.Value.State);
         Assert.True(MarkingDocuments.ParseMark(MarkingDocuments.WriteMark(ok.Value)).Accepted);
 
@@ -164,6 +165,68 @@ public sealed class FilterInteropTests
         var reqOk = MarkingRequests.ParseFilterImportMarks(Encoding.UTF8.GetBytes("""{"format":"mcf","marks":[{"startMs":100,"endMs":200,"category":"profanity","severity":3,"action":"mute"}]}"""));
         Assert.True(reqOk.Accepted);
         Assert.Equal("mcf", reqOk.Value!.Format);
+        Assert.Equal("external", reqOk.Value.Origin);
+
+        var reqSelf = MarkingRequests.ParseFilterImportMarks(Encoding.UTF8.GetBytes("""{"format":"mcf","origin":"self","marks":[{"startMs":100,"endMs":200,"category":"profanity","severity":3,"action":"mute"}]}"""));
+        Assert.True(reqSelf.Accepted);
+        Assert.Equal("self", reqSelf.Value!.Origin);
+
+        var reqBadOrigin = MarkingRequests.ParseFilterImportMarks(Encoding.UTF8.GetBytes("""{"format":"mcf","origin":"cc0","marks":[{"startMs":100,"endMs":200,"category":"profanity","severity":3,"action":"mute"}]}"""));
+        Assert.Equal(MarkingRefusal.InvalidValue, reqBadOrigin.Reason);
+    }
+
+    [Fact]
+    public void ImportOriginPersistsLicenseAndSurvivesEditsAndAcceptanceWhileAllowingLocalPublishAndExport()
+    {
+        var store = new InMemoryMarkingStore();
+        var clock = new FixedClock(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        var svc = new MarkingService(store, HouseholdGovernance(), Taxonomy.Empty, clock);
+
+        // Omitted origin defaults closed to external-import.
+        var ext = svc.ProposeFromImport("mark:ext", BindingRev, new(1_000, 2_000, "profanity", null, 2, "mute"), "import:mcf", Reviewer);
+        Assert.True(ext.Accepted);
+        Assert.Equal(MarkLicenses.ExternalImport, ext.Value!.Provenance.License);
+
+        // Explicit self origin records household-original.
+        var self = svc.ProposeFromImport("mark:self", BindingRev, new(5_000, 6_000, "profanity", null, 2, "mute"), "import:mcf", Reviewer, origin: "self");
+        Assert.True(self.Accepted);
+        Assert.Equal(MarkLicenses.HouseholdOriginal, self.Value!.Provenance.License);
+
+        // Editing and accepting an external mark must NEVER wipe or downgrade its external-import license.
+        var editedExt = svc.Edit("mark:ext", 1, new(1_100, 2_100, "profanity", null, 3, "skip"), Reviewer);
+        Assert.True(editedExt.Accepted);
+        Assert.Equal("refined", editedExt.Value!.Provenance.Method);
+        Assert.Equal(MarkLicenses.ExternalImport, editedExt.Value.Provenance.License);
+        Assert.True(svc.Accept("mark:ext", 2, Reviewer).Accepted);
+        Assert.Equal(MarkLicenses.ExternalImport, store.FindMark("mark:ext")!.Provenance.License);
+
+        // Self-created mark keeps household-original across edits and acceptance.
+        var editedSelf = svc.Edit("mark:self", 1, new(5_100, 6_100, "profanity", null, 3, "mute"), Reviewer);
+        Assert.True(editedSelf.Accepted);
+        Assert.Equal(MarkLicenses.HouseholdOriginal, editedSelf.Value!.Provenance.License);
+        Assert.True(svc.Accept("mark:self", 2, Reviewer).Accepted);
+
+        // Legacy imported mark stored with household-private license gets upgraded to external-import on edit.
+        var legacy = new Mark("mark:legacy", 1, BindingRev, 9_000, 10_000, Mark.ReviewerBounds,
+            "profanity", null, 2, "mute", MarkingService.Proposed,
+            new([], "import:edl", Reviewer, MarkLicenses.HouseholdPrivate), Reviewer, null);
+        legacy = legacy with { ContentSha256 = legacy.ComputeContentSha256() };
+        store.PutMark(legacy, clock.GetUtcNow(), Reviewer);
+        var editedLegacy = svc.Edit("mark:legacy", 1, new(9_100, 10_100, "profanity", null, 2, "mute"), Reviewer);
+        Assert.True(editedLegacy.Accepted);
+        Assert.Equal(MarkLicenses.ExternalImport, editedLegacy.Value!.Provenance.License);
+
+        // Local playback publish and local MCF/EDL export continue to include external marks.
+        var binding = new SourceBinding("srv-1", "00000000000000000000000000000001", "00000000000000000000000000000001",
+            new string('a', 64), 1_000_000, "review:1", BindingRev, 600_000, "source-presentation-zero",
+            [new TrackClock(0, "video", 1, 1000, 0, 0)]);
+        var published = svc.Publish(binding, Reviewer, "snap:ext:1");
+        Assert.True(published.Accepted);
+        Assert.Equal(2, published.Value!.Snapshot.Annotations.Length);
+
+        var acceptedMarks = store.LatestMarks().Where(m => m.State == MarkingService.Accepted).ToArray();
+        Assert.Contains("00:00:01.100 --> 00:00:02.100", FilterInterop.ExportMcf(acceptedMarks));
+        Assert.Contains("1.100\t2.100\t0", FilterInterop.ExportEdl(acceptedMarks));
     }
 
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider

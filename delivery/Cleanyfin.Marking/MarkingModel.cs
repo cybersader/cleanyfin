@@ -114,6 +114,13 @@ public sealed record CaptureExport(ImmutableArray<Capture> Captures);
 
 public sealed record MarkProvenance(ImmutableArray<string> From, string Method, string By, string License);
 
+public static class MarkLicenses
+{
+    public const string HouseholdPrivate = "household-private";
+    public const string HouseholdOriginal = "household-original";
+    public const string ExternalImport = "external-import";
+}
+
 /// <summary>mark-v1: one revision. Category, severity, action and digest are present together or not at all.</summary>
 public sealed record Mark(string Ref, int Rev, string BindingRev, long StartMs, long EndMs, string BoundsSource,
     string? Category, string? Subcategory, int? Severity, string? Action, string State, MarkProvenance Provenance,

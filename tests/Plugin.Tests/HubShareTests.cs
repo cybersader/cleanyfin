@@ -11,7 +11,7 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace PluginTests;
 
-/// <summary>Ed25519-signed sharing of accepted household marks to the configured community hub.</summary>
+/// <summary>Ed25519-signed batch sharing of accepted household marks to the configured community hub.</summary>
 [Trait("Category", "Plugin")]
 public sealed class HubShareTests
 {
@@ -19,42 +19,30 @@ public sealed class HubShareTests
     private static readonly HubSigningKey Key = new(SeedBytes);
     private static readonly DateTimeOffset FixedNow = DateTimeOffset.FromUnixTimeSeconds(1765000000);
     private const string Fingerprint = "osh:0123456789abcdef";
-    private static readonly string HashPrefix = CleanyfinSegmentProvider.HashFingerprint(Fingerprint)[..CleanyfinSegmentProvider.HashPrefixLength];
 
     private static Mark MakeMark(string id, long start, long end, string cat, int sev, string action,
-        string state = MarkingService.Accepted, string bindingRev = "bind:00000000000000000000000000000001:e1", string? sub = null)
+        string state = MarkingService.Accepted, string bindingRev = "bind:00000000000000000000000000000001:e1",
+        string? sub = null, string method = "refined", string license = MarkLicenses.HouseholdPrivate, int rev = 1)
     {
-        var m = new Mark(id, 1, bindingRev, start, end, Mark.ReviewerBounds,
+        var m = new Mark(id, rev, bindingRev, start, end, Mark.ReviewerBounds,
             cat, sub, sev, action, state,
-            new([], "refined", "jf:user:reviewer1", MarkingService.HouseholdLicense), "jf:user:reviewer1", null);
+            new([], method, "jf:user:reviewer1", license), "jf:user:reviewer1", null);
         return m with { ContentSha256 = m.ComputeContentSha256() };
     }
 
-    private static HttpResponseMessage EmptyHashPrefixReply() => new(HttpStatusCode.OK)
-    {
-        Content = new StringContent("{\"prefix\":\"" + HashPrefix + "\",\"byFingerprint\":{}}", Encoding.UTF8, "application/json"),
-    };
-
     [Fact]
-    public async Task SignsAcceptedMarksWithVerifiedEd25519MapsCutToSkipStripsSubcategoryAndSkipsInvalidSpans()
+    public async Task SignsBatchWithVerifiedEd25519MapsCutToSkipStripsSubcategorySkipsInvalidSpansAndAvoidsPendingPrefetch()
     {
-        var posts = new List<(HttpRequestMessage Req, byte[] Body, Dictionary<string, string> Headers)>();
-        string? preflightUrl = null;
+        var requests = new List<(HttpRequestMessage Req, byte[] Body, Dictionary<string, string> Headers)>();
         var handler = new StubHandler((req, bodyBytes) =>
         {
-            if (req.Method == HttpMethod.Get)
-            {
-                preflightUrl = req.RequestUri!.ToString();
-                return EmptyHashPrefixReply();
-            }
-
             var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var h in req.Headers)
                 headers[h.Key] = string.Join(",", h.Value);
-            posts.Add((req, bodyBytes, headers));
+            requests.Add((req, bodyBytes, headers));
             return new HttpResponseMessage(HttpStatusCode.Created)
             {
-                Content = new StringContent("""{"id":"seg1","status":"pending"}""", Encoding.UTF8, "application/json"),
+                Content = new StringContent("""{"created":2,"deduplicated":0}""", Encoding.UTF8, "application/json"),
             };
         });
 
@@ -81,77 +69,108 @@ public sealed class HubShareTests
             () => $"nonce00000000000{++n}",
             CancellationToken.None);
 
-        Assert.Equal($"https://hub.example.com/prefix/api/v1/segments/hash/{HashPrefix}?includePending=true", preflightUrl);
+        // Never performs GET /api/v1/segments/hash/{prefix}?includePending=true.
+        Assert.Single(requests);
+        Assert.Equal(HttpMethod.Post, requests[0].Req.Method);
+        Assert.Equal("https://hub.example.com/prefix/api/v1/segments/batch", requests[0].Req.RequestUri!.ToString());
+
         Assert.Equal(Key.KeyId, res.KeyId);
         Assert.Equal(Fingerprint, res.Fingerprint);
         Assert.Equal(2, res.Submitted);
         Assert.Equal(0, res.AlreadyShared);
         Assert.Equal(1, res.Skipped);
         Assert.Equal(0, res.Failed);
+        Assert.Equal(0, res.ExcludedExternal);
         Assert.Null(res.StoppedReason);
-        Assert.Equal(2, posts.Count);
 
-        // First mark: cut -> skip, subcategory stripped, Ed25519 signature matches canonical message byte-for-byte.
-        var body0 = Encoding.UTF8.GetString(posts[0].Body);
-        Assert.Equal("https://hub.example.com/prefix/api/v1/segments", posts[0].Req.RequestUri!.ToString());
+        var body0 = Encoding.UTF8.GetString(requests[0].Body);
         Assert.DoesNotContain("private-note", body0, StringComparison.Ordinal);
         Assert.DoesNotContain("subcategory", body0, StringComparison.Ordinal);
         using (var doc = JsonDocument.Parse(body0))
         {
-            Assert.Equal("skip", doc.RootElement.GetProperty("action").GetString());
-            Assert.Equal(Key.KeyId, doc.RootElement.GetProperty("submitterId").GetString());
+            var segs = doc.RootElement.GetProperty("segments");
+            Assert.Equal(2, segs.GetArrayLength());
+            Assert.Equal("skip", segs[0].GetProperty("action").GetString());
+            Assert.Equal(Key.KeyId, segs[0].GetProperty("submitterId").GetString());
+            Assert.Equal("mute", segs[1].GetProperty("action").GetString());
         }
 
-        Assert.Equal(Key.PublicKeyBase64, posts[0].Headers["X-Cleanyfin-Key"]);
-        Assert.Equal("1765000000", posts[0].Headers["X-Cleanyfin-Timestamp"]);
-        Assert.Equal("nonce000000000001", posts[0].Headers["X-Cleanyfin-Nonce"]);
-        var expectedSig0 = Convert.ToBase64String(Ed25519.Sign(SeedBytes,
-            HubRequestSigning.CanonicalMessage("POST", HubRequestSigning.SegmentsPath, "1765000000", "nonce000000000001", posts[0].Body)));
-        Assert.Equal(expectedSig0, posts[0].Headers["X-Cleanyfin-Signature"]);
-
-        // Second mark got a distinct nonce and verified Ed25519 signature.
-        var expectedSig1 = Convert.ToBase64String(Ed25519.Sign(SeedBytes,
-            HubRequestSigning.CanonicalMessage("POST", HubRequestSigning.SegmentsPath, "1765000000", "nonce000000000002", posts[1].Body)));
-        Assert.Equal(expectedSig1, posts[1].Headers["X-Cleanyfin-Signature"]);
-        Assert.NotEqual(expectedSig0, expectedSig1);
+        Assert.Equal(Key.PublicKeyBase64, requests[0].Headers["X-Cleanyfin-Key"]);
+        Assert.Equal("1765000000", requests[0].Headers["X-Cleanyfin-Timestamp"]);
+        Assert.Equal("nonce000000000001", requests[0].Headers["X-Cleanyfin-Nonce"]);
+        var expectedSig = Convert.ToBase64String(Ed25519.Sign(SeedBytes,
+            HubRequestSigning.CanonicalMessage("POST", HubRequestSigning.SegmentsBatchPath, "1765000000", "nonce000000000001", requests[0].Body)));
+        Assert.Equal(expectedSig, requests[0].Headers["X-Cleanyfin-Signature"]);
     }
 
     [Fact]
-    public async Task DeduplicatesAgainstExistingHubSegmentsSoRateLimitRetriesResumeCleanly()
+    public async Task ChunksBatchSubmissionsBy100EnforcesMaxBatchAndParsesBatchDeduplication()
     {
-        var hubStored = new List<JsonElement>();
-        int postCalls = 0;
-        int failOnPostNumber = 2; // simulate 429 on 2nd POST during first attempt
-
+        var chunkSizes = new List<int>();
         var handler = new StubHandler((req, bodyBytes) =>
         {
-            if (req.Method == HttpMethod.Get)
-            {
-                var json = JsonSerializer.Serialize(new Dictionary<string, object>
-                {
-                    ["prefix"] = HashPrefix,
-                    ["byFingerprint"] = new Dictionary<string, object> { [Fingerprint] = hubStored },
-                });
-                return new HttpResponseMessage(HttpStatusCode.OK)
-                {
-                    Content = new StringContent(json, Encoding.UTF8, "application/json"),
-                };
-            }
-
-            postCalls++;
-            if (postCalls == failOnPostNumber)
-            {
-                return new HttpResponseMessage(HttpStatusCode.TooManyRequests)
-                {
-                    Content = new StringContent("""{"error":"rate limited"}""", Encoding.UTF8, "application/json"),
-                };
-            }
-
+            Assert.Equal("/api/v1/segments/batch", req.RequestUri!.AbsolutePath);
             using var doc = JsonDocument.Parse(bodyBytes);
-            hubStored.Add(doc.RootElement.Clone());
+            int count = doc.RootElement.GetProperty("segments").GetArrayLength();
+            chunkSizes.Add(count);
+            // Simulate 10 deduplicated in the first chunk, all created in subsequent chunks.
+            int dedup = chunkSizes.Count == 1 ? 10 : 0;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent($$"""{"created":{{count - dedup}},"deduplicated":{{dedup}}}""", Encoding.UTF8, "application/json"),
+            };
+        });
+
+        using var client = new HttpClient(handler);
+        var marks = Enumerable.Range(0, HubShare.MaxBatch + 5)
+            .Select(i => MakeMark($"mark:{i}", i * 2_000L, i * 2_000L + 1_000L, "profanity", 2, "mute"))
+            .ToArray();
+
+        var res = await HubShare.ShareAsync(client, "https://hub.example.com", Key, Fingerprint, 7_200_000, marks,
+            () => FixedNow, HubRequestSigning.NewNonce, CancellationToken.None);
+
+        Assert.Equal([100, 100, 50], chunkSizes);
+        Assert.Equal(240, res.Submitted);
+        Assert.Equal(10, res.AlreadyShared);
+        Assert.Equal(5, res.Skipped);
+        Assert.Equal(0, res.Failed);
+        Assert.Equal("BatchLimitReached", res.StoppedReason);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.MethodNotAllowed)]
+    public async Task FallsBackGracefullyToSequentialPostsWhenHubReturns404Or405OnBatchEndpoint(HttpStatusCode batchStatus)
+    {
+        int batchAttempts = 0;
+        var singlePaths = new List<string>();
+        var seenBodies = new HashSet<string>(StringComparer.Ordinal);
+        var handler = new StubHandler((req, bodyBytes) =>
+        {
+            if (req.RequestUri!.AbsolutePath == HubRequestSigning.SegmentsBatchPath)
+            {
+                batchAttempts++;
+                return new HttpResponseMessage(batchStatus)
+                {
+                    Content = new StringContent("""{"error":"not supported"}""", Encoding.UTF8, "application/json"),
+                };
+            }
+
+            singlePaths.Add(req.RequestUri.AbsolutePath);
+            var key = Encoding.UTF8.GetString(bodyBytes);
+            if (!seenBodies.Add(key))
+            {
+                var dup = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"id":"seg-dup","status":"pending"}""", Encoding.UTF8, "application/json"),
+                };
+                dup.Headers.Add("X-Cleanyfin-Deduplicated", "true");
+                return dup;
+            }
+
             return new HttpResponseMessage(HttpStatusCode.Created)
             {
-                Content = new StringContent("""{"id":"seg","status":"pending"}""", Encoding.UTF8, "application/json"),
+                Content = new StringContent("""{"id":"seg-new","status":"pending"}""", Encoding.UTF8, "application/json"),
             };
         });
 
@@ -163,24 +182,18 @@ public sealed class HubShareTests
             MakeMark("mark:3", 30_000, 32_000, "violence", 2, "skip"),
         };
 
-        // First attempt: mark:1 succeeds, mark:2 hits 429 -> stops cleanly.
-        var first = await HubShare.ShareAsync(client, "https://hub.example.com", Key, Fingerprint, 600_000, marks,
+        // First call falls back from /batch -> sequential /segments and creates all 3.
+        var first = await HubShare.ShareAsync(client, "https://legacy-hub.example.com", Key, Fingerprint, 600_000, marks,
             () => FixedNow, HubRequestSigning.NewNonce, CancellationToken.None);
-        Assert.Equal((1, 0, 1, "HubRateLimited"), (first.Submitted, first.AlreadyShared, first.Failed, first.StoppedReason));
+        Assert.Equal(1, batchAttempts);
+        Assert.Equal(3, singlePaths.Count);
+        Assert.All(singlePaths, p => Assert.Equal(HubRequestSigning.SegmentsPath, p));
+        Assert.Equal((3, 0, 0, (string?)null), (first.Submitted, first.AlreadyShared, first.Failed, first.StoppedReason));
 
-        // Second attempt (retry): mark:1 is skipped via k-anonymity preflight; mark:2 and mark:3 submit cleanly.
-        failOnPostNumber = -1;
-        var second = await HubShare.ShareAsync(client, "https://hub.example.com", Key, Fingerprint, 600_000, marks,
+        // Second call (retry) relies on Hub's natural-key deduplication (200 + X-Cleanyfin-Deduplicated: true).
+        var second = await HubShare.ShareAsync(client, "https://legacy-hub.example.com", Key, Fingerprint, 600_000, marks,
             () => FixedNow, HubRequestSigning.NewNonce, CancellationToken.None);
-        Assert.Equal((2, 1, 0, (string?)null), (second.Submitted, second.AlreadyShared, second.Failed, second.StoppedReason));
-        Assert.Equal(3, hubStored.Count);
-
-        // Third attempt (accidental double click): 0 new POSTs, all 3 reported already on hub.
-        int callsBeforeThird = postCalls;
-        var third = await HubShare.ShareAsync(client, "https://hub.example.com", Key, Fingerprint, 600_000, marks,
-            () => FixedNow, HubRequestSigning.NewNonce, CancellationToken.None);
-        Assert.Equal(callsBeforeThird, postCalls);
-        Assert.Equal((0, 3, 0, (string?)null), (third.Submitted, third.AlreadyShared, third.Failed, third.StoppedReason));
+        Assert.Equal((0, 3, 0, (string?)null), (second.Submitted, second.AlreadyShared, second.Failed, second.StoppedReason));
     }
 
     [Theory]
@@ -195,8 +208,7 @@ public sealed class HubShareTests
         int postCalls = 0;
         var handler = new StubHandler((req, _) =>
         {
-            if (req.Method == HttpMethod.Get)
-                return EmptyHashPrefixReply();
+            Assert.Equal(HttpMethod.Post, req.Method);
             postCalls++;
             return new HttpResponseMessage(status)
             {
@@ -215,40 +227,65 @@ public sealed class HubShareTests
         var res = await HubShare.ShareAsync(client, "https://mirror.example.com", Key, Fingerprint, 600_000, marks,
             () => FixedNow, HubRequestSigning.NewNonce, CancellationToken.None);
 
-        Assert.Equal(1, postCalls);
+        // 405 tries /batch then falls back once to /segments before recognizing HubReadOnly; all others halt on the single /batch call.
+        Assert.Equal(status == HttpStatusCode.MethodNotAllowed ? 2 : 1, postCalls);
         Assert.Equal(0, res.Submitted);
-        Assert.Equal(1, res.Failed);
+        Assert.True(res.Failed >= 1);
         Assert.Equal(expectedReason, res.StoppedReason);
     }
 
     [Fact]
-    public async Task ContinuesAfterNonTerminal400AndEnforcesBatchLimit()
+    public async Task RefusesExternalImportsEvenAfterEditingAndBlocksLegacyRev1ImportsWhileAllowingSelfImports()
     {
-        int postCalls = 0;
-        var handler = new StubHandler((req, _) =>
+        var store = new InMemoryMarkingStore();
+        var gov = new Governance("gov:1", [new Member("jf:user:reviewer1", [Roles.Reviewer])], [], new ApprovalSettings(true, 365));
+        var svc = new MarkingService(store, gov, Taxonomy.Empty, TimeProvider.System);
+        const string activeBinding = "bind:00000000000000000000000000000001:e2";
+
+        // 1) External import, edited (rev 2 method becomes "refined") and accepted -> MUST remain blocked!
+        Assert.True(svc.ProposeFromImport("mark:ext", activeBinding, new(10_000, 12_000, "profanity", null, 2, "mute"), "import:mcf", "jf:user:reviewer1").Accepted);
+        Assert.True(svc.Edit("mark:ext", 1, new(10_100, 12_100, "profanity", null, 3, "skip"), "jf:user:reviewer1").Accepted);
+        Assert.True(svc.Accept("mark:ext", 2, "jf:user:reviewer1").Accepted);
+
+        // 2) Legacy imported mark (rev 1 import:edl + household-private, rev 2 refined + household-private) -> MUST be blocked via rev-1 check!
+        var legacyRev1 = MakeMark("mark:legacy", 20_000, 22_000, "profanity", 2, "mute",
+            MarkingService.Proposed, activeBinding, method: "import:edl", license: MarkLicenses.HouseholdPrivate, rev: 1);
+        store.PutMark(legacyRev1, FixedNow, "jf:user:reviewer1");
+        var legacyRev2 = MakeMark("mark:legacy", 20_100, 22_100, "profanity", 2, "mute",
+            MarkingService.Proposed, activeBinding, method: "refined", license: MarkLicenses.HouseholdPrivate, rev: 2);
+        store.PutMark(legacyRev2, FixedNow, "jf:user:reviewer1");
+        Assert.True(svc.Accept("mark:legacy", 2, "jf:user:reviewer1").Accepted);
+
+        // 3) Self-created import (origin: "self" -> household-original) -> ALLOWED!
+        Assert.True(svc.ProposeFromImport("mark:self", activeBinding, new(30_000, 32_000, "profanity", null, 2, "mute"), "import:mcf", "jf:user:reviewer1", origin: "self").Accepted);
+        Assert.True(svc.Accept("mark:self", 1, "jf:user:reviewer1").Accepted);
+
+        // 4) Ordinary subtitle mark (auto:subtitle + household-private) -> ALLOWED!
+        Assert.True(svc.ProposeFromSubtitle("mark:sub", activeBinding, new(40_000, 42_000, "profanity", null, 2, "mute"), "jf:user:reviewer1").Accepted);
+        Assert.True(svc.Accept("mark:sub", 1, "jf:user:reviewer1").Accepted);
+
+        var selected = HubShare.SelectShareableMarks(gov, "jf:user:reviewer1", activeBinding, store.LatestMarks(), store);
+        Assert.True(selected.Permitted);
+        Assert.Equal(2, selected.ExcludedExternal);
+        Assert.Equal(["mark:self", "mark:sub"], selected.Marks.Select(m => m.Ref).ToArray());
+
+        // Defense in depth: even if all latest marks are passed straight into ShareAsync, external marks never hit the wire.
+        var sentCount = 0;
+        var handler = new StubHandler((_, bodyBytes) =>
         {
-            if (req.Method == HttpMethod.Get)
-                return EmptyHashPrefixReply();
-            postCalls++;
-            // Reject the very first POST with 400; subsequent ones succeed.
-            return postCalls == 1
-                ? new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("""{"error":"bad"}""") }
-                : new HttpResponseMessage(HttpStatusCode.Created) { Content = new StringContent("""{"id":"ok"}""") };
+            using var doc = JsonDocument.Parse(bodyBytes);
+            sentCount += doc.RootElement.GetProperty("segments").GetArrayLength();
+            return new HttpResponseMessage(HttpStatusCode.Created)
+            {
+                Content = new StringContent("""{"created":2,"deduplicated":0}""", Encoding.UTF8, "application/json"),
+            };
         });
-
         using var client = new HttpClient(handler);
-        var marks = Enumerable.Range(0, HubShare.MaxBatch + 5)
-            .Select(i => MakeMark($"mark:{i}", i * 2_000L, i * 2_000L + 1_000L, "profanity", 2, "mute"))
-            .ToArray();
-
-        var res = await HubShare.ShareAsync(client, "https://hub.example.com", Key, Fingerprint, 7_200_000, marks,
-            () => FixedNow, HubRequestSigning.NewNonce, CancellationToken.None);
-
-        Assert.Equal(HubShare.MaxBatch, postCalls);
-        Assert.Equal(HubShare.MaxBatch - 1, res.Submitted);
-        Assert.Equal(1, res.Failed);
-        Assert.Equal(5, res.Skipped);
-        Assert.Equal("BatchLimitReached", res.StoppedReason);
+        var res = await HubShare.ShareAsync(client, "https://hub.example.com", Key, Fingerprint, 600_000,
+            store.LatestMarks(), () => FixedNow, HubRequestSigning.NewNonce, CancellationToken.None, store);
+        Assert.Equal(2, sentCount);
+        Assert.Equal(2, res.Submitted);
+        Assert.Equal(2, res.ExcludedExternal);
     }
 
     [Fact]
@@ -295,11 +332,13 @@ public sealed class HubShareTests
         var denied = HubShare.SelectShareableMarks(gov, "jf:user:marker", activeBinding, pool);
         Assert.False(denied.Permitted);
         Assert.Empty(denied.Marks);
+        Assert.Equal(0, denied.ExcludedExternal);
 
         var allowed = HubShare.SelectShareableMarks(gov, "jf:user:reviewer", activeBinding, pool);
         Assert.True(allowed.Permitted);
         Assert.Single(allowed.Marks);
         Assert.Equal("m1", allowed.Marks[0].Ref);
+        Assert.Equal(0, allowed.ExcludedExternal);
     }
 
     [Fact]

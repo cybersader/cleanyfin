@@ -12,7 +12,9 @@ namespace Cleanyfin.Marking;
 public sealed class MarkingService(IMarkingStore store, Governance governance, Taxonomy taxonomy, TimeProvider clock,
     IIssuedPlanLookup? plans = null)
 {
-    public const string HouseholdLicense = "household-private";
+    public const string HouseholdLicense = MarkLicenses.HouseholdPrivate;
+    public const string HouseholdOriginalLicense = MarkLicenses.HouseholdOriginal;
+    public const string ExternalImportLicense = MarkLicenses.ExternalImport;
     public const string Proposed = "proposed", Accepted = "accepted", Rejected = "rejected", Withdrawn = "withdrawn";
 
     public IMarkingStore Store => store;
@@ -93,12 +95,16 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
 
     /// <summary>
     /// Creates a proposed mark from an imported MCF (<c>import:mcf</c>) or EDL (<c>import:edl</c>) entry after human
-    /// vetting. Imported timings are not frame-qualified zero-leak cuts, so <c>cut</c> is refused.
+    /// vetting. Imported timings are not frame-qualified zero-leak cuts, so <c>cut</c> is refused. Origin defaults
+    /// closed to <c>external</c> (<c>external-import</c> license) so third-party files are never shared as CC0.
     /// </summary>
-    public MarkingResult<Mark> ProposeFromImport(string markRef, string bindingRev, MarkEdit exact, string method, string actor) => Run(() =>
+    public MarkingResult<Mark> ProposeFromImport(string markRef, string bindingRev, MarkEdit exact, string method, string actor,
+        string origin = "external") => Run(() =>
     {
         Require(method is "import:mcf" or "import:edl", MarkingRefusal.InvalidValue);
-        var inner = ProposeDerived(markRef, bindingRev, exact, method, actor);
+        Require(origin is "self" or "external", MarkingRefusal.InvalidValue);
+        var license = origin == "self" ? HouseholdOriginalLicense : ExternalImportLicense;
+        var inner = ProposeDerived(markRef, bindingRev, exact, method, actor, license);
         if (!inner.Accepted)
             throw new MarkingRejected(inner.Reason!.Value, inner.DeliveryReason, inner.Line);
         return inner.Value!;
@@ -114,18 +120,20 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
         return exact with { Category = category, Subcategory = subcategory };
     });
 
-    private MarkingResult<Mark> ProposeDerived(string markRef, string bindingRev, MarkEdit exact, string method, string actor) => Run(() =>
+    private MarkingResult<Mark> ProposeDerived(string markRef, string bindingRev, MarkEdit exact, string method, string actor,
+        string license = HouseholdLicense) => Run(() =>
     {
         Require(governance.MayMark(actor), MarkingRefusal.NotPermitted);
         Require(exact.Action != "cut", MarkingRefusal.InvalidValue);
         var (category, subcategory) = Classify(exact, previousSubcategory: null);
         return Create(WithDigest(new Mark(markRef, 1, bindingRev, exact.StartMs, exact.EndMs, Mark.ReviewerBounds, category,
-            subcategory, exact.Severity, exact.Action, Proposed, new([], method, actor, HouseholdLicense), actor, null)));
+            subcategory, exact.Severity, exact.Action, Proposed, new([], method, actor, license), actor, null)));
     });
 
     /// <summary>
     /// Sets exact bounds and classification as a new revision in <c>proposed</c>. Editing an accepted mark therefore
     /// drops it from the next snapshot until that new revision is accepted. Markers may edit only their own proposed marks.
+    /// Editing never clears an <c>external-import</c> license or launders a legacy imported mark into a shareable state.
     /// </summary>
     public MarkingResult<Mark> Edit(string markRef, int expectedRev, MarkEdit edit, string actor) => Run(() =>
     {
@@ -134,11 +142,16 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
         Require(governance.MayReview(actor) ||
             (governance.MayMark(actor) && latest.Provenance.By == actor && latest.State == Proposed), MarkingRefusal.NotPermitted);
         var (category, subcategory) = Classify(edit, latest.Subcategory);
+        var rev1Method = store.FindMark(markRef, 1)?.Provenance.Method ?? latest.Provenance.Method;
+        var license = latest.Provenance.License == ExternalImportLicense ||
+            (latest.Provenance.License == HouseholdLicense && rev1Method.StartsWith("import:", StringComparison.Ordinal))
+            ? ExternalImportLicense
+            : latest.Provenance.License;
         var next = WithDigest(latest with
         {
             Rev = latest.Rev + 1, StartMs = edit.StartMs, EndMs = edit.EndMs, BoundsSource = Mark.ReviewerBounds,
             Category = category, Subcategory = subcategory, Severity = edit.Severity, Action = edit.Action, State = Proposed,
-            Provenance = latest.Provenance with { Method = "refined" }, EditedBy = actor
+            Provenance = latest.Provenance with { Method = "refined", License = license }, EditedBy = actor
         });
         store.PutMark(next, clock.GetUtcNow(), actor);
         return next;
