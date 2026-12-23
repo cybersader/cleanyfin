@@ -151,6 +151,30 @@
         </details>
       </section>
 
+      <details id="hubFeedbackDetails" class="sub-panel panel" hidden>
+        <summary>Community segments and timing</summary>
+        <div class="sub-body">
+          <p class="hint">These approved Hub segments match this copy. Votes are signed with your Hub key.</p>
+          <p id="hubSegmentsStatus" class="status" role="status"></p>
+          <ol id="hubSegmentsList" class="sub-list"></ol>
+          <div class="sub-results">
+            <h3>Match timing across copies</h3>
+            <p class="hint">Choose subtitles in the same language. Jellyfin compares them locally. Neither subtitle file goes to the Hub.</p>
+            <label>Subtitle track on this copy <select id="hubLocalTrack"></select></label>
+            <label>Subtitles from the reference copy (.srt or .vtt, up to 2 MiB)
+              <input id="hubReferenceFile" type="file" accept=".srt,.vtt,text/vtt,application/x-subrip" disabled />
+            </label>
+            <p id="hubPreviewStatus" class="status" role="status"></p>
+            <label>Reference copy fingerprint
+              <input id="hubTargetFingerprint" type="text" placeholder="osh:0123456789abcdef" maxlength="20" autocomplete="off" spellcheck="false" />
+            </label>
+            <p class="hint">Submitting shares both fingerprints, runtimes, the offset and match count under your Hub key. Check that the fingerprint belongs to the copy that supplied the reference subtitles.</p>
+            <button id="hubSubmitCalibration" type="button" disabled>Submit calibration to Hub</button>
+            <p id="hubCalibrationStatus" class="status" role="status"></p>
+          </div>
+        </div>
+      </details>
+
       <section id="interopPanel" class="sub-panel panel" hidden aria-label="Import or export filter files">
         <details id="interopDetails">
           <summary>Import or export .mcf / .edl</summary>

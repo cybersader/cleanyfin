@@ -424,6 +424,9 @@ body:not([data-ready]) .player-empty { display: grid; }
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 10px; align-items: start;
   padding: 8px 10px; background: var(--bg); border: 1px solid var(--hairline); border-radius: var(--r-ctrl); font-size: 13px;
 }
+#hubSegmentsList li { display: flex; flex-wrap: wrap; align-items: center; }
+#hubSegmentsList li > span { flex: 1 1 220px; overflow-wrap: anywhere; }
+#hubFeedbackDetails :is(input, select) { max-width: 100%; }
 .sub-list li.covered { opacity: 0.68; }
 .sub-list input[type="checkbox"] { margin-top: 2px; }
 .sub-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
