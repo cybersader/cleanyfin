@@ -57,6 +57,7 @@ type Result struct {
 
 type dumpPage struct {
 	TakedownsApplied bool             `json:"takedownsApplied"`
+	EmptyConfirmed   bool             `json:"emptyConfirmed"`
 	Count            *int             `json:"count"`
 	Limit            *int             `json:"limit"`
 	Segments         *[]store.Segment `json:"segments"`
@@ -178,7 +179,7 @@ func Sync(ctx context.Context, st *store.Store, opts Options) (Result, error) {
 		return Result{}, fmt.Errorf("curator endorsements: %w", err)
 	}
 
-	replaceOpts := store.MirrorReplaceOptions{Force: opts.Force, AllowEmpty: opts.AllowEmpty, TakedownsApplied: removed}
+	replaceOpts := store.MirrorReplaceOptions{Force: opts.Force, AllowEmpty: opts.AllowEmpty, TakedownsApplied: removed, EmptyConfirmed: removed}
 	if err := st.ReplaceMirrorFull(ctx, baseURL, all, cals, curators, endorsements, replaceOpts); err != nil {
 		return Result{}, fmt.Errorf("commit: %w", err)
 	}
@@ -254,7 +255,7 @@ func fetchAllDumpPages(ctx context.Context, client *http.Client, baseURL string,
 			all = append(all, seg)
 		}
 		if page.NextCursor == "" {
-			return all, pages, pages == 1 && len(all) == 0 && page.TakedownsApplied, nil
+			return all, pages, pages == 1 && len(all) == 0 && (page.EmptyConfirmed || page.TakedownsApplied), nil
 		}
 		if page.NextCursor == cursor || seenCursors[page.NextCursor] {
 			return nil, pages, false, fmt.Errorf("page %d: upstream cursor looped at %q", pages, page.NextCursor)

@@ -52,14 +52,16 @@ var (
 
 // MirrorMeta records the last completed atomic mirror sync.
 type MirrorMeta struct {
-	SourceURL    string `json:"sourceUrl"`
-	SyncedAtUnix int64  `json:"syncedAtUnix"`
-	SegmentCount int    `json:"segmentCount"`
+	SourceURL      string `json:"sourceUrl"`
+	SyncedAtUnix   int64  `json:"syncedAtUnix"`
+	SegmentCount   int    `json:"segmentCount"`
+	EmptyConfirmed bool   `json:"emptyConfirmed,omitempty"`
 }
 
 // MirrorReplaceOptions control safety guards on ReplaceMirrorSegments.
 type MirrorReplaceOptions struct {
 	TakedownsApplied bool // the upstream explicitly reports removals on an empty published dump
+	EmptyConfirmed   bool // the upstream explicitly confirms an empty published dump (takedown, hide, or unapprove)
 	Force            bool // allow overwriting an existing non-mirror database
 	AllowEmpty       bool // allow replacing a non-empty mirror with 0 segments
 }
@@ -221,8 +223,9 @@ func (s *Store) ReplaceMirrorFull(
 
 	// Guard 2: never silently wipe a populated mirror (segments, calibrations, or curators) on a suspicious empty response.
 	emptySegments := len(segs) == 0 && existingSegs > 0
-	if emptySegments && opts.TakedownsApplied && hasMirrorMeta != 0 {
-		// Only the same upstream can clear the last segment after a takedown.
+	upstreamEmpty := opts.TakedownsApplied || opts.EmptyConfirmed
+	if emptySegments && upstreamEmpty && hasMirrorMeta != 0 {
+		// Only the same upstream can clear the last segment on a confirmed empty dump.
 		var previous string
 		if err := tx.QueryRowContext(ctx, `SELECT value FROM mirror_meta WHERE key='source_url'`).Scan(&previous); err != nil {
 			return err
@@ -330,10 +333,15 @@ func (s *Store) ReplaceMirrorFull(
 	}
 
 	now := s.now().Unix()
+	emptyFlag := "0"
+	if len(segs) == 0 && (opts.AllowEmpty || upstreamEmpty) {
+		emptyFlag = "1"
+	}
 	meta := [][2]string{
 		{"source_url", sourceURL},
 		{"synced_at_unix", strconv.FormatInt(now, 10)},
 		{"segment_count", strconv.Itoa(len(segs))},
+		{"empty_confirmed", emptyFlag},
 	}
 	for _, kv := range meta {
 		if _, err := tx.ExecContext(ctx,
@@ -395,5 +403,32 @@ func (s *Store) MirrorInfo(ctx context.Context) (MirrorMeta, error) {
 	}
 	synced, _ := strconv.ParseInt(vals["synced_at_unix"], 10, 64)
 	count, _ := strconv.Atoi(vals["segment_count"])
-	return MirrorMeta{SourceURL: vals["source_url"], SyncedAtUnix: synced, SegmentCount: count}, nil
+	return MirrorMeta{
+		SourceURL:      vals["source_url"],
+		SyncedAtUnix:   synced,
+		SegmentCount:   count,
+		EmptyConfirmed: vals["empty_confirmed"] == "1",
+	}, nil
+}
+
+// EmptyDumpConfirmed reports whether a 0-row published dump is intentionally
+// empty (due to takedowns, moderation transitions such as hiding or returning
+// segments to pending, or an upstream mirror that already confirmed an empty
+// published dataset).
+func (s *Store) EmptyDumpConfirmed(ctx context.Context) (bool, error) {
+	if meta, err := s.MirrorInfo(ctx); err == nil {
+		return meta.EmptyConfirmed, nil
+	} else if !errors.Is(err, ErrNotFound) {
+		return false, err
+	}
+	for _, table := range []string{"takedown", "moderation_log", "segment"} {
+		var n int
+		if err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&n); err != nil {
+			return false, err
+		}
+		if n > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }

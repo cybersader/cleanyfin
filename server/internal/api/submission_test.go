@@ -70,7 +70,11 @@ func TestBatchStrictValidationAndRetry(t *testing.T) {
 }
 
 func TestBatchPendingRowsAndOneRequestBudget(t *testing.T) {
-	e := newEnv(t, envConfig{opts: func(o *Options) { o.IPWritesPerMinute = 3; o.KeyWritesPerMinute = 3 }})
+	e := newEnv(t, envConfig{opts: func(o *Options) {
+		o.IPWritesPerMinute = 3
+		o.KeyWritesPerMinute = 3
+		o.NewKeyRowsPerMinute = 600
+	}})
 	k, fp := newKey(t), randomFP(t)
 	for n := 0; n < 3; n++ {
 		items := make([]string, 200)
@@ -90,15 +94,58 @@ func TestBatchPendingRowsAndOneRequestBudget(t *testing.T) {
 		t.Fatal("missing rate-limit retry")
 	}
 	e.clock.Advance(time.Minute)
-	expect(t, e.signed(k, "POST", "/api/v1/segments", next), 429, "600 pending rows")
+	quotaSingle := e.signed(k, "POST", "/api/v1/segments", next)
+	expect(t, quotaSingle, 429, "600 pending rows")
+	if !strings.Contains(quotaSingle.Body.String(), `"pending_quota_exceeded"`) || quotaSingle.Header().Get("Retry-After") != "" {
+		t.Fatalf("expected pending_quota_exceeded without Retry-After, got %s (Retry-After=%q)", quotaSingle.Body.String(), quotaSingle.Header().Get("Retry-After"))
+	}
 	rr = e.signed(k, "POST", batchPath, batchBody(numberedSubmission(fp, 0), next))
 	expect(t, rr, 200, "retry allowed at quota")
 	out := decode[batchResponse](t, rr)
-	if out.Duplicates != 1 || out.Rejected != 1 || out.Results[1].Status != 429 {
+	if out.Duplicates != 1 || out.Rejected != 1 || out.Results[1].Status != 429 || out.Results[1].Code != "pending_quota_exceeded" {
 		t.Fatalf("quota: %+v", out)
 	}
 	e.trust(k, store.TrustVerified)
 	expect(t, e.signed(k, "POST", batchPath, batchBody(next)), 201, "verified keys exempt")
+}
+
+func TestNewKeyBatchRowVolumeLimitPerAddressAndIPv6Allocation(t *testing.T) {
+	e := newEnv(t, envConfig{opts: func(o *Options) {
+		o.IPWritesPerMinute = 30
+		o.KeyWritesPerMinute = 30
+		o.NewKeyRowsPerMinute = 200
+	}})
+	fp := randomFP(t)
+	batch200 := func(base int) string {
+		items := make([]string, 200)
+		for i := range items {
+			items[i] = numberedSubmission(fp, base+i)
+		}
+		return batchBody(items...)
+	}
+
+	// First new key from an address uses the 200-row per-minute IP budget.
+	expect(t, e.signed(newKey(t), "POST", batchPath, batch200(0)), 201, "first 200 rows from address")
+	// A second fresh throwaway key from the same address must be refused even though request-count allowance remains.
+	rr := e.signed(newKey(t), "POST", batchPath, batch200(200))
+	expect(t, rr, 429, "second throwaway key blocked by per-IP row limit")
+	if rr.Header().Get("Retry-After") == "" {
+		t.Fatal("expected Retry-After on row-limit 429")
+	}
+
+	// Verified keys are exempt from the new-key row limit.
+	vk := newKey(t)
+	e.trust(vk, store.TrustVerified)
+	expect(t, e.signed(vk, "POST", batchPath, batch200(400)), 201, "verified key exempt from new-key row limit")
+
+	// IPv6 /48 allocation cap (2x = 400 rows/min) blocks a 3rd /64 subnet under the same /48.
+	expect(t, e.signed(newKey(t), "POST", batchPath, batch200(600), from("[2001:db8:9:1::1]:1000")), 201, "subnet 1")
+	expect(t, e.signed(newKey(t), "POST", batchPath, batch200(800), from("[2001:db8:9:2::1]:1000")), 201, "subnet 2")
+	rr48 := e.signed(newKey(t), "POST", batchPath, batch200(1000), from("[2001:db8:9:3::1]:1000"))
+	expect(t, rr48, 429, "subnet 3 blocked by /48 row limit")
+	if !strings.Contains(rr48.Body.String(), "/48") {
+		t.Fatalf("expected /48 row limit message, got %s", rr48.Body.String())
+	}
 }
 
 func TestBatchReleaseQuotaIncludesPendingCalibrations(t *testing.T) {

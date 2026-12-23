@@ -127,6 +127,47 @@ func TestSyncEndToEndAndCancellation(t *testing.T) {
 		t.Fatalf("mirror retained removed rows: %v %v", rows, err)
 	}
 
+	// A second downstream mirror syncing from mirrorStore must also clear its last segment.
+	mirrorOpts := api.DefaultOptions()
+	mirrorOpts.ReadOnly = true
+	mirrorSrv := httptest.NewServer(api.New(mirrorStore, slog.New(slog.NewTextHandler(io.Discard, nil)), mirrorOpts))
+	defer mirrorSrv.Close()
+
+	downstreamStore, err := store.Open(filepath.Join(t.TempDir(), "downstream.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer downstreamStore.Close()
+	// Seed downstream with the segment from mirrorSrv before clearing via takedown propagation.
+	if err := downstreamStore.ReplaceMirrorSegments(t.Context(), mirrorSrv.URL, []store.Segment{seg}, store.MirrorReplaceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	res2, err := Sync(t.Context(), downstreamStore, Options{SourceURL: mirrorSrv.URL})
+	if err != nil || res2.Segments != 0 {
+		t.Fatalf("mirror-of-mirror sync after takedown failed: %+v, %v", res2, err)
+	}
+
+	// Moving the only published segment back to pending must also clear a mirror cleanly.
+	seg2, err := upStore.InsertSegment(t.Context(), store.Segment{
+		Fingerprint: "osh:2222222222222222", DurationMs: 600_000, StartMs: 5_000, EndMs: 8_000,
+		Category: "profanity", Severity: 2, Action: "mute", SubmitterID: seg.SubmitterID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := upStore.SetStatus(t.Context(), seg2.ID, "mod", store.StatusApproved, "ok", 0); err != nil {
+		t.Fatal(err)
+	}
+	if res, err = Sync(t.Context(), mirrorStore, Options{SourceURL: srv.URL}); err != nil || res.Segments != 1 {
+		t.Fatalf("resync with seg2: %+v, %v", res, err)
+	}
+	if _, err := upStore.SetStatus(t.Context(), seg2.ID, "mod", store.StatusPending, "recheck", 0); err != nil {
+		t.Fatal(err)
+	}
+	if res, err = Sync(t.Context(), mirrorStore, Options{SourceURL: srv.URL}); err != nil || res.Segments != 0 {
+		t.Fatalf("sync after moving only approved segment back to pending failed: %+v, %v", res, err)
+	}
+
 	// Cancelled context aborts cleanly.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

@@ -56,6 +56,11 @@ type Options struct {
 	// are refused while other clients have exhausted their address's budget).
 	IPWritesPerMinute  int
 	KeyWritesPerMinute int
+	// NewKeyRowsPerMinute bounds total segment rows accepted per minute per
+	// client address (and 2x per IPv6 /48 allocation) from TrustNew keys,
+	// preventing batch endpoints from bypassing address-level volume limits
+	// via throwaway keys. Defaults to 200 when IPWritesPerMinute > 0.
+	NewKeyRowsPerMinute int
 	// HideQuorum is how many distinct verified keys must be downvoting an
 	// approved segment before a moderator may take it down. 0 waives it.
 	HideQuorum int
@@ -75,25 +80,28 @@ type Options struct {
 // DefaultOptions are the production defaults.
 func DefaultOptions() Options {
 	return Options{
-		SubmissionPolicy:   "open",
-		CORSOrigin:         "*",
-		IPWritesPerMinute:  30,
-		KeyWritesPerMinute: 30,
-		HideQuorum:         3,
-		SignatureMaxSkew:   signing.DefaultMaxSkew,
-		MaxTrackedClients:  100_000,
+		SubmissionPolicy:    "open",
+		CORSOrigin:          "*",
+		IPWritesPerMinute:   30,
+		KeyWritesPerMinute:  30,
+		NewKeyRowsPerMinute: 200,
+		HideQuorum:          3,
+		SignatureMaxSkew:    signing.DefaultMaxSkew,
+		MaxTrackedClients:   100_000,
 	}
 }
 
 // API holds the handler state.
 type API struct {
-	st              *store.Store
-	log             *slog.Logger
-	opts            Options
-	ipLimit         *ratelimit.Limiter
-	allocationLimit *ratelimit.Limiter
-	keyLimit        *ratelimit.Limiter
-	replay          *signing.ReplayCache
+	st                  *store.Store
+	log                 *slog.Logger
+	opts                Options
+	ipLimit             *ratelimit.Limiter
+	allocationLimit     *ratelimit.Limiter
+	keyLimit            *ratelimit.Limiter
+	newKeyIPRowLimit    *ratelimit.Limiter
+	newKeyAllocRowLimit *ratelimit.Limiter
+	replay              *signing.ReplayCache
 }
 
 // New returns the HTTP handler for the cleanyfin API.
@@ -110,14 +118,22 @@ func New(st *store.Store, log *slog.Logger, opts Options) http.Handler {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	rowLimit := opts.NewKeyRowsPerMinute
+	if opts.IPWritesPerMinute <= 0 {
+		rowLimit = 0
+	} else if rowLimit <= 0 {
+		rowLimit = 200
+	}
 	a := &API{
-		st:              st,
-		log:             log,
-		opts:            opts,
-		allocationLimit: ratelimit.New(4*opts.IPWritesPerMinute, opts.MaxTrackedClients, opts.Now),
-		ipLimit:         ratelimit.New(opts.IPWritesPerMinute, opts.MaxTrackedClients, opts.Now),
-		keyLimit:        ratelimit.New(opts.KeyWritesPerMinute, opts.MaxTrackedClients, opts.Now),
-		replay:          signing.NewReplayCache(opts.MaxTrackedClients),
+		st:                  st,
+		log:                 log,
+		opts:                opts,
+		allocationLimit:     ratelimit.New(4*opts.IPWritesPerMinute, opts.MaxTrackedClients, opts.Now),
+		ipLimit:             ratelimit.New(opts.IPWritesPerMinute, opts.MaxTrackedClients, opts.Now),
+		keyLimit:            ratelimit.New(opts.KeyWritesPerMinute, opts.MaxTrackedClients, opts.Now),
+		newKeyIPRowLimit:    ratelimit.New(rowLimit, opts.MaxTrackedClients, opts.Now),
+		newKeyAllocRowLimit: ratelimit.New(2*rowLimit, opts.MaxTrackedClients, opts.Now),
+		replay:              signing.NewReplayCache(opts.MaxTrackedClients),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", a.health)                                  // liveness
@@ -427,21 +443,24 @@ func (a *API) dump(w http.ResponseWriter, r *http.Request) {
 		"segments":        segs,
 	}
 	if publishedOnly && cursor == "" && len(segs) == 0 {
-		removed, err := a.st.HasTakedowns(r.Context())
+		confirmed, err := a.st.EmptyDumpConfirmed(r.Context())
 		if err != nil {
-			a.writeStoreErr(w, "check removals", err)
+			a.writeStoreErr(w, "check empty dump", err)
 			return
 		}
-		page["takedownsApplied"] = removed
+		page["emptyConfirmed"] = confirmed
+		page["takedownsApplied"] = confirmed
 	}
 	writeJSON(w, http.StatusOK, page)
 }
 
 // caller is an authenticated writer.
 type caller struct {
-	id    string // signing.KeyID of the request key
-	trust string
-	body  []byte
+	id         string // signing.KeyID of the request key
+	trust      string
+	client     string
+	allocation string
+	body       []byte
 }
 
 // authorizeWrite is the gate in front of every write. In order: per-address
@@ -507,7 +526,7 @@ func (a *API) authorizeWrite(w http.ResponseWriter, r *http.Request, maxBody int
 		tooMany(w, wait, "too many write requests from this key")
 		return caller{}, false
 	}
-	return caller{id: v.KeyID, trust: trust, body: body}, true
+	return caller{id: v.KeyID, trust: trust, client: client, allocation: allocation, body: body}, true
 }
 
 func unauthorized(w http.ResponseWriter, msg string) {
@@ -741,8 +760,8 @@ func (a *API) writeStoreErr(w http.ResponseWriter, op string, err error) {
 		})
 		return
 	}
-	if code, message := submissionError(err); code != 0 {
-		writeErr(w, code, message)
+	if status, code, message := submissionErrorDetail(err); status != 0 {
+		writeErrCode(w, status, code, message)
 		return
 	}
 	switch {

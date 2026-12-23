@@ -32,18 +32,44 @@ func parseSegment(raw []byte, key string) (store.Segment, string) {
 	}, ""
 }
 
-func submissionError(err error) (int, string) {
+func submissionErrorDetail(err error) (int, string, string) {
 	switch {
 	case errors.Is(err, store.ErrStorageFull):
-		return http.StatusInsufficientStorage, "hub storage limit reached; new submissions and votes are paused"
+		return http.StatusInsufficientStorage, "storage_full", "hub storage limit reached; new submissions and votes are paused"
 	case errors.Is(err, store.ErrSubmissionForbidden):
-		return http.StatusForbidden, store.ErrSubmissionForbidden.Error()
+		return http.StatusForbidden, "submission_forbidden", store.ErrSubmissionForbidden.Error()
 	case errors.Is(err, store.ErrPendingQuota):
-		return http.StatusTooManyRequests, store.ErrPendingQuota.Error()
+		return http.StatusTooManyRequests, "pending_quota_exceeded", store.ErrPendingQuota.Error()
 	case errors.Is(err, store.ErrTakenDown):
-		return http.StatusUnavailableForLegalReasons, store.ErrTakenDown.Error()
+		return http.StatusUnavailableForLegalReasons, "takedown_blocked", store.ErrTakenDown.Error()
 	}
-	return 0, ""
+	return 0, "", ""
+}
+
+func writeErrCode(w http.ResponseWriter, status int, code, msg string) {
+	if code == "" {
+		writeErr(w, status, msg)
+		return
+	}
+	writeJSON(w, status, map[string]string{"error": msg, "code": code})
+}
+
+func (a *API) allowNewKeyRows(w http.ResponseWriter, c caller, rows int) bool {
+	if c.trust != store.TrustNew || rows <= 0 {
+		return true
+	}
+	if ok, wait := a.newKeyIPRowLimit.AllowN(c.client, rows); !ok {
+		tooMany(w, wait, "too many new-key segment rows from this address")
+		return false
+	}
+	if c.allocation != "" {
+		if ok, wait := a.newKeyAllocRowLimit.AllowN(c.allocation, rows); !ok {
+			a.newKeyIPRowLimit.RefundN(c.client, rows)
+			tooMany(w, wait, "too many new-key segment rows from this IPv6 /48 allocation")
+			return false
+		}
+	}
+	return true
 }
 
 func (a *API) postSegment(w http.ResponseWriter, r *http.Request) {
@@ -54,6 +80,9 @@ func (a *API) postSegment(w http.ResponseWriter, r *http.Request) {
 	seg, msg := parseSegment(c.body, c.id)
 	if msg != "" {
 		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
+	if !a.allowNewKeyRows(w, c, 1) {
 		return
 	}
 	saved, err := a.st.SubmitSegments(r.Context(), c.id, []store.Segment{seg}, a.opts.SubmissionPolicy == "verified")
@@ -78,6 +107,7 @@ type batchResult struct {
 	Index  int    `json:"index"`
 	Status int    `json:"status"`
 	ID     string `json:"id,omitempty"`
+	Code   string `json:"code,omitempty"`
 	Error  string `json:"error,omitempty"`
 }
 
@@ -85,6 +115,7 @@ type batchResponse struct {
 	Submitted  int           `json:"submitted"`
 	Duplicates int           `json:"duplicates"`
 	Rejected   int           `json:"rejected"`
+	Code       string        `json:"code,omitempty"`
 	Results    []batchResult `json:"results"`
 }
 
@@ -115,6 +146,9 @@ func (a *API) postBatch(w http.ResponseWriter, r *http.Request) {
 		valid = append(valid, seg)
 		indices = append(indices, i)
 	}
+	if !a.allowNewKeyRows(w, c, len(valid)) {
+		return
+	}
 	saved, err := a.st.SubmitSegments(r.Context(), c.id, valid, a.opts.SubmissionPolicy == "verified")
 	if err != nil {
 		a.writeStoreErr(w, "insert batch", err)
@@ -125,7 +159,7 @@ func (a *API) postBatch(w http.ResponseWriter, r *http.Request) {
 		item.ID = result.Segment.ID
 		switch {
 		case result.Err != nil:
-			item.Status, item.Error = submissionError(result.Err)
+			item.Status, item.Code, item.Error = submissionErrorDetail(result.Err)
 			out.Rejected++
 		case result.Created:
 			item.Status = http.StatusCreated
@@ -141,12 +175,18 @@ func (a *API) postBatch(w http.ResponseWriter, r *http.Request) {
 	} else if out.Rejected == len(out.Results) {
 		// Preserve a common rejection code (in particular 429 or 451).
 		status = out.Results[0].Status
+		commonCode := out.Results[0].Code
 		for _, item := range out.Results {
 			if item.Status != status {
 				status = http.StatusBadRequest
+				commonCode = ""
 				break
 			}
+			if item.Code != commonCode {
+				commonCode = ""
+			}
 		}
+		out.Code = commonCode
 	}
 	writeJSON(w, status, out)
 }
