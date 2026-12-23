@@ -224,21 +224,21 @@ jobs:
         with:
           pattern: release-*
           merge-multiple: true
-          path: assets
+          path: release-assets
       - name: Merge the catalog and checksum all release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 tools/release/build_manifest.py latest --output previous.json
           python3 tools/release/build_manifest.py catalog --version "$VERSION" --repository "$GITHUB_REPOSITORY" \
-            --packages assets --previous previous.json --output assets/manifest.json
-          (cd assets && sha256sum *.zip *.tar.gz *.apk manifest.json > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+            --packages release-assets --previous previous.json --output release-assets/manifest.json
+          (cd release-assets && sha256sum *.zip *.tar.gz *.apk manifest.json > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
           name: catalog-and-checksums
           path: |
-            assets/manifest.json
-            assets/SHA256SUMS.txt
+            release-assets/manifest.json
+            release-assets/SHA256SUMS.txt
           if-no-files-found: error
       - name: Publish GitHub Release
         if: needs.prepare.outputs.publish == 'true'
@@ -246,7 +246,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           IMAGE: ${{ needs.prepare.outputs.image }}
         run: |
-          gh release create "v$VERSION" assets/* --target "$GITHUB_SHA" --generate-notes \
+          gh release create "v$VERSION" release-assets/* --target "$GITHUB_SHA" --generate-notes \
             --notes "The API image is available at \`$IMAGE:$VERSION\`."
 
   refresh-pages:

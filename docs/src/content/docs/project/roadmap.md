@@ -59,11 +59,13 @@ Shipped and CI-tested across both Jellyfin `10.11` (.NET 9) and `12.4` (.NET 10)
 
 ---
 
-## Active Focus — First Stable Release (`v0.2.0`) & Real-World Dogfooding
+## Active Focus — Dogfooding & Public Database Readiness
 
-- Live household testing across Jellyfin `12.4`, Jellyfin Web OSD, Wholphin on Google TV, and the self-hosted Hub Web UI.
-- Publishing the first tagged release (`v0.2.0`) so Jellyfin servers can install Cleanyfin directly from the GitHub Pages plugin catalog.
-- Growing initial CC0-compatible community segment datasets and verifying cross-rip calibration ergonomics on real movie releases.
+`v0.2.0` is published on GitHub Releases, GHCR (`ghcr.io/cybersader/cleanyfin-api:0.2.0`), and the Jellyfin Plugin Catalog (`https://cybersader.github.io/cleanyfin/manifest.json`). Remaining unfinished work:
+
+- **Real-world household dogfooding:** End-to-end movie-night testing across Jellyfin `12.4`, Jellyfin Web OSD, Wholphin on Google TV, the signed Google TV Quick-Mark APK, and the embedded Go Hub Web UI, fixing ergonomic rough edges found in daily viewing.
+- **Public database research and launch readiness:** Settle the remaining open calls before operating a public community Hub: CC0 cold-start seeding strategy (including faster local subtitle profanity suggestion review in `/cleanyfin/review`), public hosting with U.S. DMCA §512 agent hygiene and spam defenses, ClearPlay post-2015 patent freedom-to-operate check, Jellyfin FLOSS naming check (`team@jellyfin.org`), and cross-cut (theatrical vs. extended) calibration verification.
+- **Catalog and release polish:** Keep `publish-release` artifacts isolated from repo root `assets/` before `v0.2.1` and evaluate native Go cross-compilation in `server/Dockerfile` to speed up multi-arch releases.
 
 ---
 
