@@ -137,6 +137,7 @@ func New(st *store.Store, log *slog.Logger, opts Options) http.Handler {
 	mux.HandleFunc("POST /api/v1/curators/endorsements", a.writeGuard(a.postCuratorEndorsement))
 	mux.HandleFunc("POST /api/v1/submitters/{id}/trust", a.writeGuard(a.postTrust)) // signed, moderator: new|verified|banned
 	mux.HandleFunc("GET /api/v1/dump", a.dump)                                      // paged public dump for mirrors (R03)
+	registerWebUI(mux)
 	return a.corsMiddleware(a.logMiddleware(mux))
 }
 

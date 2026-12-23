@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cleanyfin Hub</title>
+  <link rel="icon" href="/ui/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/ui/style.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <img class="brand-mark" src="/ui/icon.svg" alt="" width="30" height="30">
+        <div class="brand-copy">
+          <h1>Cleanyfin Hub</h1>
+          <p class="subtitle">Crowdsourced content-filter timestamps and curator index</p>
+        </div>
+      </div>
+      <div class="header-meta">
+        <span id="hub-mode-badge" class="badge badge-neutral">Connecting</span>
+        <span id="hub-freshness" class="meta-note" hidden></span>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist" aria-label="Hub sections">
+      <button type="button" id="tab-overview" class="tab is-active" role="tab" aria-selected="true" aria-controls="panel-overview" data-tab="overview">Overview and Lookup</button>
+      <button type="button" id="tab-curators" class="tab" role="tab" aria-selected="false" aria-controls="panel-curators" data-tab="curators">Curators</button>
+      <button type="button" id="tab-console" class="tab" role="tab" aria-selected="false" aria-controls="panel-console" data-tab="console">Console</button>
+    </nav>
+
+    <main class="main">
+      <section id="panel-overview" class="panel" role="tabpanel" aria-labelledby="tab-overview">
+        <div class="section-block">
+          <div class="section-head">
+            <div>
+              <h2>Hub Status</h2>
+              <p class="section-note">Live segment counts served by this hub instance.</p>
+            </div>
+            <button type="button" id="btn-refresh-stats" class="btn btn-ghost">Refresh</button>
+          </div>
+
+          <div id="overview-mirror-banner" class="notice notice-mirror" hidden>
+            <strong class="notice-title">Read-only mirror</strong>
+            <p id="overview-mirror-detail" class="notice-body"></p>
+          </div>
+
+          <dl class="kpi-ledger" aria-label="Hub segment statistics">
+            <div class="kpi-item">
+              <dt>Approved (served)</dt>
+              <dd id="stat-approved" class="kpi-value kpi-accent">--</dd>
+            </div>
+            <div class="kpi-item">
+              <dt>Pending review</dt>
+              <dd id="stat-pending" class="kpi-value">--</dd>
+            </div>
+            <div class="kpi-item">
+              <dt>Hidden</dt>
+              <dd id="stat-hidden" class="kpi-value">--</dd>
+            </div>
+            <div class="kpi-item">
+              <dt>Total corpus</dt>
+              <dd id="stat-total" class="kpi-value">--</dd>
+            </div>
+          </dl>
+          <p id="stats-status" class="status-line" aria-live="polite"></p>
+        </div>
+
+        <div class="section-block">
+          <div class="section-head">
+            <div>
+              <h2>Fingerprint Lookup and Export</h2>
+              <p class="section-note">Inspect segments by release fingerprint (<code>osh:&lt;16 hex&gt;</code> or <code>jf:&lt;32 hex&gt;</code>) and export directly to MovieContentFilter (<code>.mcf</code>) or Kodi/MPlayer (<code>.edl</code>).</p>
+            </div>
+          </div>
+
+          <form id="lookup-form" class="form-stack" novalidate>
+            <div class="field-row">
+              <label class="field field-grow">
+                <span class="field-label">Release fingerprint</span>
+                <input id="lookup-fp" name="fp" type="text" class="input mono" placeholder="osh:0123456789abcdef or jf:0123456789abcdef0123456789abcdef" autocomplete="off" spellcheck="false" required>
+              </label>
+              <label class="field field-medium">
+                <span class="field-label">Curator filter (optional)</span>
+                <input id="lookup-curators" name="curators" type="text" class="input mono" placeholder="handle-one, handle-two" autocomplete="off" spellcheck="false">
+              </label>
+            </div>
+
+            <div class="check-row">
+              <label class="check-label">
+                <input id="lookup-include-pending" type="checkbox">
+                <span>Include pending segments</span>
+              </label>
+              <label class="check-label">
+                <input id="lookup-apply-calibration" type="checkbox" checked>
+                <span>Apply release calibration</span>
+              </label>
+              <label class="check-label">
+                <input id="lookup-curators-only" type="checkbox">
+                <span>Only segments endorsed by listed curators</span>
+              </label>
+            </div>
+
+            <div class="action-row">
+              <button type="submit" id="btn-lookup" class="btn btn-primary">Look up segments</button>
+              <button type="button" id="btn-export-mcf" class="btn btn-secondary">Export .mcf</button>
+              <button type="button" id="btn-export-edl" class="btn btn-secondary">Export .edl</button>
+            </div>
+          </form>
+
+          <p id="lookup-status" class="status-line" aria-live="polite"></p>
+          <div id="lookup-calibration-note" class="notice notice-info" hidden></div>
+
+          <div id="lookup-results-wrap" class="table-wrap" hidden>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Time span</th>
+                  <th scope="col">Category</th>
+                  <th scope="col">Severity</th>
+                  <th scope="col">Action</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Votes</th>
+                  <th scope="col">Segment ID</th>
+                </tr>
+              </thead>
+              <tbody id="lookup-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="panel-curators" class="panel" role="tabpanel" aria-labelledby="tab-curators" hidden>
+        <div class="section-block">
+          <div class="section-head">
+            <div>
+              <h2>Curator Directory</h2>
+              <p class="section-note">Verified contributors and moderators who maintain endorsed segment namespaces. Copy a handle into your Jellyfin Cleanyfin plugin settings to subscribe.</p>
+            </div>
+            <button type="button" id="btn-refresh-curators" class="btn btn-ghost">Refresh</button>
+          </div>
+
+          <div class="field-row">
+            <label class="field field-grow">
+              <span class="field-label">Filter curators</span>
+              <input id="curator-search" type="search" class="input" placeholder="Search by handle, display name, bio, or key ID" autocomplete="off">
+            </label>
+          </div>
+
+          <p id="curators-status" class="status-line" aria-live="polite"></p>
+
+          <div id="curators-list" class="curator-list"></div>
+        </div>
+      </section>
+
+      <section id="panel-console" class="panel" role="tabpanel" aria-labelledby="tab-console" hidden>
+        <div id="console-mirror-banner" class="notice notice-mirror" hidden>
+          <strong class="notice-title">Write console disabled on read-only mirror</strong>
+          <p id="console-mirror-detail" class="notice-body"></p>
+        </div>
+
+        <div id="console-crypto-banner" class="notice notice-warn" hidden>
+          <strong class="notice-title">In-browser Ed25519 signing is unavailable</strong>
+          <p id="console-crypto-detail" class="notice-body">This browser context does not expose WebCrypto Ed25519 support (for example, an older browser or a plain HTTP origin outside localhost). Use the <code>hubctl</code> command-line tool (<code>hubctl keygen</code>, <code>hubctl pubkey</code>, and <code>hubctl send</code>) to sign requests locally.</p>
+        </div>
+
+        <div id="console-key-section" class="section-block">
+          <div class="section-head">
+            <div>
+              <h2>Local Signing Key</h2>
+              <p class="section-note">Private keys stay strictly in browser memory for this tab and are never transmitted or saved to web storage. Requests are signed locally using the <code>cleanyfin-request-v1</code> Ed25519 scheme.</p>
+            </div>
+          </div>
+
+          <div id="key-active-bar" class="key-active" hidden>
+            <div class="key-details">
+              <div class="key-detail-row">
+                <span class="key-detail-label">Key ID</span>
+                <code id="key-active-id" class="mono key-detail-value"></code>
+              </div>
+              <div class="key-detail-row">
+                <span class="key-detail-label">Public key (base64)</span>
+                <code id="key-active-pub" class="mono key-detail-value"></code>
+              </div>
+              <div id="key-active-curator-row" class="key-detail-row" hidden>
+                <span class="key-detail-label">Curator profile</span>
+                <span id="key-active-curator" class="key-detail-value"></span>
+              </div>
+            </div>
+            <div class="action-row">
+              <button type="button" id="btn-copy-key-id" class="btn btn-ghost">Copy Key ID</button>
+              <button type="button" id="btn-copy-pub-key" class="btn btn-ghost">Copy public key</button>
+              <button type="button" id="btn-download-pem" class="btn btn-secondary" hidden>Download PKCS#8 PEM</button>
+              <button type="button" id="btn-clear-key" class="btn btn-danger">Clear key from memory</button>
+            </div>
+          </div>
+
+          <div id="key-load-area" class="form-stack">
+            <label class="field">
+              <span class="field-label">Ed25519 private key (PKCS#8 PEM or base64)</span>
+              <textarea id="key-input" class="textarea mono" rows="4" placeholder="-----BEGIN PRIVATE KEY-----&#10;...&#10;-----END PRIVATE KEY-----" autocomplete="off" spellcheck="false"></textarea>
+            </label>
+            <div class="action-row">
+              <button type="button" id="btn-load-key" class="btn btn-primary">Load key into memory</button>
+              <button type="button" id="btn-generate-key" class="btn btn-secondary">Generate new keypair locally</button>
+            </div>
+          </div>
+          <p id="key-status" class="status-line" aria-live="polite"></p>
+        </div>
+
+        <div id="console-write-sections" class="console-sections">
+          <div class="section-block" data-write-only="true">
+            <div class="section-head">
+              <div>
+                <h2>Vote on a Segment</h2>
+                <p class="section-note">Cast a signed upvote or downvote on any segment via <code>POST /api/v1/segments/{id}/vote</code>.</p>
+              </div>
+            </div>
+            <form id="vote-form" class="form-stack" novalidate>
+              <div class="field-row">
+                <label class="field field-grow">
+                  <span class="field-label">Segment ID</span>
+                  <input id="vote-segment-id" type="text" class="input mono" placeholder="32 lowercase hex characters" autocomplete="off" spellcheck="false" required>
+                </label>
+              </div>
+              <div class="action-row">
+                <button type="button" id="btn-vote-up" class="btn btn-primary">Upvote (+1)</button>
+                <button type="button" id="btn-vote-down" class="btn btn-secondary">Downvote (-1)</button>
+              </div>
+            </form>
+            <p id="vote-status" class="status-line" aria-live="polite"></p>
+          </div>
+
+          <div class="section-block" data-write-only="true">
+            <div class="section-head">
+              <div>
+                <h2>Curator Profile</h2>
+                <p class="section-note">Claim or update your public curator profile via <code>POST /api/v1/curators/profile</code>. Requires verified or moderator trust, and handles remain immutable once claimed.</p>
+              </div>
+            </div>
+            <form id="curator-profile-form" class="form-stack" novalidate>
+              <div class="field-row">
+                <label class="field field-medium">
+                  <span class="field-label">Handle</span>
+                  <input id="curator-handle" type="text" class="input mono" placeholder="clean-couch" autocomplete="off" spellcheck="false" required>
+                </label>
+                <label class="field field-grow">
+                  <span class="field-label">Display name</span>
+                  <input id="curator-display-name" type="text" class="input" placeholder="Clean Couch" maxlength="64" autocomplete="off" required>
+                </label>
+              </div>
+              <label class="field">
+                <span class="field-label">Bio and editing notes (optional)</span>
+                <input id="curator-description" type="text" class="input" placeholder="Family-friendly edits focused on profanity and gore" maxlength="200" autocomplete="off">
+              </label>
+              <div class="action-row">
+                <button type="submit" id="btn-save-curator" class="btn btn-primary">Save curator profile</button>
+              </div>
+            </form>
+            <p id="curator-profile-status" class="status-line" aria-live="polite"></p>
+          </div>
+
+          <div class="section-block" data-write-only="true">
+            <div class="section-head">
+              <div>
+                <h2>Curator Endorsements</h2>
+                <p class="section-note">Endorse, lock, or remove an endorsement on an approved segment via <code>POST /api/v1/curators/endorsements</code>.</p>
+              </div>
+            </div>
+            <form id="endorsement-form" class="form-stack" novalidate>
+              <div class="field-row">
+                <label class="field field-grow">
+                  <span class="field-label">Approved segment ID</span>
+                  <input id="endorse-segment-id" type="text" class="input mono" placeholder="32 lowercase hex characters" autocomplete="off" spellcheck="false" required>
+                </label>
+                <label class="field field-small">
+                  <span class="field-label">Action</span>
+                  <select id="endorse-action" class="select">
+                    <option value="endorse">Endorse</option>
+                    <option value="remove">Remove</option>
+                  </select>
+                </label>
+              </div>
+              <div class="field-row">
+                <label class="field field-grow">
+                  <span class="field-label">Target curator key ID (optional, moderators removing another curator)</span>
+                  <input id="endorse-curator-id" type="text" class="input mono" placeholder="ed25519:..." autocomplete="off" spellcheck="false">
+                </label>
+              </div>
+              <div class="check-row">
+                <label class="check-label">
+                  <input id="endorse-locked" type="checkbox">
+                  <span>Lock this segment (curator lock overrides community edits)</span>
+                </label>
+              </div>
+              <div class="action-row">
+                <button type="submit" id="btn-submit-endorsement" class="btn btn-primary">Submit endorsement</button>
+              </div>
+            </form>
+            <p id="endorse-status" class="status-line" aria-live="polite"></p>
+          </div>
+
+          <div class="section-block">
+            <div class="section-head">
+              <div>
+                <h2>Moderation Queue and Status</h2>
+                <p class="section-note">Inspect rows from the public dump (<code>GET /api/v1/dump</code>) and change segment status with a moderator key (<code>POST /api/v1/segments/{id}/status</code>).</p>
+              </div>
+              <div class="inline-controls">
+                <label class="sr-only" for="dump-status-filter">Filter dump by status</label>
+                <select id="dump-status-filter" class="select select-compact">
+                  <option value="pending">Pending only</option>
+                  <option value="approved">Approved only</option>
+                  <option value="hidden">Hidden only</option>
+                  <option value="all">All statuses</option>
+                </select>
+                <button type="button" id="btn-load-dump" class="btn btn-ghost">Load dump</button>
+                <button type="button" id="btn-dump-more" class="btn btn-ghost" hidden>Next page</button>
+              </div>
+            </div>
+
+            <p id="dump-status" class="status-line" aria-live="polite"></p>
+
+            <div id="dump-table-wrap" class="table-wrap" hidden>
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Fingerprint</th>
+                    <th scope="col">Time span</th>
+                    <th scope="col">Category</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Votes</th>
+                    <th scope="col">Submitter</th>
+                    <th scope="col">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="dump-tbody"></tbody>
+              </table>
+            </div>
+
+            <form id="mod-status-form" class="form-stack form-subsection" data-write-only="true" novalidate>
+              <h3>Set segment status</h3>
+              <div class="field-row">
+                <label class="field field-grow">
+                  <span class="field-label">Segment ID</span>
+                  <input id="mod-segment-id" type="text" class="input mono" placeholder="32 lowercase hex characters" autocomplete="off" spellcheck="false" required>
+                </label>
+                <label class="field field-small">
+                  <span class="field-label">New status</span>
+                  <select id="mod-status-select" class="select">
+                    <option value="approved">Approved</option>
+                    <option value="hidden">Hidden</option>
+                    <option value="pending">Pending</option>
+                  </select>
+                </label>
+              </div>
+              <label class="field">
+                <span class="field-label">Moderation reason (optional, up to 280 characters)</span>
+                <input id="mod-status-reason" type="text" class="input" placeholder="Verified against release audio track" maxlength="280" autocomplete="off">
+              </label>
+              <div class="action-row">
+                <button type="submit" id="btn-mod-status" class="btn btn-primary">Apply status change</button>
+              </div>
+            </form>
+            <p id="mod-status-feedback" class="status-line" aria-live="polite"></p>
+          </div>
+
+          <div class="section-block" data-write-only="true">
+            <div class="section-head">
+              <div>
+                <h2>Contributor Trust</h2>
+                <p class="section-note">Moderators can promote contributors to verified (so their votes count toward quorum and they can register curator profiles), reset them to new, or ban abusive keys via <code>POST /api/v1/submitters/{id}/trust</code>.</p>
+              </div>
+            </div>
+            <form id="mod-trust-form" class="form-stack" novalidate>
+              <div class="field-row">
+                <label class="field field-grow">
+                  <span class="field-label">Contributor key ID</span>
+                  <input id="mod-submitter-id" type="text" class="input mono" placeholder="ed25519:0123456789abcdef0123456789abcdef" autocomplete="off" spellcheck="false" required>
+                </label>
+                <label class="field field-small">
+                  <span class="field-label">Trust level</span>
+                  <select id="mod-trust-select" class="select">
+                    <option value="verified">Verified</option>
+                    <option value="new">New</option>
+                    <option value="banned">Banned</option>
+                  </select>
+                </label>
+              </div>
+              <label class="field">
+                <span class="field-label">Reason (optional, up to 280 characters)</span>
+                <input id="mod-trust-reason" type="text" class="input" placeholder="Consistent accurate submissions" maxlength="280" autocomplete="off">
+              </label>
+              <div class="action-row">
+                <button type="submit" id="btn-mod-trust" class="btn btn-primary">Update trust level</button>
+              </div>
+            </form>
+            <p id="mod-trust-feedback" class="status-line" aria-live="polite"></p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>Cleanyfin Hub embedded interface</span>
+      <span class="footer-links">
+        <a href="/api/v1/stats">Stats JSON</a>
+        <a href="/api/v1/curators">Curators JSON</a>
+        <a href="/healthz">Health</a>
+      </span>
+    </footer>
+  </div>
+  <script src="/ui/app.js" defer></script>
+</body>
+</html>
