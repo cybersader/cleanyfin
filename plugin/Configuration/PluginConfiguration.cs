@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using MediaBrowser.Model.Plugins;
 
 namespace Jellyfin.Plugin.Cleanyfin.Configuration;
@@ -5,11 +7,86 @@ namespace Jellyfin.Plugin.Cleanyfin.Configuration;
 /// <summary>Cleanyfin plugin settings.</summary>
 public class PluginConfiguration : BasePluginConfiguration
 {
+    /// <summary>Maximum number of ordered hub/mirror base URLs accepted in <see cref="ApiBaseUrl"/>.</summary>
+    internal const int MaxHubUrls = 5;
+
     /// <summary>
-    /// Base URL of the cleanyfin API server (the crowdsourced hub). Blank or whitespace means household marks only:
-    /// no hub lookup and no hub submission.
+    /// Base URL of the cleanyfin API server (the crowdsourced hub), or an optional comma/newline-separated ordered
+    /// list of up to five hub and read-only mirror URLs (for example <c>https://hub.example.com, https://mirror.example.org</c>).
+    /// Segment lookups fail over in order on network, timeout, or 5xx errors; write operations use only the first URL.
+    /// Blank or whitespace means household marks only: no hub lookup and no hub submission.
     /// </summary>
     public string ApiBaseUrl { get; set; } = "http://localhost:8080";
+
+    /// <summary>
+    /// Parses, validates, normalizes, and deduplicates up to <see cref="MaxHubUrls"/> ordered <c>http</c>/<c>https</c>
+    /// base URLs from a single or comma/newline-separated configuration value. Malformed entries and non-HTTP(S) schemes
+    /// are rejected.
+    /// </summary>
+    internal static IReadOnlyList<string> ParseHubUrls(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return Array.Empty<string>();
+        }
+
+        var list = new List<string>(MaxHubUrls);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var token in raw.Split([',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (!TryNormalizeHubUrl(token, out var normalized))
+            {
+                continue;
+            }
+
+            if (seen.Add(normalized))
+            {
+                list.Add(normalized);
+                if (list.Count == MaxHubUrls)
+                {
+                    break;
+                }
+            }
+        }
+
+        return list;
+    }
+
+    /// <summary>
+    /// Returns only the first valid hub URL from <paramref name="raw"/> (or empty when none is valid), so signed write
+    /// paths such as <c>HubShare</c> never submit to a read-only fallback mirror.
+    /// </summary>
+    internal static string PrimaryUrl(string? raw)
+    {
+        var urls = ParseHubUrls(raw);
+        return urls.Count > 0 ? urls[0] : string.Empty;
+    }
+
+    private static bool TryNormalizeHubUrl(string token, out string normalized)
+    {
+        normalized = string.Empty;
+        if (!Uri.TryCreate(token, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (string.IsNullOrEmpty(uri.Host)
+            || !string.IsNullOrEmpty(uri.UserInfo)
+            || !string.IsNullOrEmpty(uri.Query)
+            || !string.IsNullOrEmpty(uri.Fragment))
+        {
+            return false;
+        }
+
+        normalized = uri.GetLeftPart(UriPartial.Path).TrimEnd('/');
+        return normalized.Length > 0;
+    }
 
     /// <summary>
     /// No longer used. Kept so configuration saved by older versions still loads. Hub writes are signed

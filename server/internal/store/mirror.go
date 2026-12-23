@@ -335,9 +335,33 @@ func (s *Store) ReplaceMirrorFull(
 	return tx.Commit()
 }
 
+// CheckMirrorTarget verifies that the database is safe to use as a mirror
+// target (either already marked with mirror_meta or empty). It returns
+// ErrNotAMirrorDB if the database contains live hub data without mirror_meta.
+func (s *Store) CheckMirrorTarget(ctx context.Context) error {
+	var hasMirrorMeta int
+	if err := s.readDB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='mirror_meta'`).Scan(&hasMirrorMeta); err != nil {
+		return err
+	}
+	if hasMirrorMeta > 0 {
+		return nil
+	}
+	for _, table := range []string{"segment", "vote", "submitter", "calibration", "curator_profile"} {
+		var n int
+		if err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrNotAMirrorDB
+		}
+	}
+	return nil
+}
+
 // MirrorInfo returns metadata from the last ReplaceMirrorSegments run, or ErrNotFound.
 func (s *Store) MirrorInfo(ctx context.Context) (MirrorMeta, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT key, value FROM mirror_meta`)
+	rows, err := s.readDB.QueryContext(ctx, `SELECT key, value FROM mirror_meta`)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) && strings.Contains(err.Error(), "no such table") {
 			return MirrorMeta{}, ErrNotFound

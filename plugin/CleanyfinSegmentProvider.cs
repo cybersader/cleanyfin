@@ -101,6 +101,9 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
     private readonly Func<PluginConfiguration?> _configuration;
     private readonly HouseholdSnapshots _household;
 
+    /// <summary>Per-mirror HTTP timeout (overridable in tests to verify timeout failover promptly).</summary>
+    internal TimeSpan PerMirrorTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
     public CleanyfinSegmentProvider(
         IHttpClientFactory httpClientFactory,
         ILibraryManager libraryManager,
@@ -149,9 +152,15 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         var categories = ParseCategories(config?.SegmentCategories);
         var result = new List<MediaSegmentDto>(LocalSegments(request.ItemId, item, type, categories));
 
-        var apiBase = config is null ? "http://localhost:8080" : config.ApiBaseUrl?.Trim() ?? string.Empty;
-        if (apiBase.Length == 0)
+        var rawApiBase = config is null ? "http://localhost:8080" : config.ApiBaseUrl;
+        var apiBases = PluginConfiguration.ParseHubUrls(rawApiBase);
+        if (apiBases.Count == 0)
         {
+            if (!string.IsNullOrWhiteSpace(rawApiBase))
+            {
+                _logger.LogWarning("cleanyfin: ApiBaseUrl contains no valid http(s) hub URLs; skipping hub segments");
+            }
+
             return result;
         }
 
@@ -169,7 +178,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             return result;
         }
 
-        foreach (var s in await HubSegments(request.ItemId, item, apiBase.TrimEnd('/'), type, categories, useCalibration, subscribedCurators, curatorsOnly, cancellationToken).ConfigureAwait(false))
+        foreach (var s in await HubSegments(request.ItemId, item, apiBases, type, categories, useCalibration, subscribedCurators, curatorsOnly, cancellationToken).ConfigureAwait(false))
         {
             if (!result.Exists(r => r.StartTicks == s.StartTicks && r.EndTicks == s.EndTicks))
             {
@@ -214,10 +223,16 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             LocalSkipActions);
     }
 
+    private readonly record struct MirrorAttempt(bool Done, IReadOnlyList<MediaSegmentDto> Segments, string? FailureReason, Exception? Error)
+    {
+        public static MirrorAttempt Terminal(IReadOnlyList<MediaSegmentDto> segments) => new(true, segments, null, null);
+        public static MirrorAttempt RetryNext(string reason, Exception? error = null) => new(false, Array.Empty<MediaSegmentDto>(), reason, error);
+    }
+
     private async Task<IReadOnlyList<MediaSegmentDto>> HubSegments(
         Guid itemId,
         BaseItem item,
-        string apiBase,
+        IReadOnlyList<string> apiBases,
         MediaSegmentType type,
         IReadOnlySet<string>? categories,
         bool useCalibration,
@@ -231,22 +246,101 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         var fp = Moviehash.Fingerprint(item.Path, itemId);
         var fpPrefix = HashFingerprint(fp)[..HashPrefixLength];
         var curatorQuery = BuildCuratorQueryString(subscribedCurators, curatorsOnly);
+        var client = _httpClientFactory.CreateClient(NamedClient.Default);
+
+        for (int i = 0; i < apiBases.Count; i++)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return Array.Empty<MediaSegmentDto>();
+            }
+
+            var apiBase = apiBases[i];
+            var attempt = await TryFetchFromMirrorAsync(
+                client,
+                apiBase,
+                itemId,
+                item,
+                fp,
+                fpPrefix,
+                curatorQuery,
+                type,
+                categories,
+                useCalibration,
+                subscribedCurators,
+                curatorsOnly,
+                cancellationToken).ConfigureAwait(false);
+
+            if (attempt.Done)
+            {
+                return attempt.Segments;
+            }
+
+            if (i + 1 < apiBases.Count)
+            {
+                _logger.LogWarning(attempt.Error, "cleanyfin: hub {Hub} failed for {ItemId} ({Reason}); failing over to next mirror {NextHub}",
+                    apiBase, itemId, attempt.FailureReason, apiBases[i + 1]);
+            }
+            else
+            {
+                // Never throw into the scan: degrade to "no hub segments" on any failure.
+                _logger.LogWarning(attempt.Error, "cleanyfin: failed to fetch segments for {ItemId} from {Hub} ({Reason})",
+                    itemId, apiBase, attempt.FailureReason);
+            }
+        }
+
+        return Array.Empty<MediaSegmentDto>();
+    }
+
+    /// <summary>
+    /// Executes a complete, self-consistent lookup (direct segments plus optional R04 calibration fallback)
+    /// against one hub/mirror so R08 k-anonymity bucket reuse never correlates queries across distinct hubs.
+    /// Client 4xx refusals terminate immediately without failing over; network, timeout, 5xx, and corrupt
+    /// responses signal failover to the next configured mirror.
+    /// </summary>
+    private async Task<MirrorAttempt> TryFetchFromMirrorAsync(
+        HttpClient client,
+        string apiBase,
+        Guid itemId,
+        BaseItem item,
+        string fp,
+        string fpPrefix,
+        string curatorQuery,
+        MediaSegmentType type,
+        IReadOnlySet<string>? categories,
+        bool useCalibration,
+        IReadOnlyList<string> subscribedCurators,
+        bool curatorsOnly,
+        CancellationToken cancellationToken)
+    {
         var url = $"{apiBase}/api/v1/segments/hash/{fpPrefix}{curatorQuery}";
 
         try
         {
-            var client = _httpClientFactory.CreateClient(NamedClient.Default);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            cts.CancelAfter(TimeSpan.FromSeconds(10));
+            cts.CancelAfter(PerMirrorTimeout);
 
             using var resp = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
-            if (resp.StatusCode == HttpStatusCode.BadRequest && subscribedCurators.Count > 0)
+            var status = (int)resp.StatusCode;
+            if (status >= 400 && status < 500)
             {
-                _logger.LogWarning("cleanyfin: hub rejected SubscribedCurators for {ItemId} (HTTP 400); check curator handles/keys in plugin settings", itemId);
-                return Array.Empty<MediaSegmentDto>();
+                if (resp.StatusCode == HttpStatusCode.BadRequest && subscribedCurators.Count > 0)
+                {
+                    _logger.LogWarning("cleanyfin: hub rejected SubscribedCurators for {ItemId} (HTTP 400); check curator handles/keys in plugin settings", itemId);
+                }
+                else
+                {
+                    _logger.LogWarning("cleanyfin: hub {Hub} refused segment lookup for {ItemId} with HTTP {Status}; not failing over", apiBase, itemId, status);
+                }
+
+                return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
             }
 
-            resp.EnsureSuccessStatusCode();
+            if (!resp.IsSuccessStatusCode)
+            {
+                return MirrorAttempt.RetryNext($"HTTP {status}");
+            }
+
             var body = await ReadBoundedAsync(resp.Content, MaxResponseBytes, cts.Token).ConfigureAwait(false);
             var parsed = JsonSerializer.Deserialize<HashPrefixResponse>(body, JsonOptions);
 
@@ -256,12 +350,12 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             if (mine is { Count: > 0 })
             {
                 var resolved = ResolveCuratorPrecedence(mine, item.RunTimeTicks, subscribedCurators, curatorsOnly);
-                return Accept(itemId, resolved, item.RunTimeTicks, categories, type);
+                return MirrorAttempt.Terminal(Accept(itemId, resolved, item.RunTimeTicks, categories, type));
             }
 
             if (!useCalibration)
             {
-                return Array.Empty<MediaSegmentDto>();
+                return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
             }
 
             // Fail-safe R04 calibration fallback: requires a known local runtime and an unambiguous
@@ -269,17 +363,28 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             long? localRuntimeMs = item.RunTimeTicks is > 0 ? item.RunTimeTicks.Value / TimeSpan.TicksPerMillisecond : null;
             if (localRuntimeMs is null)
             {
-                return Array.Empty<MediaSegmentDto>();
+                return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
             }
 
             var calUrl = $"{apiBase}/api/v1/calibrations/hash/{fpPrefix}";
             using var calResp = await client.GetAsync(calUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+            var calStatus = (int)calResp.StatusCode;
             if (calResp.StatusCode == HttpStatusCode.NotFound)
             {
-                return Array.Empty<MediaSegmentDto>();
+                return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
             }
 
-            calResp.EnsureSuccessStatusCode();
+            if (calStatus >= 400 && calStatus < 500)
+            {
+                _logger.LogWarning("cleanyfin: hub {Hub} refused calibration lookup for {ItemId} with HTTP {Status}; not failing over", apiBase, itemId, calStatus);
+                return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
+            }
+
+            if (!calResp.IsSuccessStatusCode)
+            {
+                return MirrorAttempt.RetryNext($"calibrations HTTP {calStatus}");
+            }
+
             var calBody = await ReadBoundedAsync(calResp.Content, MaxResponseBytes, cts.Token).ConfigureAwait(false);
             var calParsed = JsonSerializer.Deserialize<CalibrationHashPrefixResponse>(calBody, JsonOptions);
 
@@ -290,7 +395,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             if (fanoutExceeded)
             {
                 _logger.LogWarning("cleanyfin: calibration bucket {Prefix} exceeded {Cap} target prefixes; failing safe", fpPrefix, MaxCalibrationBucketTargetPrefixes);
-                return Array.Empty<MediaSegmentDto>();
+                return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
             }
 
             var targetBuckets = new Dictionary<string, Dictionary<string, List<ApiSegment>>>(StringComparer.Ordinal);
@@ -303,13 +408,26 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             {
                 var targetUrl = $"{apiBase}/api/v1/segments/hash/{prefix}{curatorQuery}";
                 using var targetResp = await client.GetAsync(targetUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
-                if (targetResp.StatusCode == HttpStatusCode.BadRequest && subscribedCurators.Count > 0)
+                var targetStatus = (int)targetResp.StatusCode;
+                if (targetStatus >= 400 && targetStatus < 500)
                 {
-                    _logger.LogWarning("cleanyfin: hub rejected SubscribedCurators on calibrated target bucket for {ItemId} (HTTP 400)", itemId);
-                    return Array.Empty<MediaSegmentDto>();
+                    if (targetResp.StatusCode == HttpStatusCode.BadRequest && subscribedCurators.Count > 0)
+                    {
+                        _logger.LogWarning("cleanyfin: hub rejected SubscribedCurators on calibrated target bucket for {ItemId} (HTTP 400)", itemId);
+                    }
+                    else
+                    {
+                        _logger.LogWarning("cleanyfin: hub {Hub} refused calibrated target bucket for {ItemId} with HTTP {Status}; not failing over", apiBase, itemId, targetStatus);
+                    }
+
+                    return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
                 }
 
-                targetResp.EnsureSuccessStatusCode();
+                if (!targetResp.IsSuccessStatusCode)
+                {
+                    return MirrorAttempt.RetryNext($"target bucket HTTP {targetStatus}");
+                }
+
                 var targetBody = await ReadBoundedAsync(targetResp.Content, MaxResponseBytes, cts.Token).ConfigureAwait(false);
                 var targetParsed = JsonSerializer.Deserialize<HashPrefixResponse>(targetBody, JsonOptions);
                 if (targetParsed?.ByFingerprint is not null)
@@ -325,12 +443,12 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             if (conflict)
             {
                 _logger.LogWarning("cleanyfin: conflicting hub calibrations for {ItemId}; failing safe with no calibrated segments", itemId);
-                return Array.Empty<MediaSegmentDto>();
+                return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
             }
 
             if (chosen is null)
             {
-                return Array.Empty<MediaSegmentDto>();
+                return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
             }
 
             var targetFp = chosen.TargetFingerprint!;
@@ -343,13 +461,20 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
 
             var shifted = ShiftSegments(targetSegs, chosen.OffsetMs);
             var resolvedShifted = ResolveCuratorPrecedence(shifted, item.RunTimeTicks, subscribedCurators, curatorsOnly);
-            return Accept(itemId, resolvedShifted, item.RunTimeTicks, categories, type);
+            return MirrorAttempt.Terminal(Accept(itemId, resolvedShifted, item.RunTimeTicks, categories, type));
+        }
+        catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogDebug(ex, "cleanyfin: segment lookup cancelled for {ItemId}", itemId);
+            return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
+        }
+        catch (OperationCanceledException ex)
+        {
+            return MirrorAttempt.RetryNext("timeout", ex);
         }
         catch (Exception ex)
         {
-            // Never throw into the scan: degrade to "no hub segments" on any failure.
-            _logger.LogWarning(ex, "cleanyfin: failed to fetch segments for {ItemId}", itemId);
-            return Array.Empty<MediaSegmentDto>();
+            return MirrorAttempt.RetryNext(ex.GetType().Name, ex);
         }
     }
 

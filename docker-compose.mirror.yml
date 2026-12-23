@@ -1,0 +1,44 @@
+# cleanyfin read-only mirror — turnkey 1-command deployment.
+#
+# Run a resilient, self-syncing read-only mirror of any cleanyfin hub:
+#
+#     CLEANYFIN_MIRROR_SOURCE=https://hub.example.org docker compose -f docker-compose.mirror.yml up -d --build
+#
+# The mirror serves k-anonymous segment lookups, release calibrations, and
+# curator endorsements while refusing all writes (HTTP 405). It performs an
+# initial sync at startup and refreshes periodically in the background.
+services:
+  mirror:
+    build: ./server
+    image: cleanyfin-api:mirror
+    container_name: cleanyfin-mirror
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${CLEANYFIN_PORT:-8080}:8080"
+    environment:
+      CLEANYFIN_ADDR: ":8080"
+      CLEANYFIN_DB: "/data/cleanyfin-mirror.db"
+      CLEANYFIN_READ_ONLY: "true"
+      CLEANYFIN_MIRROR_SOURCE: "${CLEANYFIN_MIRROR_SOURCE:?Set CLEANYFIN_MIRROR_SOURCE to the upstream hub URL, e.g. https://hub.example.org}"
+      CLEANYFIN_MIRROR_INTERVAL: "${CLEANYFIN_MIRROR_INTERVAL:-15m}"
+      CLEANYFIN_CORS_ORIGIN: "${CLEANYFIN_CORS_ORIGIN:-*}"
+      CLEANYFIN_MAX_DB_BYTES: "${CLEANYFIN_MAX_DB_BYTES:-1073741824}"
+      CLEANYFIN_TRUSTED_PROXIES: "${CLEANYFIN_TRUSTED_PROXIES:-}"
+    volumes:
+      - cleanyfin-mirror-data:/data
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  cleanyfin-mirror-data:

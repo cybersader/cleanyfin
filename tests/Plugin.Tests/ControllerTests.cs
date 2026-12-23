@@ -165,6 +165,16 @@ public class ControllerTests
     }
 
     [Fact]
+    public async Task PostSegmentUsesOnlyPrimaryUrlWhenMirrorsAreConfigured()
+    {
+        var config = new PluginConfiguration { ApiBaseUrl = "http://hub.test/, https://mirror-1.test/, https://mirror-2.test" };
+        var (status, _, _, hub, _) = await Post(_child, Mark(Visible), config: config);
+
+        Assert.Equal(201, status);
+        _ = Forwarded(hub, "http://hub.test/api/v1/segments");
+    }
+
+    [Fact]
     public async Task WithNoHubConfiguredNothingIsSent()
     {
         var (status, type, body, hub, _) = await Post(_adult, Mark(Visible), config: new PluginConfiguration { ApiBaseUrl = "  " });

@@ -222,7 +222,7 @@ func (s *Store) SetCalibrationStatus(ctx context.Context, id, actorID, status, r
 // CalibrationsBySource returns approved (or opt-in pending) calibration links
 // for one source fingerprint. Hidden links are never served.
 func (s *Store) CalibrationsBySource(ctx context.Context, sourceFP string, includePending bool) ([]Calibration, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.readDB.QueryContext(ctx,
 		`SELECT `+calibrationColumns+` FROM calibration WHERE source_fingerprint = ? AND `+servedFilter(includePending)+` ORDER BY created_at ASC`,
 		sourceFP)
 	if err != nil {
@@ -234,7 +234,7 @@ func (s *Store) CalibrationsBySource(ctx context.Context, sourceFP string, inclu
 // CalibrationsByHashPrefix serves the k-anonymity prefix query (R08) over
 // SHA-256(source_fingerprint) using the indexed half-open range scan.
 func (s *Store) CalibrationsByHashPrefix(ctx context.Context, prefix string, includePending bool) ([]Calibration, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.readDB.QueryContext(ctx,
 		`SELECT `+calibrationColumns+` FROM calibration
 		 WHERE source_fingerprint_hash >= ? AND source_fingerprint_hash < ? AND `+servedFilter(includePending)+`
 		 ORDER BY source_fingerprint, created_at ASC`,
@@ -251,7 +251,7 @@ func (s *Store) DumpCalibrationsPage(ctx context.Context, cursor string, limit i
 	if limit < 1 || limit > MaxDumpPageSize {
 		limit = MaxDumpPageSize
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.readDB.QueryContext(ctx,
 		`SELECT `+calibrationColumns+` FROM calibration WHERE id > ? ORDER BY id ASC LIMIT ?`,
 		cursor, limit+1)
 	if err != nil {

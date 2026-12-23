@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/cybersader/cleanyfin/server/internal/api"
+	"github.com/cybersader/cleanyfin/server/internal/mirror"
 	"github.com/cybersader/cleanyfin/server/internal/store"
 )
 
@@ -200,7 +201,7 @@ func TestSyncMirrorRejectsLoopingCursorAndBogusJSON(t *testing.T) {
 
 func TestSyncMirrorBlocksUnsafeRedirects(t *testing.T) {
 	origin, _ := url.Parse("https://hub.example.com")
-	client := newMirrorHTTPClient(5*time.Second, origin)
+	client := mirror.NewHTTPClient(5*time.Second, origin)
 
 	downgrade, _ := http.NewRequest(http.MethodGet, "http://hub.example.com/api/v1/dump", nil)
 	if err := client.CheckRedirect(downgrade, []*http.Request{}); err == nil || !strings.Contains(err.Error(), "downgrade") {
