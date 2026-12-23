@@ -949,6 +949,141 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             });
         });
 
+    // The production resolver always goes through Visible and the current household governance. No Hub
+    // request, media read or key creation happens inside the household lock.
+    internal Func<string, Guid, (Video? Video, Governance Governance)>? FeedbackAccessOverride { get; init; }
+
+    private Task<IActionResult> Feedback(string itemId, byte[]? body,
+        Func<Video, HubFeedback.Review, string, byte[], Task<IActionResult>> run) =>
+        ActAsync(body, async (h, user, bytes) =>
+        {
+            var apiBase = ConfiguredHubUrl();
+            if (!Uri.TryCreate(apiBase, UriKind.Absolute, out var hub) || hub.Scheme is not ("http" or "https")
+                || hub.Query.Length != 0 || hub.Fragment.Length != 0) return Refuse("HubNotConfigured", 409);
+            var (video, governance) = FeedbackAccessOverride is { } resolve
+                ? resolve(itemId, user) : (h.Visible(itemId, user), h.Use(user, s => s.Governance));
+            if (video is null) return Refuse("UnknownItem", 404);
+            if (!governance.MayReview(HouseholdMarking.UserRef(user))) return Refuse(MarkingRefusal.NotPermitted);
+            var review = new HubFeedback.Review(user, video.Id, Moviehash.Fingerprint(video.Path, video.Id),
+                video.RunTimeTicks.GetValueOrDefault() / TimeSpan.TicksPerMillisecond);
+            try { return await run(video, review, apiBase, bytes).ConfigureAwait(false); }
+            catch (HubFeedback.Failure e) { return Refuse(e.Message, e.Status); }
+            catch (OperationCanceledException) when (!HttpContext.RequestAborted.IsCancellationRequested)
+            { return Refuse("UpstreamUnavailable", 502); }
+            catch (Exception e) when (e is HttpRequestException or UriFormatException or InvalidDataException or JsonException)
+            { return Refuse("UpstreamUnavailable", 502); }
+        });
+
+    private async Task<HubFeedback.Segment[]> ReviewSegments(HttpClient client, string apiBase, HubFeedback.Review review)
+    {
+        var cfg = ConfigurationOverride is not null ? ConfigurationOverride() : Plugin.Instance?.Configuration;
+        if (!CleanyfinSegmentProvider.TryParseCurators(cfg?.SubscribedCurators, out var curators, out _))
+            throw new HubFeedback.Failure("InvalidCurators", 409);
+        var query = CleanyfinSegmentProvider.BuildCuratorQueryString(curators, false);
+        var rows = await HubFeedback.LookupAsync(client, apiBase, review.Fingerprint, query, HttpContext.RequestAborted);
+        return rows.Where(s => s.EndMs <= review.DurationMs).ToArray();
+    }
+
+    [HttpGet("items/{itemId}/hub-segments")]
+    public Task<IActionResult> HubSegments(string itemId) => Feedback(itemId, [], async (_, review, apiBase, _) =>
+    {
+        if (httpClientFactory is null) return Refuse("UpstreamUnavailable", 502);
+        using var client = httpClientFactory.CreateClient(NamedClient.Default);
+        var rows = await ReviewSegments(client, apiBase, review);
+        return Json(JsonSerializer.SerializeToNode(new
+        {
+            segments = rows.Select(s => new
+            {
+                id = s.Id, startMs = s.StartMs, endMs = s.EndMs, category = s.Category, action = s.Action,
+                votes = s.Votes, endorsedBy = s.EndorsedBy ?? [], curatorLocked = s.CuratorLocked,
+            }),
+        })!);
+    });
+
+    private async Task<IActionResult> SignedFeedback(HttpClient client, string apiBase, Guid user, string path,
+        Func<string, object> payload)
+    {
+        HubSigningKey? key;
+        try { key = signingKeys?.For(user); }
+        catch (Exception) { key = null; }
+        if (key is null) return Refuse("SigningKeyUnavailable", 500);
+        int status = await HubFeedback.PostAsync(client, apiBase, key, path, payload(key.KeyId),
+            ClockOverride?.Invoke() ?? DateTimeOffset.UtcNow, NonceOverride?.Invoke() ?? HubRequestSigning.NewNonce(),
+            HttpContext.RequestAborted);
+        return Json(new JsonObject { ["hubStatus"] = status });
+    }
+
+    [HttpPost("items/{itemId}/hub-vote")]
+    public async Task<IActionResult> HubVote(string itemId) =>
+        await Feedback(itemId, await Body(), async (_, review, apiBase, body) =>
+        {
+            var req = HubFeedback.Read<HubFeedback.VoteRequest>(body);
+            if (req is null || !HubFeedback.IsSegmentId(req.SegmentId) || req.Vote is not (1 or -1))
+                return Refuse("InvalidVote", 400);
+            if (httpClientFactory is null) return Refuse("UpstreamUnavailable", 502);
+            using var client = httpClientFactory.CreateClient(NamedClient.Default);
+            // A visible item must not be a way to sign a vote for an unrelated or pending segment.
+            var rows = await ReviewSegments(client, apiBase, review);
+            if (!rows.Any(s => s.Id == req.SegmentId)) return Refuse("UnknownHubSegment", 404);
+            return await SignedFeedback(client, apiBase, review.User, $"{HubRequestSigning.SegmentsPath}/{req.SegmentId}/vote",
+                keyId => new { value = req.Vote, submitterId = keyId });
+        });
+
+    [HttpPost("items/{itemId}/hub-calibrate-preview")]
+    public async Task<IActionResult> HubCalibratePreview(string itemId) =>
+        await Feedback(itemId, await Body(SubtitleParser.MaxBytes + 4096), async (video, review, _, body) =>
+        {
+            review.Clear();
+            var req = HubFeedback.Read<HubFeedback.Preview>(body);
+            if (req is null || req.StreamIndex < 0) return Refuse("InvalidPreview", 400);
+            if (Encoding.UTF8.GetByteCount(req.ReferenceSubtitleText) > SubtitleParser.MaxBytes)
+                return Refuse(MarkingRefusal.LimitExceeded);
+            var index = req.StreamIndex ?? SubtitleLoader.ListTracks(video).Where(t => t.IsText)
+                .OrderByDescending(t => t.IsDefault).FirstOrDefault()?.Index;
+            if (index is null) return Refuse("NoTextSubtitles", 422);
+            var loaded = await SubtitleLoader.LoadTextAsync(video, index.Value, subtitleEncoder, HttpContext.RequestAborted);
+            if (loaded.Text is null) return Refuse(loaded.Refusal ?? "SubtitleReadFailed", loaded.StatusCode);
+            AlignmentResult result;
+            try { result = SubtitleAlignment.Estimate(loaded.Text, req.ReferenceSubtitleText, review.DurationMs); }
+            catch (ArgumentException) { return Refuse(MarkingRefusal.LimitExceeded); }
+            catch (FormatException) { return Refuse("InvalidSubtitles", 422); }
+            if (result is AlignmentResult.Refused refusal) return Refuse(refusal.Reason.ToString(), 422);
+            var match = (AlignmentResult.Matched)result;
+            review.Remember(match);
+            return Json(new JsonObject
+            {
+                ["offsetMs"] = match.OffsetMs, ["confidence"] = match.Confidence, ["matchedCues"] = match.MatchedCues,
+                ["spreadMs"] = match.SpreadMs, ["driftMsPerHour"] = match.DriftMsPerHour,
+            });
+        });
+
+    [HttpPost("items/{itemId}/hub-calibrate")]
+    public async Task<IActionResult> HubCalibrate(string itemId) =>
+        await Feedback(itemId, await Body(), async (_, review, apiBase, body) =>
+        {
+            var req = HubFeedback.Read<HubFeedback.Calibration>(body);
+            if (req is null || !HubFeedback.IsOsh(req.TargetFingerprint) || req.TargetFingerprint == review.Fingerprint
+                || req.OffsetMs is < -SubtitleAlignment.MaxOffsetMs or > SubtitleAlignment.MaxOffsetMs || req.Note?.Length > 256)
+                return Refuse("InvalidCalibration", 400);
+            if (!HubFeedback.IsOsh(review.Fingerprint)) return Refuse("MoviehashUnavailable", 409);
+            if (review.DurationMs is <= 0 or > HubShare.MaxDurationMs) return Refuse("UnknownDuration", 409);
+            if (review.LastMatch is not { } match || match.OffsetMs != req.OffsetMs) return Refuse("PreviewRequired", 409);
+            if (httpClientFactory is null) return Refuse("UpstreamUnavailable", 502);
+            using var client = httpClientFactory.CreateClient(NamedClient.Default);
+            // A subtitle's last cue is not the runtime. Use only consistent, approved target metadata.
+            var rows = await HubFeedback.LookupAsync(client, apiBase, req.TargetFingerprint, "", HttpContext.RequestAborted);
+            var durations = rows.Select(s => s.DurationMs).Distinct().ToArray();
+            if (durations.Length != 1) return Refuse("TargetDurationUnknown", 409);
+            if (Math.Abs(durations[0] - review.DurationMs) > SubtitleAlignment.MaxOffsetMs)
+                return Refuse("SpeedOrCutMismatch", 422);
+            return await SignedFeedback(client, apiBase, review.User, "/api/v1/calibrations", keyId => new
+            {
+                sourceFingerprint = review.Fingerprint, sourceDurationMs = review.DurationMs,
+                targetFingerprint = req.TargetFingerprint, targetDurationMs = durations[0], offsetMs = match.OffsetMs,
+                anchorCount = Math.Min(match.MatchedCues, 1000), submitterId = keyId,
+            });
+        });
+
     /// <summary>The audit log's length and head digest, after verifying the whole chain and its recorded head.</summary>
     [HttpGet("audit")]
     public async Task<IActionResult> Audit() => await Act(null, (h, user) => h.Use(user, s =>

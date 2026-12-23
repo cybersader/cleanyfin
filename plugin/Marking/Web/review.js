@@ -359,11 +359,17 @@ function renderLists() {
 // ---------------- actions ----------------
 
 async function loadItem(itemId, keepMark) {
+  if (state.itemId !== itemId) resetHubFeedback();
   state.itemId = itemId;
   const res = await marking(`items/${itemId}`);
+  if (state.itemId !== itemId) return;
   if (res.status !== 200) { status(`Cannot open this title (${res.refusal ?? res.status}).`, 'refused'); return; }
   const first = !state.detail || state.detail.item.itemId !== itemId;
   state.detail = res.body;
+  if (!feedback && state.me?.mayReview && state.me.hubConfigured) {
+    feedback = { itemId, offsetMs: null, submitting: false, loading: false };
+    $('hubFeedbackDetails').hidden = false;
+  }
   state.fps = res.body.item.frameRate;
   state.clock = res.body.binding?.tracks.find((t) => t.kind === 'video') ?? null;
   if (first) {
@@ -380,8 +386,10 @@ async function loadItem(itemId, keepMark) {
       video.addEventListener('loadeddata', done);
       video.addEventListener('error', done);
     });
+    if (state.itemId !== itemId) return;
     if (frameNav()) await showFrame(0);
     document.body.dataset.ready = '1';
+    if (state.itemId !== itemId) return;
     if (state.me?.mayMark) void loadSubtitles(itemId);
   }
   else if (frameNav() && state.frame == null) await showFrame(0);
@@ -552,6 +560,139 @@ async function shareToHub() {
   }
 }
 
+// ---------------- reviewer feedback, loaded only when the reviewer opens the panel ----------------
+
+// Replace this object on every item change so late responses cannot act on a different copy.
+let feedback = null;
+function resetHubFeedback() {
+  feedback = null;
+  $('hubFeedbackDetails').open = false;
+  $('hubFeedbackDetails').hidden = true;
+  $('hubSegmentsList').replaceChildren();
+  $('hubLocalTrack').replaceChildren();
+  $('hubReferenceFile').value = $('hubTargetFingerprint').value = '';
+  $('hubLocalTrack').disabled = $('hubTargetFingerprint').disabled = false;
+  $('hubReferenceFile').disabled = $('hubSubmitCalibration').disabled = true;
+  $('hubSegmentsStatus').textContent = $('hubPreviewStatus').textContent = $('hubCalibrationStatus').textContent = '';
+}
+
+function hubReason(res) {
+  return ({
+    TooFewMatches: 'Too few distinct cues matched across the movie. Check the language and release.',
+    EmptySubtitles: 'One file has no readable subtitle cues.',
+    AmbiguousOffset: 'Several offsets fit the subtitles. No calibration was selected.',
+    SpeedOrCutMismatch: 'The timing changes across the movie. Check for a different cut or playback speed.',
+    PreviewRequired: 'Compare the subtitles again before submitting.',
+    TargetDurationUnknown: 'The Hub needs approved segments with one consistent runtime for the reference fingerprint.',
+    MoviehashUnavailable: 'Jellyfin could not read a fingerprint for this copy.',
+    InvalidCalibration: 'Use a different copy’s fingerprint in the format osh:0123456789abcdef.',
+    LimitExceeded: 'Choose a smaller subtitle file. The upload limit is 2 MiB.',
+    HubRateLimited: 'The Hub is limiting requests. Try again later.',
+    HubReadOnly: 'This Hub does not accept changes.',
+  })[res.refusal] ?? `The request failed (${res.refusal ?? res.status}).`;
+}
+
+async function loadHubSegments(view, vote = null) {
+  if (!view || view !== feedback || view.loading) return;
+  view.loading = true;
+  const message = $('hubSegmentsStatus');
+  const list = $('hubSegmentsList');
+  for (const button of list.querySelectorAll('button')) button.disabled = true;
+  message.textContent = vote ? 'Sending your vote…' : 'Looking up this copy…';
+  try {
+    if (vote) {
+      const sent = await marking(`items/${view.itemId}/hub-vote`, { method: 'POST', body: vote });
+      if (view !== feedback) return;
+      if (sent.status !== 200) { message.textContent = hubReason(sent); return; }
+    }
+    const res = await marking(`items/${view.itemId}/hub-segments`);
+    if (view !== feedback) return;
+    if (res.status !== 200) { message.textContent = hubReason(res); return; }
+    const segments = res.body.segments;
+    list.replaceChildren(...segments.map((s) => {
+      const details = [`${fmt(s.startMs, true)} to ${fmt(s.endMs, true)}`, s.category.replaceAll('_', ' '), s.action, `score ${s.votes}`];
+      if (s.endorsedBy.length) details.push(`endorsed by ${s.endorsedBy.join(', ')}`);
+      if (s.curatorLocked) details.push('locked by a curator');
+      const send = (value) => loadHubSegments(view, { segmentId: s.id, vote: value });
+      return li([details.join(', ')], [['Helpful (+1)', () => send(1)], ['Wrong (-1)', () => send(-1), 'ghost']]);
+    }));
+    message.textContent = segments.length ? (vote ? 'The Hub recorded your vote.' : '') : 'No approved segments match this copy.';
+  } catch {
+    if (view === feedback) message.textContent = 'Could not check the Hub. Reopen this section to refresh.';
+  } finally {
+    view.loading = false;
+    if (view === feedback) for (const button of list.querySelectorAll('button')) button.disabled = false;
+  }
+}
+
+function updateCalibration() {
+  $('hubSubmitCalibration').disabled = feedback?.offsetMs == null || feedback.submitting ||
+    !/^osh:[0-9a-f]{16}$/.test($('hubTargetFingerprint').value.trim());
+}
+
+async function previewCalibration() {
+  const view = feedback;
+  if (!view) return;
+  view.offsetMs = null;
+  updateCalibration();
+  const file = $('hubReferenceFile').files[0];
+  const message = $('hubPreviewStatus');
+  $('hubCalibrationStatus').textContent = message.textContent = '';
+  if (!file) return;
+  if (file.size > 2 * 1024 * 1024) { message.textContent = hubReason({ refusal: 'LimitExceeded' }); return; }
+  $('hubLocalTrack').disabled = $('hubReferenceFile').disabled = true;
+  message.textContent = 'Comparing subtitles on Jellyfin…';
+  try {
+    const body = { streamIndex: Number($('hubLocalTrack').value), referenceSubtitleText: await file.text() };
+    if (view !== feedback) return;
+    const res = await marking(`items/${view.itemId}/hub-calibrate-preview`, { method: 'POST', body });
+    if (view !== feedback) return;
+    if (res.status !== 200) { message.textContent = hubReason(res); return; }
+    const { offsetMs, matchedCues, confidence, spreadMs } = res.body;
+    view.offsetMs = offsetMs;
+    message.textContent = `Local time minus reference time is ${offsetMs} ms. ${matchedCues} cues matched with ${Math.round(confidence * 100)}% confidence and ${spreadMs} ms spread.`;
+  } catch {
+    if (view === feedback) message.textContent = 'Jellyfin could not compare these subtitles.';
+  } finally {
+    if (view === feedback) {
+      $('hubLocalTrack').disabled = $('hubReferenceFile').disabled = false;
+      updateCalibration();
+    }
+  }
+}
+
+async function submitCalibration() {
+  const view = feedback;
+  if (!view || $('hubSubmitCalibration').disabled) return;
+  const body = { targetFingerprint: $('hubTargetFingerprint').value.trim(), offsetMs: view.offsetMs };
+  const message = $('hubCalibrationStatus');
+  view.submitting = true;
+  updateCalibration();
+  $('hubLocalTrack').disabled = $('hubReferenceFile').disabled = $('hubTargetFingerprint').disabled = true;
+  message.textContent = 'Submitting timing to the Hub…';
+  try {
+    const res = await marking(`items/${view.itemId}/hub-calibrate`, { method: 'POST', body });
+    if (view !== feedback) return;
+    if (res.status !== 200) { message.textContent = hubReason(res); return; }
+    view.offsetMs = null;
+    message.textContent = 'The Hub received the calibration for review.';
+  } catch {
+    if (view === feedback) message.textContent = 'Could not confirm whether the Hub received the calibration.';
+  } finally {
+    if (view === feedback) {
+      view.submitting = false;
+      $('hubLocalTrack').disabled = $('hubReferenceFile').disabled = $('hubTargetFingerprint').disabled = false;
+      updateCalibration();
+    }
+  }
+}
+
+$('hubFeedbackDetails').addEventListener('toggle', (e) => { if (e.target.open) void loadHubSegments(feedback); });
+$('hubReferenceFile').addEventListener('change', previewCalibration);
+$('hubLocalTrack').addEventListener('change', previewCalibration);
+$('hubTargetFingerprint').addEventListener('input', updateCalibration);
+$('hubSubmitCalibration').addEventListener('click', submitCalibration);
+
 // ---------------- library search, subtitle profanity scan & batch accept ----------------
 
 function ensureItemOption(itemId, name, captures, marks) {
@@ -612,6 +753,11 @@ async function loadSubtitles(itemId) {
   state.subTracks = tracks;
   const sel = $('subTrack');
   const textTracks = tracks.filter((t) => t.isText);
+  if (feedback?.itemId === itemId) {
+    $('hubLocalTrack').replaceChildren(...textTracks.map((t) => new Option(t.displayTitle, String(t.index), false, t.isDefault)));
+    $('hubReferenceFile').disabled = !textTracks.length;
+    if (!textTracks.length) $('hubPreviewStatus').textContent = 'This copy needs a text subtitle track to compare timing.';
+  }
   if (!tracks.length) {
     sel.replaceChildren(new Option('No subtitle tracks on this file (load .srt / .vtt below)', ''));
     $('subSummaryCount').textContent = 'load .srt / .vtt';
