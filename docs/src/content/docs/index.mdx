@@ -3,14 +3,14 @@ title: cleanyfin
 description: An open-source, self-hosted content-filtering layer for Jellyfin, backed by a federated, crowdsourced database of tagged content segments.
 template: splash
 hero:
-  tagline: Watch what you want to watch. The VidAngel experience, the SponsorBlock data model, DMCA-safe by design — open source and self-hosted.
+  tagline: Watch what you want to watch. Self-hosted content filtering for Jellyfin with crowdsourced segments, subscribable curators, and turnkey mirrors.
   actions:
     - text: Start here
       link: /cleanyfin/start-here/
       icon: right-arrow
       variant: primary
-    - text: Read the vision
-      link: /cleanyfin/vision/vision/
+    - text: Architecture
+      link: /cleanyfin/design/architecture/
       variant: minimal
     - text: GitHub
       link: https://github.com/cybersader/cleanyfin
@@ -20,29 +20,29 @@ hero:
 
 import { Card, CardGrid } from '@astrojs/starlight/components';
 
-:::caution[Phase 0 — research & knowledge-ops initialized]
-cleanyfin has **no code yet, on purpose.** This site is the project's researched, cited *brain*. Code starts after two feasibility spikes and one licensing decision — see the [roadmap](/cleanyfin/project/roadmap/). Contributors welcome: read, and poke holes in the [decisions](/cleanyfin/project/decisions/) and [open questions](/cleanyfin/project/open-questions/).
+:::tip[Ready to self-host and dogfood]
+Cleanyfin now ships all four stacks with automated CI across Jellyfin `10.11` and `12.4`: the Go Hub with embedded Web UI and self-syncing mirrors, the C# Jellyfin plugin with in-player Web OSD and `/cleanyfin/review` editor, the Google TV Quick-Mark companion app, and automated GitHub Releases with a Jellyfin plugin catalog (`https://cybersader.github.io/cleanyfin/manifest.json`). Native Jellyfin skips are best-effort cooperative skips, while server-side enforcement remains on the longer-term [roadmap](/cleanyfin/project/roadmap/).
 :::
 
 ## What it is
 
-cleanyfin lets a household **skip or mute** the parts of a movie or show it doesn't want — profanity, violence, nudity, and more — gated **per viewer profile**, with a per-title **"request a bypass"** escape hatch. The filtering data is **crowdsourced**: people tag segments while they watch, vote, and **share** their databases. No central authority — communities **federate** and follow the **curators** whose standards they share.
+Cleanyfin lets a household mark, review, and skip unwanted scenes (profanity, violence, nudity, and more) on its own Jellyfin server. You can run completely offline with household-only marks, or connect to a self-hosted **Cleanyfin Hub** and fallback **mirrors** where contributors share timestamps, vote on accuracy, align timings across different rips, and subscribe to trusted **curators**.
 
 <CardGrid stagger>
-  <Card title="Crowdsourced" icon="pen">
-    A shared database of tagged segments, with voting + moderation. [SponsorBlock](https://sponsor.ajay.app/) is the template. See [Concepts](/cleanyfin/design/concepts/).
+  <Card title="Crowdsourced and curated" icon="pen">
+    Submit signed marks and votes right from `/cleanyfin/review`, browse the Hub Curator Directory, and let trusted curator locks win precedence. See [Contribution Workflows](/cleanyfin/design/contribution-workflows/).
   </Card>
-  <Card title="Federated" icon="random">
-    Nodes work offline and opt-in publish/pull. Subsidiarity via subscribable curators. See [Architecture](/cleanyfin/design/architecture/).
+  <Card title="Federated and mirrorable" icon="random">
+    Run a turnkey self-syncing read-only mirror with one Compose file, configure up to five failover URLs in Jellyfin, or publish Ed25519-signed Git curator bundles. See [Architecture](/cleanyfin/design/architecture/).
   </Card>
-  <Card title="DMCA-safe" icon="approve-check">
-    Ships **only** timestamps + metadata, applied to media you already own. Never a frame of A/V, never DRM. See [The problem](/cleanyfin/vision/problem/).
+  <Card title="DMCA-safe by design" icon="approve-check">
+    Distributes only timestamps, categories, and edit decisions applied locally to copies you already own. Never hosts audio or video, and never touches DRM. See [Legal deep-dive](/cleanyfin/research/legal/).
   </Card>
-  <Card title="Super-easy to self-host" icon="rocket">
-    One `docker compose up`. Backup is copying a file. No hyperscalers, no Kubernetes. See [Tech stack](/cleanyfin/research/tech-stack/).
+  <Card title="Couch-friendly marking" icon="rocket">
+    Mark moments from Jellyfin Web (`Shift+M` / `Shift+S`), your phone (`/cleanyfin`), or a spare remote button on Google TV with offline QR phone handoff. See [On-TV Quick-Mark](/cleanyfin/design/tv-quick-mark/).
   </Card>
 </CardGrid>
 
-## The one rule that makes it legal
+## The rule that keeps it legal
 
-cleanyfin distributes **only timestamps + category metadata + edit-decisions** — never audio or video, and it never touches DRM. Filters apply in real time to the copy *you already own*, in *your own* player. That is the exact line U.S. law drew in the [Family Movie Act of 2005](https://www.copyright.gov/legislation/pl109-9.html): why ClearPlay is legal, and why VidAngel lost. [Read the legal deep-dive →](/cleanyfin/research/legal/)
+Cleanyfin distributes **only timestamps, category metadata, and edit decisions** without touching audio, video, or DRM. Filters apply in real time to the media copy you already own inside your own player. That follows the statutory boundary in the [Family Movie Act of 2005](https://www.copyright.gov/legislation/pl109-9.html) between metadata-only filtering and unlawful copying. [Read the legal deep-dive](/cleanyfin/research/legal/).
