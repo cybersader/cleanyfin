@@ -21,6 +21,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -91,6 +92,14 @@ func DefaultOptions() Options {
 	}
 }
 
+type catalogCacheEntry struct {
+	gen   uint64
+	valid bool
+	count int
+	etag  string
+	raw   []byte
+}
+
 // API holds the handler state.
 type API struct {
 	st                  *store.Store
@@ -102,6 +111,8 @@ type API struct {
 	newKeyIPRowLimit    *ratelimit.Limiter
 	newKeyAllocRowLimit *ratelimit.Limiter
 	replay              *signing.ReplayCache
+	catalogMu           sync.RWMutex
+	catalogCache        catalogCacheEntry
 }
 
 // New returns the HTTP handler for the cleanyfin API.
@@ -150,6 +161,10 @@ func New(st *store.Store, log *slog.Logger, opts Options) http.Handler {
 	mux.HandleFunc("GET /api/v1/curators/endorsements/dump", a.dumpCuratorEndorsements)
 	mux.HandleFunc("GET /api/v1/curators/{ref}", a.getCurator)
 	mux.HandleFunc("POST /api/v1/segments/batch", a.writeGuard(a.postBatch))
+	mux.HandleFunc("GET /api/v1/catalog", a.getCatalog)
+	mux.HandleFunc("GET /api/v1/releases/title/dump", a.dumpReleaseTitles)
+	mux.HandleFunc("POST /api/v1/releases/title", a.writeGuard(a.postReleaseTitle))
+	mux.HandleFunc("POST /api/v1/releases/title/{id}/status", a.writeGuard(a.postReleaseTitleStatus))
 	mux.HandleFunc("POST /api/v1/releases/{fingerprint}/status", a.writeGuard(a.postReleaseStatus))
 	mux.HandleFunc("POST /api/v1/takedowns", a.writeGuard(a.postTakedown))
 	mux.HandleFunc("GET /api/v1/moderation/log", a.getModerationLog)
@@ -183,14 +198,14 @@ func (a *API) corsMiddleware(next http.Handler) http.Handler {
 	if a.opts.ReadOnly {
 		allowMethods = "GET, OPTIONS"
 	}
-	allowHeaders := strings.Join([]string{"Content-Type",
+	allowHeaders := strings.Join([]string{"Content-Type", "If-None-Match",
 		signing.HeaderKey, signing.HeaderTimestamp, signing.HeaderNonce, signing.HeaderSignature}, ", ")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", a.opts.CORSOrigin)
 		w.Header().Set("Vary", "Origin")
 		w.Header().Set("Access-Control-Allow-Methods", allowMethods)
 		w.Header().Set("Access-Control-Allow-Headers", allowHeaders)
-		w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
+		w.Header().Set("Access-Control-Expose-Headers", "Retry-After, ETag")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return

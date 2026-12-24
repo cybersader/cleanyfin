@@ -33,6 +33,14 @@ func spanHash(seg Segment) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%d", seg.Fingerprint, seg.StartMs, seg.EndMs))))
 }
 
+func titleHash(fp, scheme, externalID string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("title:%s:%s:%s", fp, scheme, externalID))))
+}
+
+func releaseTitleBlockHash(fp string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte("release:"+fp)))
+}
+
 // Walk an immutable ID order in bounded pages, closing each cursor before
 // mutating its rows. The enclosing transaction covers every page.
 func visitTargets(ctx context.Context, tx *sql.Tx, fp string, ids []string, visit func(Segment) error) error {
@@ -92,7 +100,13 @@ func (s *Store) SetReleaseStatus(ctx context.Context, fp, actor, from, status, r
 	if err != nil {
 		return 0, err
 	}
-	return updated, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if updated > 0 {
+		s.bumpCatalog()
+	}
+	return updated, nil
 }
 
 // Takedown removes the selected records rather than marking them hidden.
@@ -104,6 +118,7 @@ func (s *Store) Takedown(ctx context.Context, fp string, ids []string, actor, ca
 	}
 	defer tx.Rollback()
 	removed := 0
+	touchedFPs := map[string]bool{}
 	err = visitTargets(ctx, tx, fp, ids, func(seg Segment) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO takedown
             (id,target_kind,target_id,natural_key_hash,fingerprint,case_ref,reason,actor_id,created_at)
@@ -122,6 +137,7 @@ func (s *Store) Takedown(ctx context.Context, fp string, ids []string, actor, ca
 		if err := s.logChange(ctx, tx, "segment", seg.ID, actor, seg.Status, "removed", reason); err != nil {
 			return err
 		}
+		touchedFPs[seg.Fingerprint] = true
 		removed++
 		return nil
 	})
@@ -131,7 +147,63 @@ func (s *Store) Takedown(ctx context.Context, fp string, ids []string, actor, ca
 	if removed == 0 || (len(ids) > 0 && removed != len(ids)) {
 		return 0, ErrNotFound
 	}
-	return removed, tx.Commit()
+	now := s.now().Unix()
+	for tfp := range touchedFPs {
+		var remaining bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM segment WHERE fingerprint=?)`, tfp).Scan(&remaining); err != nil {
+			return 0, err
+		}
+		if remaining {
+			continue
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT `+releaseTitleColumns+` FROM release_title WHERE fingerprint=? ORDER BY id`, tfp)
+		if err != nil {
+			return 0, err
+		}
+		var links []ReleaseTitle
+		for rows.Next() {
+			rt, scanErr := scanReleaseTitle(rows)
+			if scanErr != nil {
+				rows.Close()
+				return 0, scanErr
+			}
+			links = append(links, rt)
+		}
+		rowsErr := rows.Err()
+		rows.Close()
+		if rowsErr != nil {
+			return 0, rowsErr
+		}
+		if len(links) > 0 {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM release_title WHERE fingerprint=?`, tfp); err != nil {
+				return 0, err
+			}
+			for _, rt := range links {
+				if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO takedown
+					(id,target_kind,target_id,natural_key_hash,fingerprint,case_ref,reason,actor_id,created_at)
+					VALUES (?,'release_title',?,?,?,?,?,?,?)`,
+					newID(), rt.ID, titleHash(rt.Fingerprint, rt.Scheme, rt.ExternalID), rt.Fingerprint, caseRef, reason, actor, now); err != nil {
+					return 0, err
+				}
+				if err := s.logChange(ctx, tx, "release_title", rt.ID, actor, rt.Status, "removed", reason); err != nil {
+					return 0, err
+				}
+			}
+		}
+		if fp != "" {
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO takedown
+				(id,target_kind,target_id,natural_key_hash,fingerprint,case_ref,reason,actor_id,created_at)
+				VALUES (?,'release',?,?,?,?,?,?,?)`,
+				newID(), "release:"+tfp, releaseTitleBlockHash(tfp), tfp, caseRef, reason, actor, now); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	s.bumpCatalog()
+	return removed, nil
 }
 
 // HasTakedowns lets the upstream distinguish an empty published dump after

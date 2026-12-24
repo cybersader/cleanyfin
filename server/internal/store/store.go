@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -87,11 +88,19 @@ type Options struct {
 // read endpoints never stall behind a long-running write transaction such as
 // a periodic mirror sync.
 type Store struct {
-	db       *sql.DB
-	readDB   *sql.DB
-	maxBytes int64
-	now      func() time.Time
+	db         *sql.DB
+	readDB     *sql.DB
+	maxBytes   int64
+	now        func() time.Time
+	catalogGen atomic.Uint64
 }
+
+// CatalogGeneration monotonically increases whenever an approved segment or
+// release title set may have changed, allowing HTTP catalog caches to
+// revalidate without hitting SQLite.
+func (s *Store) CatalogGeneration() uint64 { return s.catalogGen.Load() }
+
+func (s *Store) bumpCatalog() { s.catalogGen.Add(1) }
 
 // Segment is one crowdsourced tagged span. Times are integer milliseconds,
 // release-relative (decision R04); the rich taxonomy lives here, not in
@@ -263,6 +272,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx,
 		`CREATE INDEX IF NOT EXISTS idx_segment_natural_key_v2 ON segment(fingerprint, duration_ms, start_ms, end_ms, category, severity, action, submitter_id)`); err != nil {
 		return err
+	}
+	if _, err := s.db.ExecContext(ctx, releaseTitleSchema); err != nil {
+		return fmt.Errorf("migrate release titles: %w", err)
 	}
 	if err := s.migrateCalibrations(ctx); err != nil {
 		return err
@@ -642,6 +654,7 @@ func (s *Store) SetStatus(ctx context.Context, segmentID, actorID, status, reaso
 	if err := tx.Commit(); err != nil {
 		return Segment{}, err
 	}
+	s.bumpCatalog()
 	return segs[0], nil
 }
 
