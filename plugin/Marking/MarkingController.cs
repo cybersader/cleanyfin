@@ -49,7 +49,8 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     ISubtitleEncoder? subtitleEncoder = null, IHttpClientFactory? httpClientFactory = null,
     HubSigningKeys? signingKeys = null, ISessionManager? sessionManager = null,
     TvHandoffStore? handoffStore = null, IMediaEncoder? mediaEncoder = null,
-    ViewerProfileStore? profileStore = null, CleanyfinSegmentIndex? segmentIndex = null) : ControllerBase
+    ViewerProfileStore? profileStore = null, CleanyfinSegmentIndex? segmentIndex = null,
+    TvPlaybackClock? tvPlaybackClock = null) : ControllerBase
 {
     internal const long MaxAudioPreviewMs = 15_000;
     private const int MaxAudioPreviewBytes = 2 * 1024 * 1024;
@@ -99,6 +100,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     private HouseholdMarking Household => (HouseholdMarking)HttpContext.RequestServices?.GetService(typeof(HouseholdMarking))!;
     private ViewerProfileStore Profiles => profileStore ?? (ViewerProfileStore)HttpContext.RequestServices?.GetService(typeof(ViewerProfileStore))!;
     private CleanyfinSegmentIndex SegmentIndex => segmentIndex ?? (CleanyfinSegmentIndex)HttpContext.RequestServices?.GetService(typeof(CleanyfinSegmentIndex))!;
+    private TvPlaybackClock? PlaybackClock => tvPlaybackClock ?? (TvPlaybackClock?)HttpContext.RequestServices?.GetService(typeof(TvPlaybackClock));
 
     // ---------------- pages (static, no data; everything else needs a login) ----------------
 
@@ -2067,6 +2069,86 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             ["profile"] = resolved?.EffectiveProfileName ?? "Fail-safe default",
             ["isUnfiltered"] = resolved?.IsUnfiltered ?? false,
             ["mutes"] = mutesArray,
+        });
+    });
+
+    /// <summary>
+    /// Millisecond-precision playback clock for the Google TV companion's live muting controller.
+    /// Uses non-automated <see cref="ISessionManager.PlaybackProgress"/> samples recorded by <see cref="TvPlaybackClock"/>
+    /// (avoiding Jellyfin's synthetic +1 s/s <c>PositionTicks</c> double-count and whole-second HTTP <c>Date</c> headers)
+    /// and strictly requires matching <paramref name="deviceName"/> so playback on another device never mutes the TV.
+    /// </summary>
+    [HttpGet("tv-clock")]
+    public async Task<IActionResult> GetTvClock([FromQuery] string? deviceName = null) => await Act(null, (_, user) =>
+    {
+        var now = ClockOverride is not null ? ClockOverride() : DateTimeOffset.UtcNow;
+        var nowMs = now.ToUnixTimeMilliseconds();
+        var targetDevice = deviceName?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(targetDevice))
+            return Refuse("DeviceNameRequired", 400);
+
+        if (sessionManager is null)
+            return Refuse("NoActiveSession", 404);
+
+        var ownPlaying = sessionManager.Sessions
+            .Where(s => s is not null && s.UserId == user && s.NowPlayingItem is not null)
+            .ToArray();
+
+        var matches = ownPlaying
+            .Where(s => string.Equals(s.DeviceName?.Trim(), targetDevice, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+        if (matches.Length == 0)
+            return Refuse("NoActiveSession", 404);
+        if (matches.Length > 1)
+            return Refuse("AmbiguousSession", 409);
+
+        var active = matches[0];
+        var item = active.NowPlayingItem!;
+        var itemId = item.Id;
+        var runtimeMs = item.RunTimeTicks is > 0 ? item.RunTimeTicks.Value / TimeSpan.TicksPerMillisecond : 0L;
+        var paused = active.PlayState?.IsPaused == true;
+
+        var progressSample = PlaybackClock?.TryGetLatestForSession(active.Id, user, itemId);
+        long positionMs;
+        long reportedAtMs;
+        string clockSource;
+        if (progressSample is not null)
+        {
+            var elapsedSinceReport = paused ? 0L : Math.Max(0L, nowMs - progressSample.ReportedAtMs);
+            if (!paused && elapsedSinceReport > 60_000L)
+                return Refuse("StaleSession", 409);
+            positionMs = progressSample.PositionMs + elapsedSinceReport;
+            reportedAtMs = progressSample.ReportedAtMs;
+            clockSource = "progress";
+        }
+        else
+        {
+            // Jellyfin advances PlayState.PositionTicks by +1s/s internally without updating LastPlaybackCheckIn,
+            // so never add (now - LastPlaybackCheckIn) on top of PlayState.PositionTicks.
+            var checkIn = active.LastPlaybackCheckIn;
+            var checkInMs = new DateTimeOffset(DateTime.SpecifyKind(checkIn, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
+            if (!paused && checkInMs > 0 && nowMs - checkInMs > 60_000L)
+                return Refuse("StaleSession", 409);
+            positionMs = Math.Max(0L, (active.PlayState?.PositionTicks ?? 0L) / TimeSpan.TicksPerMillisecond);
+            reportedAtMs = nowMs;
+            clockSource = "session";
+        }
+
+        if (runtimeMs > 0 && positionMs > runtimeMs)
+            positionMs = runtimeMs;
+
+        return Json(new JsonObject
+        {
+            ["serverNowMs"] = nowMs,
+            ["itemId"] = itemId.ToString("N"),
+            ["itemName"] = string.IsNullOrWhiteSpace(item.Name) ? "current video" : item.Name,
+            ["positionMs"] = positionMs,
+            ["reportedAtMs"] = reportedAtMs,
+            ["paused"] = paused,
+            ["runtimeMs"] = runtimeMs,
+            ["deviceName"] = active.DeviceName ?? targetDevice,
+            ["clockSource"] = clockSource,
         });
     });
 

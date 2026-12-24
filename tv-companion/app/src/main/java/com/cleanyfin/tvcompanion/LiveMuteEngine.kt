@@ -2,8 +2,8 @@ package com.cleanyfin.tvcompanion
 
 /**
  * Pure, deterministic playback clock interpolation and live mute state machine for Android TV.
- * Kept free of Android framework classes so every timing, padding, pause, seek, and user-mute
- * edge case is unit-tested in JVM JUnit tests.
+ * Kept free of Android framework classes so every timing, padding, pause, seek, user-override,
+ * and unsupported-output edge case is unit-tested in JVM JUnit tests.
  */
 class LiveMuteEngine {
     data class MuteSpan(val startMs: Long, val endMs: Long)
@@ -69,9 +69,9 @@ class LiveMuteEngine {
             return merged
         }
 
-        /** Binary search over sorted disjoint half-open intervals [startMs, endMs). */
-        fun isPositionMuted(spans: List<MuteSpan>, posMs: Long): Boolean {
-            if (spans.isEmpty() || posMs < 0L) return false
+        /** Binary search returning the containing span's startMs, or null when [posMs] is outside all spans. */
+        fun findContainingSpanStartMs(spans: List<MuteSpan>, posMs: Long): Long? {
+            if (spans.isEmpty() || posMs < 0L) return null
             var lo = 0
             var hi = spans.size - 1
             while (lo <= hi) {
@@ -80,11 +80,15 @@ class LiveMuteEngine {
                 when {
                     posMs < s.startMs -> hi = mid - 1
                     posMs >= s.endMs -> lo = mid + 1
-                    else -> return true
+                    else -> return s.startMs
                 }
             }
-            return false
+            return null
         }
+
+        /** Binary search over sorted disjoint half-open intervals [startMs, endMs). */
+        fun isPositionMuted(spans: List<MuteSpan>, posMs: Long): Boolean =
+            findContainingSpanStartMs(spans, posMs) != null
 
         fun estimatePositionMs(anchor: PlaybackClockAnchor, nowElapsedMs: Long): Long {
             val raw = if (anchor.paused) {
@@ -107,11 +111,16 @@ class LiveMuteEngine {
         private set
 
     private var wasMutedBeforeAuto: Boolean = false
+    private var activeSpanStartMs: Long = -1L
+    private var overriddenSpanStartMs: Long = -1L
 
     fun updatePlayback(newAnchor: PlaybackClockAnchor?, spans: List<MuteSpan>): MuteDecision {
         val itemChanged = newAnchor?.itemId != anchor?.itemId
         anchor = newAnchor
         activeSpans = spans
+        if (itemChanged) {
+            overriddenSpanStartMs = -1L
+        }
         if (newAnchor == null || newAnchor.paused || spans.isEmpty() || itemChanged) {
             return releaseAutoMute()
         }
@@ -120,7 +129,9 @@ class LiveMuteEngine {
 
     /**
      * Evaluates whether Android's STREAM_MUSIC should transition between muted and unmuted at
-     * [nowElapsedMs], preserving any manual TV mute the user set before Cleanyfin muted.
+     * [nowElapsedMs]. Preserves any manual TV mute set before Cleanyfin muted, NEVER re-asserts
+     * MUTE blindly if the stream reads back unmuted mid-span (preventing HDMI-CEC toggle spam
+     * and respecting manual user overrides for that span).
      */
     fun evaluateTick(nowElapsedMs: Long, currentlySystemMuted: Boolean): MuteDecision {
         val a = anchor ?: return releaseAutoMute()
@@ -128,21 +139,31 @@ class LiveMuteEngine {
             return releaseAutoMute()
         }
         val posMs = estimatePositionMs(a, nowElapsedMs)
-        val shouldMute = isPositionMuted(activeSpans, posMs)
-        return if (shouldMute) {
+        val spanStart = findContainingSpanStartMs(activeSpans, posMs)
+        if (spanStart != null) {
+            if (spanStart == overriddenSpanStartMs) {
+                return MuteDecision.NO_CHANGE
+            }
             if (!autoMuted) {
                 wasMutedBeforeAuto = currentlySystemMuted
                 autoMuted = true
-                if (!currentlySystemMuted) MuteDecision.MUTE else MuteDecision.NO_CHANGE
-            } else if (!currentlySystemMuted) {
-                // Re-assert mute while still inside the span.
-                wasMutedBeforeAuto = false
-                MuteDecision.MUTE
-            } else {
-                MuteDecision.NO_CHANGE
+                activeSpanStartMs = spanStart
+                return if (!currentlySystemMuted) MuteDecision.MUTE else MuteDecision.NO_CHANGE
             }
+            // If the user unmuted mid-span, respect that override for the remainder of this span
+            // instead of fighting them or repeatedly sending CEC mute toggles.
+            if (!currentlySystemMuted) {
+                autoMuted = false
+                wasMutedBeforeAuto = false
+                activeSpanStartMs = -1L
+                overriddenSpanStartMs = spanStart
+                return MuteDecision.NO_CHANGE
+            }
+            activeSpanStartMs = spanStart
+            return MuteDecision.NO_CHANGE
         } else {
-            releaseAutoMute()
+            overriddenSpanStartMs = -1L
+            return releaseAutoMute()
         }
     }
 
@@ -151,12 +172,14 @@ class LiveMuteEngine {
         val restoreUnmute = !wasMutedBeforeAuto
         autoMuted = false
         wasMutedBeforeAuto = false
+        activeSpanStartMs = -1L
         return if (restoreUnmute) MuteDecision.UNMUTE else MuteDecision.NO_CHANGE
     }
 
     fun reset(): MuteDecision {
         anchor = null
         activeSpans = emptyList()
+        overriddenSpanStartMs = -1L
         return releaseAutoMute()
     }
 }

@@ -9,6 +9,8 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
 import android.util.TypedValue
@@ -92,8 +94,8 @@ class MainActivity : Activity() {
     private lateinit var liveMuteCaptionText: TextView
     private lateinit var liveMuteNoteText: TextView
 
-    @Volatile
-    private var testMuteFuture: ScheduledFuture<*>? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var testMuteRestoreRunnable: Runnable? = null
     @Volatile
     private var testMuteActive: Boolean = false
     private var testMuteRestoreUnmute: Boolean = false
@@ -108,8 +110,24 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = SecureTokenStore(this)
+        recoverOrphanedMuteIfServiceStopped()
         setContentView(buildUi())
         refreshUi()
+    }
+
+    private fun recoverOrphanedMuteIfServiceStopped() {
+        if (!store.cleanyfinOwnsMute || BindingCaptureState.isServiceConnected.get()) return
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            if (am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+            }
+            if (!am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                store.cleanyfinOwnsMute = false
+            }
+        } catch (_: Exception) {
+            // Best-effort recovery.
+        }
     }
 
     override fun onResume() {
@@ -810,19 +828,20 @@ class MainActivity : Activity() {
         }
 
         val liveMuteOn = store.liveMuteEnabled
+        val hasTargetDevice = store.targetDeviceName.isNotBlank()
         val padMs = store.liveMutePadMs
         setTvButtonSelected(liveMuteOffButton, !liveMuteOn)
         setTvButtonSelected(liveMuteOnButton, liveMuteOn)
-        setTvButtonEnabled(liveMuteOnButton, signedIn && hasServer && svcActive)
+        setTvButtonEnabled(liveMuteOnButton, signedIn && hasServer && svcActive && hasTargetDevice)
         setTvButtonSelected(pad0Button, padMs == 0L)
         setTvButtonSelected(pad250Button, padMs == 250L)
         setTvButtonSelected(pad500Button, padMs == 500L)
         val liveText = LiveMuteBridge.liveStatus.ifBlank { if (liveMuteOn) "On" else "Off" }
         liveMuteStatusValue.text = if (liveMuteOn) "$liveText (${padMs} ms)" else "Off"
-        liveMuteCaptionText.text = if (!svcActive) {
-            "Enable the Accessibility service above and sign in to use live TV muting."
-        } else {
-            "Mutes Android TV media audio over marked mute spans for the signed-in account's /cleanyfin/profiles rules across Wholphin and Jellyfin TV. Raw HDMI Dolby/DTS passthrough cannot be muted by Android; switch TV audio output to PCM if sound does not mute."
+        liveMuteCaptionText.text = when {
+            !svcActive -> "Enable the Accessibility service above and sign in to use live TV muting."
+            !hasTargetDevice -> "Enter this TV's Jellyfin Device filter in Step 1 (for example Living Room TV) and click Save before turning on live muting, so playback on another device never mutes this TV."
+            else -> "Mutes Android TV media audio over marked mute spans for the signed-in account's /cleanyfin/profiles rules across Wholphin and Jellyfin TV. Raw HDMI Dolby/DTS passthrough cannot be muted by Android; switch TV audio output to PCM if sound does not mute."
         }
     }
 
@@ -1091,6 +1110,24 @@ class MainActivity : Activity() {
     }
 
     private fun runTestTvMute() {
+        val bridged = LiveMuteBridge.onRunMuteTest
+        if (bridged != null) {
+            setTvButtonEnabled(testMuteButton, false)
+            bridged.invoke(
+                { start ->
+                    if (!start.started) {
+                        setTvButtonEnabled(testMuteButton, true)
+                    }
+                    setNote(liveMuteNoteText, start.message, isError = !start.started || start.fixedVolume || !start.mutedNow)
+                },
+                { problem, finalMsg ->
+                    setTvButtonEnabled(testMuteButton, true)
+                    setNote(liveMuteNoteText, finalMsg, isError = problem)
+                },
+            )
+            return
+        }
+
         if (testMuteActive) return
         val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         if (am == null) {
@@ -1109,11 +1146,16 @@ class MainActivity : Activity() {
         }
         testMuteActive = true
         testMuteRestoreUnmute = !wasMuted
+        if (testMuteRestoreUnmute) {
+            store.cleanyfinOwnsMute = true
+        }
         setTvButtonEnabled(testMuteButton, false)
         try {
             am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
         } catch (_: Exception) {
             testMuteActive = false
+            testMuteRestoreUnmute = false
+            if (!wasMuted) store.cleanyfinOwnsMute = false
             setTvButtonEnabled(testMuteButton, true)
             setNote(liveMuteNoteText, "Android refused to mute media audio on this device.", isError = true)
             return
@@ -1123,31 +1165,35 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
             false
         }
+        if (!mutedNow) {
+            testMuteRestoreUnmute = false
+            store.cleanyfinOwnsMute = false
+        }
         val msg = when {
             fixedVolume -> "TV reports fixed volume (likely HDMI-CEC or bitstream passthrough). Testing mute for 2 seconds..."
-            !mutedNow -> "Android reported media audio is still unmuted (likely fixed volume or passthrough). Restoring in 2 seconds..."
+            !mutedNow -> "Android reported media audio is still unmuted (likely fixed volume or passthrough). Switch TV audio output to PCM."
             else -> "TV media audio muted for 2 seconds. If you still hear sound, switch TV audio output to PCM."
         }
         setNote(liveMuteNoteText, msg, isError = fixedVolume || !mutedNow)
 
-        testMuteFuture?.cancel(false)
-        testMuteFuture = ioExecutor.schedule({
+        testMuteRestoreRunnable?.let { mainHandler.removeCallbacks(it) }
+        val restore = Runnable {
             restoreTestMuteIfNeeded()
-            runOnUiThread {
-                setTvButtonEnabled(testMuteButton, true)
-                val finalMsg = if (fixedVolume || !mutedNow) {
-                    "Mute test finished. This TV reports fixed/passthrough volume, so switch TV audio output to PCM for live muting."
-                } else {
-                    "Mute test finished and audio restored. Ready to test live on a movie."
-                }
-                setNote(liveMuteNoteText, finalMsg, isError = fixedVolume || !mutedNow)
+            setTvButtonEnabled(testMuteButton, true)
+            val finalMsg = if (fixedVolume || !mutedNow) {
+                "Mute test finished. This TV reports fixed or passthrough audio; switch TV audio output to PCM for live muting."
+            } else {
+                "Mute test finished and audio restored. Ready to test live on a movie."
             }
-        }, 2_000L, TimeUnit.MILLISECONDS)
+            setNote(liveMuteNoteText, finalMsg, isError = fixedVolume || !mutedNow)
+        }
+        testMuteRestoreRunnable = restore
+        mainHandler.postDelayed(restore, 2_000L)
     }
 
     private fun restoreTestMuteIfNeeded() {
-        testMuteFuture?.cancel(false)
-        testMuteFuture = null
+        testMuteRestoreRunnable?.let { mainHandler.removeCallbacks(it) }
+        testMuteRestoreRunnable = null
         if (!testMuteActive) return
         val shouldUnmute = testMuteRestoreUnmute
         testMuteActive = false
@@ -1156,6 +1202,9 @@ class MainActivity : Activity() {
             try {
                 val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                 am?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+                if (am != null && !am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                    store.cleanyfinOwnsMute = false
+                }
             } catch (_: Exception) {
                 // Best-effort restore.
             }

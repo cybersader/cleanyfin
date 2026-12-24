@@ -70,6 +70,9 @@ class QuickMarkAccessibilityService : AccessibilityService() {
         modal = QuickMarkModalOverlay(this)
         liveMuteController = TvLiveMuteController(this, store, client)
         LiveMuteBridge.onConfigChanged = { liveMuteController.syncWithConfig() }
+        LiveMuteBridge.onRunMuteTest = { onStarted, onFinished ->
+            liveMuteController.runMuteTest(onStarted, onFinished)
+        }
         liveMuteController.syncWithConfig()
         BindingCaptureState.isServiceConnected.set(true)
     }
@@ -83,16 +86,17 @@ class QuickMarkAccessibilityService : AccessibilityService() {
         tracker.reset()
         dismissOnNextTriggerUp = false
         if (::modal.isInitialized) modal.dismiss()
-        if (::liveMuteController.isInitialized) liveMuteController.stopAndRestoreAudio()
+        // Keep liveMuteController running across transient accessibility interrupts (onDestroy handles teardown).
     }
 
     override fun onDestroy() {
         BindingCaptureState.isServiceConnected.set(false)
         LiveMuteBridge.onConfigChanged = null
+        LiveMuteBridge.onRunMuteTest = null
         cancelLongPressTimer()
         tracker.reset()
         dismissOnNextTriggerUp = false
-        if (::liveMuteController.isInitialized) liveMuteController.stopAndRestoreAudio()
+        if (::liveMuteController.isInitialized) liveMuteController.destroy()
         if (::modal.isInitialized) modal.dismiss()
         if (::overlay.isInitialized) overlay.dismiss()
         executor.shutdownNow()

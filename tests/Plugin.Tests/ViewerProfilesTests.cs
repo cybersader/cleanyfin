@@ -870,6 +870,57 @@ public sealed class ViewerProfilesTests : IDisposable
         Assert.Single(mixedCaseAccepted);
     }
 
+    [Fact]
+    public async Task TvPlaybackClockIgnoresAutomatedTicksAndTvClockEndpointEnforcesDeviceAndAuth()
+    {
+        var t0 = new DateTimeOffset(2026, 12, 24, 14, 0, 0, 250, TimeSpan.Zero);
+        var fakeClock = new MutableTimeProvider(t0);
+        using var tvClock = new TvPlaybackClock(sessions: null, fakeClock);
+
+        var userId = Guid.NewGuid();
+        var itemId = Guid.NewGuid();
+        // Non-automated client progress report at 10,000 ms is recorded.
+        tvClock.RecordProgress("sess-1", userId, "Living Room TV", itemId, "Sample Movie",
+            positionTicks: 10_000L * TimeSpan.TicksPerMillisecond, paused: false, isAutomated: false, runTimeTicks: 3_600_000L * TimeSpan.TicksPerMillisecond);
+        // Automated +1s Jellyfin timer tick 1s later MUST be ignored so position + elapsed is never double-counted.
+        fakeClock.Advance(TimeSpan.FromMilliseconds(1_000));
+        tvClock.RecordProgress("sess-1", userId, "Living Room TV", itemId, "Sample Movie",
+            positionTicks: 11_000L * TimeSpan.TicksPerMillisecond, paused: false, isAutomated: true, runTimeTicks: 3_600_000L * TimeSpan.TicksPerMillisecond);
+
+        var latest = tvClock.TryGetLatestForSession("sess-1", userId, itemId);
+        Assert.NotNull(latest);
+        Assert.Equal(10_000L, latest!.PositionMs);
+        Assert.Equal(t0.ToUnixTimeMilliseconds(), latest.ReportedAtMs);
+
+        // Clearing the session removes the sample.
+        tvClock.ClearSession("sess-1");
+        Assert.Null(tvClock.TryGetLatestForSession("sess-1", userId, itemId));
+
+        // Controller trust boundary: API key -> 403 NotAPerson; blank deviceName -> 400 DeviceNameRequired.
+        var apiKeyCtrl = new MarkingController(FakeAuth.ApiKey(), tvPlaybackClock: tvClock)
+        {
+            ControllerContext = new ControllerContext { HttpContext = Results.NewContext() },
+        };
+        var apiKeyRes = await Results.Run(await apiKeyCtrl.GetTvClock("Living Room TV"), apiKeyCtrl.HttpContext);
+        Assert.Equal(403, apiKeyRes.Status);
+
+        var person = Results.NewUser("Viewer");
+        var personCtrl = new MarkingController(FakeAuth.Person(person), tvPlaybackClock: tvClock)
+        {
+            ControllerContext = new ControllerContext { HttpContext = Results.NewContext() },
+        };
+        var missingDevRes = await Results.Run(await personCtrl.GetTvClock(""), personCtrl.HttpContext);
+        Assert.Equal(400, missingDevRes.Status);
+        Assert.Equal("DeviceNameRequired", missingDevRes.Headers["X-Cleanyfin-Refusal"].ToString());
+    }
+
+    private sealed class MutableTimeProvider(DateTimeOffset current) : TimeProvider
+    {
+        private DateTimeOffset _current = current;
+        public override DateTimeOffset GetUtcNow() => _current;
+        public void Advance(TimeSpan delta) => _current = _current.Add(delta);
+    }
+
     // ---------------- helpers ----------------
 
     private static MarkingController NewMutesController(

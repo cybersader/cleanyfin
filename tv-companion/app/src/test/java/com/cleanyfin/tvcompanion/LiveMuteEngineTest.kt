@@ -127,4 +127,58 @@ class LiveMuteEngineTest {
         assertTrue(JellyfinClient.parseItemMutesResponse(404, "") is JellyfinClient.ItemMutesOutcome.Unavailable)
         assertTrue(JellyfinClient.parseItemMutesResponse(502, "") is JellyfinClient.ItemMutesOutcome.TransientError)
     }
+
+    @Test
+    fun midSpanUnmuteDoesNotSpamToggleAndResumesOnNextSpan() {
+        val engine = LiveMuteEngine()
+        val spans = listOf(
+            LiveMuteEngine.MuteSpan(10_000L, 12_000L),
+            LiveMuteEngine.MuteSpan(20_000L, 22_000L),
+        )
+        val anchor = LiveMuteEngine.PlaybackClockAnchor("item1", 9_000L, 1_000L, paused = false, runtimeMs = 60_000L)
+        engine.updatePlayback(anchor, spans)
+
+        // Enter span 1 -> MUTE once.
+        assertEquals(LiveMuteEngine.MuteDecision.MUTE, engine.evaluateTick(2_000L, currentlySystemMuted = false))
+        assertTrue(engine.autoMuted)
+
+        // If the stream reads back unmuted mid-span (user unmuted or CEC did not report mute), NEVER re-assert MUTE!
+        assertEquals(LiveMuteEngine.MuteDecision.NO_CHANGE, engine.evaluateTick(2_500L, currentlySystemMuted = false))
+        assertFalse(engine.autoMuted)
+        assertEquals(LiveMuteEngine.MuteDecision.NO_CHANGE, engine.evaluateTick(3_000L, currentlySystemMuted = false))
+
+        // Exit span 1 -> still NO_CHANGE.
+        assertEquals(LiveMuteEngine.MuteDecision.NO_CHANGE, engine.evaluateTick(4_500L, currentlySystemMuted = false))
+
+        // Enter span 2 at elapsed 12_000 (pos 20_000) -> MUTE resumes cleanly!
+        assertEquals(LiveMuteEngine.MuteDecision.MUTE, engine.evaluateTick(12_000L, currentlySystemMuted = false))
+        assertTrue(engine.autoMuted)
+    }
+
+    @Test
+    fun parseTvClockResponseAndLegacyNoDoubleCountWork() {
+        val ok = JellyfinClient.parseTvClockResponse(
+            200,
+            """{"serverNowMs":1766580000250,"itemId":"abc123","itemName":"Movie","positionMs":45120,"reportedAtMs":1766580000000,"paused":false,"runtimeMs":5400000,"clockSource":"progress"}""",
+        )
+        assertTrue(ok is JellyfinClient.TvClockOutcome.Found)
+        val snap = (ok as JellyfinClient.TvClockOutcome.Found).snapshot
+        assertEquals("abc123", snap.itemId)
+        assertEquals(45_120L, snap.positionMs)
+        assertEquals("progress", snap.clockSource)
+
+        assertTrue(
+            JellyfinClient.parseTvClockResponse(404, """{"refusal":"NoActiveSession"}""")
+                is JellyfinClient.TvClockOutcome.Refused,
+        )
+        assertTrue(JellyfinClient.parseTvClockResponse(404, "") is JellyfinClient.TvClockOutcome.EndpointNotFound)
+        assertTrue(JellyfinClient.parseTvClockResponse(401, "") is JellyfinClient.TvClockOutcome.AuthExpired)
+
+        // Legacy fallback with addReportAge = false does not double-count Jellyfin's synthetic +1s/s PositionTicks.
+        val sessions = """[{"UserId":"u1","DeviceName":"Living Room TV","LastPlaybackCheckIn":"2026-12-24T12:00:00Z","NowPlayingItem":{"Id":"item1","Name":"Film","RunTimeTicks":36000000000},"PlayState":{"PositionTicks":180000000,"IsPaused":false}}]"""
+        val serverNow = java.time.Instant.parse("2026-12-24T12:00:08Z").toEpochMilli()
+        val legacy = JellyfinClient.selectActivePlayback(sessions, "u1", "Living Room TV", serverNow, addReportAge = false)
+        assertTrue(legacy is JellyfinClient.ActivePlaybackOutcome.Found)
+        assertEquals(18_000L, (legacy as JellyfinClient.ActivePlaybackOutcome.Found).snapshot.atMs)
+    }
 }
