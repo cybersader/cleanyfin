@@ -21,8 +21,8 @@ public class MultiMirrorFailoverTests
     private const string TargetFp = "osh:2233445566778899";
 
     private static object Seg(long start, long end, string? action = "skip", string? category = "nudity",
-        string[]? endorsedBy = null, string[]? endorsedByIds = null, bool curatorLocked = false) =>
-        new { startMs = start, endMs = end, action, category, endorsedBy, endorsedByIds, curatorLocked };
+        string[]? endorsedBy = null, string[]? endorsedByIds = null, bool curatorLocked = false, long durationMs = TwoHoursMs) =>
+        new { startMs = start, endMs = end, durationMs, action, category, endorsedBy, endorsedByIds, curatorLocked };
 
     private static string Bucket(params object[] mine) => JsonSerializer.Serialize(new
     {
@@ -233,9 +233,9 @@ public class MultiMirrorFailoverTests
             return Task.FromResult(RecordingHandler.Reply(HttpStatusCode.NotFound, "{}"));
         }, config);
 
-        // Primary got segments + calibrations (502), then mirror ran full self-consistent lookup (segments + calibrations + target).
-        Assert.Equal(5, requests.Count);
-        Assert.Equal(["primary.test", "primary.test", "mirror.test", "mirror.test", "mirror.test"], requests.Select(r => r.Uri.Host).ToArray());
+        // Primary got segments + v2 calibrations (502), then mirror ran full self-consistent lookup (segments + v2 404 + v1 calibrations + target).
+        Assert.Equal(6, requests.Count);
+        Assert.Equal(["primary.test", "primary.test", "mirror.test", "mirror.test", "mirror.test", "mirror.test"], requests.Select(r => r.Uri.Host).ToArray());
 
         var only = Assert.Single(segments);
         Assert.Equal(41_500 * TimeSpan.TicksPerMillisecond, only.StartTicks);

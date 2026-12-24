@@ -17,8 +17,8 @@ public class SegmentProviderTests
     private static readonly Guid ItemId = Guid.Parse("0b5e1a6c-2f4d-4e8a-9c3b-7d1e0f2a4b6c");
     private static readonly string Fp = "jf:" + ItemId.ToString("N");
 
-    private static object Seg(long start, long end, string? action = "skip", string? category = "nudity") =>
-        new { startMs = start, endMs = end, action, category };
+    private static object Seg(long start, long end, string? action = "skip", string? category = "nudity", long durationMs = TwoHoursMs) =>
+        new { startMs = start, endMs = end, durationMs, action, category };
 
     private static string Bucket(params object[] mine) => JsonSerializer.Serialize(new
     {
@@ -97,7 +97,7 @@ public class SegmentProviderTests
     public async Task ASpanOverTwentyPercentOfAShortRuntimeIsDropped()
     {
         const long episodeMs = 20 * 60 * 1000; // 20% = 4 minutes
-        var (segments, _) = await Run(Bucket(Seg(0, 4 * 60 * 1000 + 1), Seg(60_000, 60_000 + 4 * 60 * 1000)), episodeMs);
+        var (segments, _) = await Run(Bucket(Seg(0, 4 * 60 * 1000 + 1, durationMs: episodeMs), Seg(60_000, 60_000 + 4 * 60 * 1000, durationMs: episodeMs)), episodeMs);
 
         var only = Assert.Single(segments);
         Assert.Equal(60_000 * TimeSpan.TicksPerMillisecond, only.StartTicks);
@@ -254,22 +254,27 @@ public class SegmentProviderTests
             }
             if (path == $"/api/v1/segments/hash/{targetPrefix}")
             {
+                const long targetDur = TwoHoursMs - 2_500;
                 return RecordingHandler.Reply(HttpStatusCode.OK, TargetSegBucket(TargetFp,
-                    Seg(60_000, 90_000, category: "nudity"),           // shifts to [62000, 92000] -> kept
-                    Seg(100_000, 110_000, category: "violence"),       // filtered out by SegmentCategories
-                    Seg(TwoHoursMs - 1_500, TwoHoursMs - 500),         // shifts past runtime -> dropped!
-                    Seg(120_000, 125_000, action: "mute")));           // mute -> dropped by Accept
+                    Seg(60_000, 90_000, category: "nudity", durationMs: targetDur),           // shifts to [62000, 92000] -> kept
+                    Seg(100_000, 110_000, category: "violence", durationMs: targetDur),       // filtered out by SegmentCategories
+                    Seg(TwoHoursMs - 1_500, TwoHoursMs - 500, durationMs: targetDur),         // shifts past runtime -> dropped!
+                    Seg(150_000, 160_000, category: "nudity", durationMs: TwoHoursMs + 60_000), // runtime disagrees with calibration -> dropped!
+                    Seg(120_000, 125_000, action: "mute", durationMs: targetDur)));           // mute -> dropped by Accept
             }
             if (path == $"/api/v1/segments/hash/{neighbourPrefix}")
                 return RecordingHandler.Reply(HttpStatusCode.OK, TargetSegBucket(NeighbourTargetFp, Seg(10_000, 20_000)));
             return RecordingHandler.Reply(HttpStatusCode.NotFound, "{}");
         }, config: new PluginConfiguration { ApiBaseUrl = "http://hub.test", UseCalibratedHubSegments = true, SegmentCategories = "nudity" });
 
-        // Both TargetFp AND NeighbourTargetFp prefixes were fetched in sorted order so the hub cannot correlate.
+        // Both TargetFp AND NeighbourTargetFp prefixes were fetched in sorted order so the hub cannot correlate
+        // (after probing /api/v1/calibrations/v2/hash/ -> 404 fallback to v1).
         var expectedFollowUps = new[] { targetPrefix, neighbourPrefix }.OrderBy(p => p, StringComparer.Ordinal).ToArray();
-        Assert.Equal(4, handler.Requests.Count);
-        Assert.Equal($"/api/v1/segments/hash/{expectedFollowUps[0]}", handler.Requests[2].Uri.AbsolutePath);
-        Assert.Equal($"/api/v1/segments/hash/{expectedFollowUps[1]}", handler.Requests[3].Uri.AbsolutePath);
+        Assert.Equal(5, handler.Requests.Count);
+        Assert.Equal($"/api/v1/calibrations/v2/hash/{fpPrefix}", handler.Requests[1].Uri.AbsolutePath);
+        Assert.Equal($"/api/v1/calibrations/hash/{fpPrefix}", handler.Requests[2].Uri.AbsolutePath);
+        Assert.Equal($"/api/v1/segments/hash/{expectedFollowUps[0]}", handler.Requests[3].Uri.AbsolutePath);
+        Assert.Equal($"/api/v1/segments/hash/{expectedFollowUps[1]}", handler.Requests[4].Uri.AbsolutePath);
         foreach (var r in handler.Requests)
         {
             Assert.DoesNotContain(Fp, r.Uri.OriginalString, StringComparison.OrdinalIgnoreCase);
@@ -360,12 +365,14 @@ public class SegmentProviderTests
         });
 
         var (segs, handler) = await RunRouted(req =>
-            req.RequestUri!.AbsolutePath.Contains("/calibrations/", StringComparison.Ordinal)
-                ? RecordingHandler.Reply(HttpStatusCode.OK, calBucket)
-                : RecordingHandler.Reply(HttpStatusCode.OK, firstBucket));
+            req.RequestUri!.AbsolutePath == $"/api/v1/calibrations/v2/hash/{fpPrefix}"
+                ? RecordingHandler.Reply(HttpStatusCode.NotFound, "{}")
+                : req.RequestUri!.AbsolutePath == $"/api/v1/calibrations/hash/{fpPrefix}"
+                    ? RecordingHandler.Reply(HttpStatusCode.OK, calBucket)
+                    : RecordingHandler.Reply(HttpStatusCode.OK, firstBucket));
 
-        // Exactly 2 requests: segments/hash + calibrations/hash (target prefix reused from first bucket).
-        Assert.Equal(2, handler.Requests.Count);
+        // Exactly 3 requests: segments/hash + calibrations/v2/hash (404) + calibrations/hash (target prefix reused from first bucket).
+        Assert.Equal(3, handler.Requests.Count);
         Assert.Equal(38_000 * TimeSpan.TicksPerMillisecond, Assert.Single(segs).StartTicks);
     }
 
@@ -419,20 +426,24 @@ public class SegmentProviderTests
         Assert.Empty(noRuntimeSegs);
         Assert.Single(noRuntimeHandler.Requests);
 
-        // 5. Older hub returning 404 or 500 on /calibrations/hash/ -> degrades cleanly after 2 requests.
-        foreach (var errStatus in new[] { HttpStatusCode.NotFound, HttpStatusCode.InternalServerError })
-        {
-            var (errSegs, errHandler) = await RunRouted(req =>
-                req.RequestUri!.AbsolutePath.Contains("/calibrations/", StringComparison.Ordinal)
-                    ? RecordingHandler.Reply(errStatus, "{}")
-                    : RecordingHandler.Reply(HttpStatusCode.OK, Bucket()));
-            Assert.Empty(errSegs);
-            Assert.Equal(2, errHandler.Requests.Count);
-        }
+        // 5. Older hub returning 404 (probes v2 then v1 -> 3 requests) or 500 on /calibrations/v2/hash/ (stops/fails over -> 2 requests) degrades cleanly.
+        var (notFoundSegs, notFoundHandler) = await RunRouted(req =>
+            req.RequestUri!.AbsolutePath.Contains("/calibrations/", StringComparison.Ordinal)
+                ? RecordingHandler.Reply(HttpStatusCode.NotFound, "{}")
+                : RecordingHandler.Reply(HttpStatusCode.OK, Bucket()));
+        Assert.Empty(notFoundSegs);
+        Assert.Equal(3, notFoundHandler.Requests.Count);
+
+        var (errSegs, errHandler) = await RunRouted(req =>
+            req.RequestUri!.AbsolutePath.Contains("/calibrations/", StringComparison.Ordinal)
+                ? RecordingHandler.Reply(HttpStatusCode.InternalServerError, "{}")
+                : RecordingHandler.Reply(HttpStatusCode.OK, Bucket()));
+        Assert.Empty(errSegs);
+        Assert.Equal(2, errHandler.Requests.Count);
     }
 
-    private static object CurSeg(long start, long end, string? action = "skip", string? category = "nudity", string[]? endorsedBy = null, string[]? endorsedByIds = null, bool curatorLocked = false) =>
-        new { startMs = start, endMs = end, action, category, endorsedBy, endorsedByIds, curatorLocked };
+    private static object CurSeg(long start, long end, string? action = "skip", string? category = "nudity", string[]? endorsedBy = null, string[]? endorsedByIds = null, bool curatorLocked = false, long durationMs = TwoHoursMs) =>
+        new { startMs = start, endMs = end, durationMs, action, category, endorsedBy, endorsedByIds, curatorLocked };
 
     [Fact]
     public async Task SubscribedCuratorsQueryPreservesKAnonymitySortsRefsAndAppliesSkipLockPrecedence()
@@ -595,5 +606,175 @@ public class SegmentProviderTests
         var only = Assert.Single(segments);
         Assert.Equal(66_500 * TimeSpan.TicksPerMillisecond, only.StartTicks);
         Assert.Equal(81_500 * TimeSpan.TicksPerMillisecond, only.EndTicks);
+    }
+
+    // ---------------- Exact-lookup runtime check & v2 calibration playback ----------------
+
+    [Fact]
+    public async Task ExactLookupRefusesDurationMismatchAndPreventsInvalidDurationCuratorSuppression()
+    {
+        var body = Bucket(
+            // Missing/zero durationMs -> refused.
+            Seg(10_000, 20_000, category: "nudity", durationMs: 0),
+            // Mismatched durationMs (> 2_000 ms off local TwoHoursMs) -> refused.
+            Seg(30_000, 40_000, category: "nudity", durationMs: TwoHoursMs + 2_001),
+            Seg(50_000, 60_000, category: "nudity", durationMs: TwoHoursMs - 2_001),
+            // Within +/- 2_000 ms tolerance -> accepted.
+            Seg(100_000, 120_000, category: "nudity", durationMs: TwoHoursMs - 2_000),
+            // Invalid-duration locked curator segment overlapping [100s, 120s] must NOT suppress the valid community segment!
+            CurSeg(95_000, 125_000, category: "nudity", endorsedBy: ["family-clean"], curatorLocked: true, durationMs: TwoHoursMs + 10_000));
+
+        var (segments, _) = await Run(body, config: new PluginConfiguration
+        {
+            ApiBaseUrl = "http://hub.test",
+            SubscribedCurators = "family-clean",
+            CuratorsOnly = false,
+        });
+
+        var only = Assert.Single(segments);
+        Assert.Equal(100_000 * TimeSpan.TicksPerMillisecond, only.StartTicks);
+        Assert.Equal(120_000 * TimeSpan.TicksPerMillisecond, only.EndTicks);
+    }
+
+    [Fact]
+    public async Task V2CalibrationLookupPreservesR08MapsPalAndPiecewiseAndWithholdsCutGaps()
+    {
+        var fpPrefix = CleanyfinSegmentProvider.HashFingerprint(Fp)[..5];
+        var targetPrefix = CleanyfinSegmentProvider.HashFingerprint(TargetFp)[..5];
+        var neighbourPrefix = CleanyfinSegmentProvider.HashFingerprint(NeighbourTargetFp)[..5];
+        const long refDuration = TwoHoursMs;
+        const long localDuration = TwoHoursMs + 60_000;
+
+        var v2Bucket = JsonSerializer.Serialize(new
+        {
+            prefix = fpPrefix,
+            byFingerprint = new Dictionary<string, object[]>
+            {
+                [Fp] =
+                [
+                    new
+                    {
+                        targetFingerprint = TargetFp,
+                        sourceDurationMs = localDuration,
+                        targetDurationMs = refDuration,
+                        method = "subtitle_text",
+                        intervals = new object[]
+                        {
+                            new { refStartMs = 10_000L, refEndMs = 1_800_000L, scalePpm = 1_000_000, offsetMs = 0L, anchorCount = 10, maxResidualMs = 20L },
+                            new { refStartMs = 1_900_000L, refEndMs = 7_100_000L, scalePpm = 1_000_000, offsetMs = 60_000L, anchorCount = 12, maxResidualMs = 25L },
+                        },
+                    },
+                ],
+                ["osh:00000000deadbeef"] =
+                [
+                    new
+                    {
+                        targetFingerprint = NeighbourTargetFp,
+                        sourceDurationMs = refDuration,
+                        targetDurationMs = refDuration,
+                        method = "profanity_timestamps",
+                        intervals = new object[]
+                        {
+                            new { refStartMs = 0L, refEndMs = refDuration, scalePpm = 1_000_000, offsetMs = 0L, anchorCount = 8, maxResidualMs = 10L },
+                        },
+                    },
+                ],
+            },
+        });
+
+        var (segments, handler) = await RunRouted(req =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path == $"/api/v1/segments/hash/{fpPrefix}")
+                return RecordingHandler.Reply(HttpStatusCode.OK, Bucket());
+            if (path == $"/api/v1/calibrations/v2/hash/{fpPrefix}")
+                return RecordingHandler.Reply(HttpStatusCode.OK, v2Bucket);
+            if (path == $"/api/v1/segments/hash/{targetPrefix}")
+            {
+                return RecordingHandler.Reply(HttpStatusCode.OK, TargetSegBucket(TargetFp,
+                    Seg(60_000, 90_000, category: "nudity", durationMs: refDuration),           // interval 0 -> [60_000, 90_000]
+                    Seg(100_000, 110_000, category: "nudity", durationMs: refDuration + 600_000), // wrong segment duration -> dropped!
+                    Seg(1_820_000, 1_840_000, category: "nudity", durationMs: refDuration),     // inside cut gap -> WITHHELD
+                    Seg(1_795_000, 1_805_000, category: "nudity", durationMs: refDuration),     // crosses cut gap -> WITHHELD
+                    Seg(2_000_000, 2_010_000, category: "nudity", durationMs: refDuration)));   // interval 1 -> [2_060_000, 2_070_000]
+            }
+            if (path == $"/api/v1/segments/hash/{neighbourPrefix}")
+                return RecordingHandler.Reply(HttpStatusCode.OK, TargetSegBucket(NeighbourTargetFp, Seg(10_000, 20_000)));
+            return RecordingHandler.Reply(HttpStatusCode.NotFound, "{}");
+        }, runtimeMs: localDuration);
+
+        // R08 privacy: ALWAYS fetches both v2 and v1 calibration buckets and every target prefix across both in sorted order
+        // so the HTTP request sequence cannot reveal whether this file has a v2 calibration, a v1 calibration, or neither.
+        var expectedFollowUps = new[] { targetPrefix, neighbourPrefix }.OrderBy(p => p, StringComparer.Ordinal).ToArray();
+        Assert.Equal(5, handler.Requests.Count);
+        Assert.Equal($"/api/v1/calibrations/v2/hash/{fpPrefix}", handler.Requests[1].Uri.AbsolutePath);
+        Assert.Equal($"/api/v1/calibrations/hash/{fpPrefix}", handler.Requests[2].Uri.AbsolutePath);
+        Assert.Equal($"/api/v1/segments/hash/{expectedFollowUps[0]}", handler.Requests[3].Uri.AbsolutePath);
+        Assert.Equal($"/api/v1/segments/hash/{expectedFollowUps[1]}", handler.Requests[4].Uri.AbsolutePath);
+
+        var spans = segments.Select(s => (s.StartTicks / TimeSpan.TicksPerMillisecond, s.EndTicks / TimeSpan.TicksPerMillisecond)).ToArray();
+        Assert.Equal(new (long, long)[] { (60_000, 90_000), (2_060_000, 2_070_000) }, spans);
+    }
+
+    [Fact]
+    public async Task V2CalibrationConflictsFailSafeWithoutFallingBackToV1AndEmptyV2FallsBackToV1()
+    {
+        var fpPrefix = CleanyfinSegmentProvider.HashFingerprint(Fp)[..5];
+        var targetPrefix = CleanyfinSegmentProvider.HashFingerprint(TargetFp)[..5];
+
+        // 1. Two disagreeing v2 calibrations for fp -> fail safe with 0 segments and do NOT fall back to v1!
+        var conflictV2 = JsonSerializer.Serialize(new
+        {
+            prefix = fpPrefix,
+            byFingerprint = new Dictionary<string, object[]>
+            {
+                [Fp] =
+                [
+                    new
+                    {
+                        targetFingerprint = TargetFp,
+                        sourceDurationMs = TwoHoursMs,
+                        targetDurationMs = TwoHoursMs,
+                        method = "subtitle_text",
+                        intervals = new object[] { new { refStartMs = 0L, refEndMs = TwoHoursMs, scalePpm = 1_000_000, offsetMs = 0L, anchorCount = 8, maxResidualMs = 10L } },
+                    },
+                    new
+                    {
+                        targetFingerprint = TargetFp,
+                        sourceDurationMs = TwoHoursMs,
+                        targetDurationMs = TwoHoursMs,
+                        method = "subtitle_text",
+                        intervals = new object[] { new { refStartMs = 0L, refEndMs = TwoHoursMs - 2_000, scalePpm = 1_000_000, offsetMs = 2_000L, anchorCount = 8, maxResidualMs = 10L } },
+                    },
+                ],
+            },
+        });
+
+        var (conflictSegs, conflictHandler) = await RunRouted(req =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path == $"/api/v1/segments/hash/{fpPrefix}") return RecordingHandler.Reply(HttpStatusCode.OK, Bucket());
+            if (path == $"/api/v1/calibrations/v2/hash/{fpPrefix}") return RecordingHandler.Reply(HttpStatusCode.OK, conflictV2);
+            if (path == $"/api/v1/segments/hash/{targetPrefix}") return RecordingHandler.Reply(HttpStatusCode.OK, TargetSegBucket(TargetFp, Seg(30_000, 40_000)));
+            return RecordingHandler.Reply(HttpStatusCode.OK, CalBucket(new { targetFingerprint = TargetFp, offsetMs = 1_000L, sourceDurationMs = TwoHoursMs, targetDurationMs = TwoHoursMs, anchorCount = 4 }));
+        });
+        Assert.Empty(conflictSegs);
+        // R08 privacy: v1 bucket was still fetched before local filtering, yet v2 conflict still failed safe with 0 segments!
+        Assert.Contains(conflictHandler.Requests, r => r.Uri.AbsolutePath == $"/api/v1/calibrations/hash/{fpPrefix}");
+
+        // 2. Empty v2 bucket (200 OK, no entry for fp) -> falls back gracefully to v1!
+        var emptyV2 = JsonSerializer.Serialize(new { prefix = fpPrefix, byFingerprint = new Dictionary<string, object[]>() });
+        var (fallbackSegs, fallbackHandler) = await RunRouted(req =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path == $"/api/v1/segments/hash/{fpPrefix}") return RecordingHandler.Reply(HttpStatusCode.OK, Bucket());
+            if (path == $"/api/v1/calibrations/v2/hash/{fpPrefix}") return RecordingHandler.Reply(HttpStatusCode.OK, emptyV2);
+            if (path == $"/api/v1/calibrations/hash/{fpPrefix}")
+                return RecordingHandler.Reply(HttpStatusCode.OK, CalBucket(new { targetFingerprint = TargetFp, offsetMs = 1_000L, sourceDurationMs = TwoHoursMs, targetDurationMs = TwoHoursMs, anchorCount = 4 }));
+            if (path == $"/api/v1/segments/hash/{targetPrefix}") return RecordingHandler.Reply(HttpStatusCode.OK, TargetSegBucket(TargetFp, Seg(30_000, 40_000)));
+            return RecordingHandler.Reply(HttpStatusCode.OK, TargetSegBucket(NeighbourTargetFp));
+        });
+        Assert.Contains(fallbackHandler.Requests, r => r.Uri.AbsolutePath == $"/api/v1/calibrations/hash/{fpPrefix}");
+        Assert.Equal(31_000 * TimeSpan.TicksPerMillisecond, Assert.Single(fallbackSegs).StartTicks);
     }
 }

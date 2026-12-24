@@ -62,15 +62,65 @@ public sealed class SubtitleAlignmentTests
     }
 
     [Fact]
-    public void RefusesPalSpeedupAndUnbalancedCut()
+    public void MeasuresPal25FpsSpeedupEvenBeyondFiveMinutesOfDrift()
     {
-        Refused(Track((_, t) => (long)(t * 23.976 / 25)), Track(), AlignmentRefusal.SpeedOrCutMismatch);
-        Refused(Track((i, t) => i < 20 ? t : t + 8000), Track(), AlignmentRefusal.SpeedOrCutMismatch);
+        // 2.5-hour film (9_000_000 ms) sped up from 23.976fps to 25fps (~368.6s drift at the end, exceeding v1 300s!).
+        var reference = Track((_, t) => t, count: 56); // 30s..8_280s (~2.3 hours)
+        var local = Track((_, t) => TimelineMap.FloorMap(t, 959_041, 1_500), count: 56);
+        long refDur = 9_000_000;
+        long localDur = TimelineMap.CeilMap(refDur, 959_041, 1_500);
+
+        var result = Assert.IsType<AlignmentResult.Matched>(SubtitleAlignment.Estimate(local, reference, localDur, refDur));
+        Assert.Equal(959_041, result.ScalePpm);
+        Assert.Equal(1_500L, result.OffsetMs);
+        Assert.Equal(56, result.MatchedCues);
+        Assert.NotNull(result.Map);
+        Assert.Single(result.Map!.Intervals);
+        Assert.Equal(TimelineMap.MethodSubtitleText, result.Map.Method);
+        Assert.True(result.Map.Validate(localDur, refDur));
+        Assert.False(result.Map.IsPureV1ConstantOffset(localDur, refDur, out _));
     }
 
     [Fact]
-    public void RefusesCompetingPeaksEvenWhenBothFitExactly() =>
-        Refused(Track((i, t) => i < 12 ? t : t + 8000), Track(), AlignmentRefusal.AmbiguousOffset);
+    public void MeasuresPiecewiseExtendedCutAndLeavesCutGapUncovered()
+    {
+        // Extended cut inserts 90 seconds between cue 11 (1_680_000 ms) and cue 12 (1_830_000 ms).
+        var reference = Track();
+        var local = Track((i, t) => i < 12 ? t : t + 90_000);
+        long refDur = 3_600_000;
+        long localDur = refDur + 90_000;
+
+        var result = Assert.IsType<AlignmentResult.Matched>(SubtitleAlignment.Estimate(local, reference, localDur, refDur));
+        Assert.Equal(24, result.MatchedCues);
+        Assert.NotNull(result.Map);
+        Assert.Equal(2, result.Map!.Intervals.Count);
+        Assert.Equal(0L, result.Map.Intervals[0].OffsetMs);
+        Assert.Equal(90_000L, result.Map.Intervals[1].OffsetMs);
+        Assert.True(result.Map.Validate(localDur, refDur));
+
+        // Cut gap between cue 11 (1_680_000) and cue 12 (1_830_000) must remain explicitly uncovered!
+        Assert.Equal(30_000L + 11 * 150_000L, result.Map.Intervals[0].RefEndMs);
+        Assert.Equal(30_000L + 12 * 150_000L, result.Map.Intervals[1].RefStartMs);
+        Assert.False(result.Map.TryMapSegment(1_700_000, 1_710_000, localDur, out _, out _));
+        Assert.True(result.Map.TryMapSegment(2_000_000, 2_010_000, localDur, out long ms, out long me));
+        Assert.Equal((2_090_000L, 2_100_000L), (ms, me));
+    }
+
+    [Fact]
+    public void RefusesReorderedScenesInterleavedPeaksUnbalancedShortCutsAndExtremeSpeed()
+    {
+        // Reordered halves (local time jumps backwards between cue 11 and cue 12) -> refused!
+        Refused(Track((i, t) => i < 12 ? t + 1_750_000 : t - 1_750_000), Track(), AlignmentRefusal.SpeedOrCutMismatch);
+
+        // Interleaved competing offsets (even cues at 0, odd cues at +8000) -> refused!
+        Refused(Track((i, t) => i % 2 == 0 ? t : t + 8_000), Track(), AlignmentRefusal.AmbiguousOffset);
+
+        // Tiny second run (< 4 anchors) -> refused!
+        Refused(Track((i, t) => i < 21 ? t : t + 8_000), Track(), AlignmentRefusal.SpeedOrCutMismatch);
+
+        // Out-of-bounds speed (1.25x > 1.1x max) -> refused!
+        Refused(Track((_, t) => (long)(t * 1.25)), Track(), AlignmentRefusal.SpeedOrCutMismatch);
+    }
 
     [Fact]
     public void RequiresDistinctDistributedAnchorsWithinRange()
@@ -79,7 +129,7 @@ public sealed class SubtitleAlignmentTests
         Refused(Track(), "WEBVTT\n\nNOTE metadata\n", AlignmentRefusal.EmptySubtitles);
         Refused(Track(count: 3), Track(count: 3), AlignmentRefusal.TooFewMatches);
         Refused(Track(count: 7), Track(), AlignmentRefusal.TooFewMatches);
-        Refused(Track((_, t) => t + 300001), Track(), AlignmentRefusal.TooFewMatches);
+        Refused(Track((_, t) => t + TimelineMap.MaxOffsetMs + 1), Track(), AlignmentRefusal.TooFewMatches);
         var repeated = Track(dialogue: _ => "Repeat this line");
         Refused(repeated, repeated, AlignmentRefusal.TooFewMatches);
     }
@@ -103,6 +153,7 @@ public sealed class HubFeedbackControllerTests : IDisposable
     private const string SegmentId = "aa00112233445566778899aabbccddee";
     private const string OtherId = "bb00112233445566778899aabbccddee";
     private const string Target = "osh:abcdef0123456789";
+    private const string TargetB = "osh:fedcba9876543210";
     private const string Hub = "https://hub.example.com/proxy";
     private const long Runtime = 3600000;
     private readonly User _user = Results.NewUser("reviewer");
@@ -114,6 +165,7 @@ public sealed class HubFeedbackControllerTests : IDisposable
     private HttpStatusCode _postStatus = HttpStatusCode.OK;
     private long _targetDuration = Runtime - 12500;
     private bool _empty;
+    private object[]? _customTargetRows;
 
     private sealed class Movie(string track) : Video
     {
@@ -146,15 +198,23 @@ public sealed class HubFeedbackControllerTests : IDisposable
     private HttpResponseMessage Reply(HttpRequestMessage request)
     {
         if (request.Method == HttpMethod.Post) return RecordingHandler.Reply(_postStatus, "private upstream body");
-        var fp = request.RequestUri!.AbsoluteUri == Lookup(Target) ? Target : _source;
+        string fp;
+        if (request.RequestUri!.AbsoluteUri == Lookup(Target)) fp = Target;
+        else if (request.RequestUri!.AbsoluteUri == Lookup(TargetB)) fp = TargetB;
+        else fp = _source;
         object Row(string fingerprint, string id, string status) => new
         {
-            id, status, fingerprint, durationMs = fp == Target ? _targetDuration : Runtime, startMs = 1000, endMs = 2500,
+            id, status, fingerprint, durationMs = fp == Target || fp == TargetB ? _targetDuration : Runtime, startMs = 1000, endMs = 2500,
             category = "violence", action = "skip", votes = 8, endorsedBy = new[] { "trusted" }, curatorLocked = true,
             submitterId = "private extra field",
         };
         var bucket = new Dictionary<string, object[]>();
-        if (!_empty) bucket[fp] = [Row(fp, SegmentId, "approved"), Row(fp, OtherId, "pending"), Row(Target, OtherId, "hidden")];
+        if (!_empty)
+        {
+            bucket[fp] = fp == Target && _customTargetRows is not null
+                ? _customTargetRows
+                : [Row(fp, SegmentId, "approved"), Row(fp, OtherId, "pending"), Row(Target, OtherId, "hidden")];
+        }
         const string neighbor = "osh:1111111111111111";
         bucket[neighbor] = [Row(neighbor, OtherId, "approved")];
         return RecordingHandler.Reply(HttpStatusCode.OK, JsonSerializer.Serialize(new { byFingerprint = bucket }));
@@ -187,6 +247,7 @@ public sealed class HubFeedbackControllerTests : IDisposable
             "segments" => controller.HubSegments(id),
             "vote" => controller.HubVote(id),
             "preview" => controller.HubCalibratePreview(id),
+            "auto" => controller.HubAlignAuto(id),
             "calibrate" => controller.HubCalibrate(id),
             _ => throw new ArgumentException(action),
         });
@@ -201,7 +262,7 @@ public sealed class HubFeedbackControllerTests : IDisposable
     [InlineData("UnknownItem", 404)]
     public async Task AllRoutesGateBeforeMediaOrHubAccess(string reason, int status)
     {
-        foreach (var route in new[] { "segments", "vote", "preview", "calibrate" })
+        foreach (var route in new[] { "segments", "vote", "preview", "auto", "calibrate" })
         {
             var result = await Call(route, deny: reason);
             Assert.Equal(status, result.Status);
@@ -284,7 +345,12 @@ public sealed class HubFeedbackControllerTests : IDisposable
         using var math = JsonDocument.Parse(preview.Body);
         Assert.Equal(12500, math.RootElement.GetProperty("offsetMs").GetInt64());
         Assert.Equal(24, math.RootElement.GetProperty("matchedCues").GetInt32());
-        Assert.Equal(5, math.RootElement.EnumerateObject().Count());
+        Assert.Equal(TimelineMap.ScaleUnityPpm, math.RootElement.GetProperty("scalePpm").GetInt32());
+        Assert.Equal(TimelineMap.MethodSubtitleText, math.RootElement.GetProperty("method").GetString());
+        // Anchor-bounded verified intervals never extrapolate past the first/last dialogue cue, so they submit via v2.
+        Assert.Equal("v2", math.RootElement.GetProperty("protocol").GetString());
+        Assert.Equal(1, math.RootElement.GetProperty("intervals").GetArrayLength());
+        Assert.Equal(9, math.RootElement.EnumerateObject().Count());
         var payload = new { targetFingerprint = Target, offsetMs = 12500, note = "private note" };
         Assert.Equal(409, (await Call("calibrate", payload, person: Results.NewUser("other"))).Status);
         Assert.Equal(409, (await Call("calibrate", new { targetFingerprint = Target, offsetMs = 100 })).Status);
@@ -295,7 +361,7 @@ public sealed class HubFeedbackControllerTests : IDisposable
         Assert.Equal(2, _handler.Requests.Count);
         Assert.Equal(Lookup(Target), _handler.Requests[0].Uri.AbsoluteUri);
         var sent = _handler.Requests[1];
-        AssertSigned(sent, "/api/v1/calibrations", _user);
+        AssertSigned(sent, HubRequestSigning.CalibrationsV2Path, _user);
         using var doc = JsonDocument.Parse(sent.Body);
         var fields = doc.RootElement;
         Assert.Equal(7, fields.EnumerateObject().Count());
@@ -303,8 +369,9 @@ public sealed class HubFeedbackControllerTests : IDisposable
         Assert.Equal(Target, fields.GetProperty("targetFingerprint").GetString());
         Assert.Equal(Runtime, fields.GetProperty("sourceDurationMs").GetInt64());
         Assert.Equal(_targetDuration, fields.GetProperty("targetDurationMs").GetInt64());
-        Assert.Equal(12500, fields.GetProperty("offsetMs").GetInt64());
-        Assert.Equal(24, fields.GetProperty("anchorCount").GetInt32());
+        Assert.Equal(TimelineMap.MethodSubtitleText, fields.GetProperty("method").GetString());
+        Assert.Equal(12500, fields.GetProperty("intervals")[0].GetProperty("offsetMs").GetInt64());
+        Assert.Equal(24, fields.GetProperty("intervals")[0].GetProperty("anchorCount").GetInt32());
     }
 
     [Fact]
@@ -335,17 +402,222 @@ public sealed class HubFeedbackControllerTests : IDisposable
     [Fact]
     public async Task RejectsInvalidBoundsAndMissingOrIncompatibleTargetMetadata()
     {
-        Assert.Equal(400, (await Call("calibrate", new { targetFingerprint = Target, offsetMs = -300001 })).Status);
+        Assert.Equal(400, (await Call("calibrate", new { targetFingerprint = Target, offsetMs = -(TimelineMap.MaxOffsetMs + 1) })).Status);
         Assert.Equal(400, (await Call("calibrate", new { targetFingerprint = _source, offsetMs = 0 })).Status);
         Assert.Equal(400, (await Call("calibrate", new { targetFingerprint = "osh:bad", offsetMs = 0 })).Status);
         Assert.Equal(400, (await Call("calibrate", new { targetFingerprint = Target })).Status);
         Assert.Equal(200, (await Call("preview", new { referenceSubtitleText = SubtitleAlignmentTests.Track() })).Status);
         Assert.Empty(_handler.Requests);
         var body = new { targetFingerprint = Target, offsetMs = 12500 };
-        _targetDuration = Runtime + 300001;
+        _targetDuration = Runtime + TimelineMap.MaxDurationDeltaMs + 1;
         Assert.Equal(422, (await Call("calibrate", body)).Status);
         _empty = true;
         Assert.Equal(409, (await Call("calibrate", body)).Status);
         Assert.All(_handler.Requests, r => Assert.Equal(HttpMethod.Get, r.Method));
+    }
+
+    [Fact]
+    public async Task AutoAlignUsesLocalProfanityCuesEnforcesBoundTargetAndRoutesV1VsV2()
+    {
+        // Local subtitle track has 10 profanity cues shifted by +5_000 ms relative to target Hub profanity segments.
+        long[] refProfanityStarts = [60_000, 310_000, 620_000, 990_000, 1_380_000, 1_820_000, 2_210_000, 2_650_000, 3_020_000, 3_390_000];
+        var localSrt = new StringBuilder();
+        for (int i = 0; i < refProfanityStarts.Length; i++)
+        {
+            long s = refProfanityStarts[i] + 5_000;
+            string Stamp(long ms) => TimeSpan.FromMilliseconds(ms).ToString(@"hh\:mm\:ss\,fff");
+            localSrt.AppendLine($"{i + 1}\n{Stamp(s)} --> {Stamp(s + 1200)}\nWhat the bullshit is happening here?\n");
+        }
+        File.WriteAllText(_track, localSrt.ToString());
+
+        _targetDuration = Runtime - 5_000;
+        string[] actions = ["mute", "skip", "mark"];
+        var rows = new List<object>();
+        for (int i = 0; i < refProfanityStarts.Length; i++)
+        {
+            rows.Add(new
+            {
+                id = $"{i:x32}",
+                status = "approved",
+                fingerprint = Target,
+                durationMs = _targetDuration,
+                startMs = refProfanityStarts[i],
+                endMs = refProfanityStarts[i] + 1_200,
+                category = "profanity",
+                action = actions[i % actions.Length],
+                votes = 5,
+                endorsedBy = Array.Empty<string>(),
+                curatorLocked = false,
+            });
+        }
+        // Add a non-profanity violence segment that should also be counted in mappedSegmentCount.
+        rows.Add(new
+        {
+            id = "cc00112233445566778899aabbccddee",
+            status = "approved",
+            fingerprint = Target,
+            durationMs = _targetDuration,
+            startMs = 500_000L,
+            endMs = 515_000L,
+            category = "violence",
+            action = "skip",
+            votes = 4,
+            endorsedBy = Array.Empty<string>(),
+            curatorLocked = false,
+        });
+        _customTargetRows = rows.ToArray();
+
+        // 1. Run hub-align-auto: zero second SRT uploaded!
+        var autoRes = await Call("auto", new { targetFingerprint = Target, streamIndex = 2 });
+        Assert.Equal(200, autoRes.Status);
+        using (var doc = JsonDocument.Parse(autoRes.Body))
+        {
+            var root = doc.RootElement;
+            Assert.True(root.GetProperty("matched").GetBoolean());
+            Assert.Equal(Target, root.GetProperty("targetFingerprint").GetString());
+            Assert.Equal(TimelineMap.MethodProfanityTimestamps, root.GetProperty("method").GetString());
+            Assert.Equal(TimelineMap.ScaleUnityPpm, root.GetProperty("scalePpm").GetInt32());
+            Assert.Equal(5_000L, root.GetProperty("offsetMs").GetInt64());
+            Assert.Equal(10, root.GetProperty("matchedCues").GetInt32());
+            Assert.Equal(11, root.GetProperty("mappedSegmentCount").GetInt32());
+            Assert.Equal(0, root.GetProperty("withheldSegmentCount").GetInt32());
+            // Verified interval stays strictly bounded to matched spans (never extrapolates past unverified cuts) -> v2.
+            Assert.Equal("v2", root.GetProperty("protocol").GetString());
+        }
+
+        // 2. Bound target enforcement: trying to submit this preview for TargetB is refused 409 PreviewRequired!
+        var wrongTarget = await Call("calibrate", new { targetFingerprint = TargetB, offsetMs = 5_000L });
+        Assert.Equal(409, wrongTarget.Status);
+        Assert.Contains("PreviewRequired", wrongTarget.Body);
+
+        // 2b. Changed target runtime after preview is refused 409 PreviewRequired!
+        var savedRows = _customTargetRows;
+        var savedTargetDur = _targetDuration;
+        _customTargetRows = null;
+        _targetDuration = savedTargetDur + 15_000;
+        var changedDur = await Call("calibrate", new { targetFingerprint = Target, offsetMs = 5_000L });
+        Assert.Equal(409, changedDur.Status);
+        Assert.Contains("PreviewRequired", changedDur.Body);
+        _targetDuration = savedTargetDur;
+        _customTargetRows = savedRows;
+
+        // 3. Submitting for Target succeeds and submits the verified anchor-bounded interval to v2 /api/v1/calibrations/v2!
+        _postStatus = HttpStatusCode.Created;
+        var v2Submit = await Call("calibrate", new { targetFingerprint = Target, offsetMs = 5_000L });
+        Assert.Equal((200, "{\"hubStatus\":201}"), v2Submit);
+        var v2Post = _handler.Requests.Last();
+        AssertSigned(v2Post, HubRequestSigning.CalibrationsV2Path, _user);
+    }
+
+    [Fact]
+    public async Task PiecewiseAndPalCalibrationsRouteToV2AndMapHub404Cleanly()
+    {
+        // Extended cut: 60s inserted after cue 11 -> 2 piecewise intervals -> must submit to /api/v1/calibrations/v2!
+        File.WriteAllText(_track, SubtitleAlignmentTests.Track((i, t) => i < 12 ? t : t + 60_000));
+        _targetDuration = Runtime - 60_000;
+
+        var preview = await Call("preview", new
+        {
+            referenceSubtitleText = SubtitleAlignmentTests.Track(),
+            targetFingerprint = Target,
+        });
+        Assert.Equal(200, preview.Status);
+        using (var doc = JsonDocument.Parse(preview.Body))
+        {
+            Assert.Equal("v2", doc.RootElement.GetProperty("protocol").GetString());
+            Assert.Equal(2, doc.RootElement.GetProperty("intervals").GetArrayLength());
+            Assert.Equal(TimelineMap.MethodSubtitleText, doc.RootElement.GetProperty("method").GetString());
+        }
+
+        // Bound target check on manual preview too: TargetB must be refused!
+        Assert.Equal(409, (await Call("calibrate", new { targetFingerprint = TargetB, offsetMs = 0L })).Status);
+
+        // Submit for bound Target -> signed POST /api/v1/calibrations/v2 with server-computed intervals!
+        _postStatus = HttpStatusCode.Created;
+        var v2Submit = await Call("calibrate", new { targetFingerprint = Target, offsetMs = 0L });
+        Assert.Equal((200, "{\"hubStatus\":201}"), v2Submit);
+        var v2Post = _handler.Requests.Last();
+        AssertSigned(v2Post, HubRequestSigning.CalibrationsV2Path, _user);
+        using (var sentDoc = JsonDocument.Parse(v2Post.Body))
+        {
+            var root = sentDoc.RootElement;
+            Assert.Equal(_source, root.GetProperty("sourceFingerprint").GetString());
+            Assert.Equal(Target, root.GetProperty("targetFingerprint").GetString());
+            Assert.Equal(Runtime, root.GetProperty("sourceDurationMs").GetInt64());
+            Assert.Equal(_targetDuration, root.GetProperty("targetDurationMs").GetInt64());
+            Assert.Equal(TimelineMap.MethodSubtitleText, root.GetProperty("method").GetString());
+            Assert.Equal(2, root.GetProperty("intervals").GetArrayLength());
+            Assert.Equal(0L, root.GetProperty("intervals")[0].GetProperty("offsetMs").GetInt64());
+            Assert.Equal(60_000L, root.GetProperty("intervals")[1].GetProperty("offsetMs").GetInt64());
+        }
+
+        // Older Hub returning 404 on /api/v1/calibrations/v2 -> clean 404 HubDoesNotSupportV2Calibration!
+        _postStatus = HttpStatusCode.NotFound;
+        var unsupported = await Call("calibrate", new { targetFingerprint = Target, offsetMs = 0L });
+        Assert.Equal((404, "{\"refusal\":\"HubDoesNotSupportV2Calibration\"}"), unsupported);
+    }
+
+    [Fact]
+    public async Task AutoAlignHandlesPalSpeedupAndRefusesMissingProfanityOrUnknownTargetDuration()
+    {
+        // 1. Target has only non-profanity segments -> 422 NoTargetProfanitySegments.
+        _customTargetRows = null;
+        _targetDuration = Runtime;
+        var noProf = await Call("auto", new { targetFingerprint = Target, streamIndex = 2 });
+        Assert.Equal((422, "{\"refusal\":\"NoTargetProfanitySegments\"}"), noProf);
+
+        // 2. Target has no approved segments at all -> 422 TargetDurationUnknown.
+        _empty = true;
+        var unknownDur = await Call("auto", new { targetFingerprint = Target, streamIndex = 2 });
+        Assert.Equal((422, "{\"refusal\":\"TargetDurationUnknown\"}"), unknownDur);
+        _empty = false;
+
+        // 3. PAL 25fps speedup via zero-SRT auto-align -> protocol v2 + submits to /api/v1/calibrations/v2 with method profanity_timestamps.
+        const long refDur = 3_753_750; // Runtime (3_600_000) / 0.959041
+        _targetDuration = refDur;
+        long[] refProfStarts = [80_000, 410_000, 820_000, 1_240_000, 1_690_000, 2_120_000, 2_580_000, 3_010_000, 3_420_000, 3_680_000];
+        var palSrt = new StringBuilder();
+        for (int i = 0; i < refProfStarts.Length; i++)
+        {
+            long s = TimelineMap.FloorMap(refProfStarts[i], 959_041, 0);
+            long e = TimelineMap.CeilMap(refProfStarts[i] + 1_200, 959_041, 0);
+            string Stamp(long ms) => TimeSpan.FromMilliseconds(ms).ToString(@"hh\:mm\:ss\,fff");
+            palSrt.AppendLine($"{i + 1}\n{Stamp(s)} --> {Stamp(e)}\nThat is complete bullshit!\n");
+        }
+        File.WriteAllText(_track, palSrt.ToString());
+
+        _customTargetRows = refProfStarts.Select((start, i) => (object)new
+        {
+            id = $"aa{i:x30}",
+            status = "approved",
+            fingerprint = Target,
+            durationMs = refDur,
+            startMs = start,
+            endMs = start + 1_200,
+            category = "profanity",
+            action = "mute",
+            votes = 3,
+            endorsedBy = Array.Empty<string>(),
+            curatorLocked = false,
+        }).ToArray();
+
+        var palAuto = await Call("auto", new { targetFingerprint = Target, streamIndex = 2 });
+        Assert.Equal(200, palAuto.Status);
+        using (var doc = JsonDocument.Parse(palAuto.Body))
+        {
+            Assert.Equal("v2", doc.RootElement.GetProperty("protocol").GetString());
+            Assert.Equal(959_041, doc.RootElement.GetProperty("scalePpm").GetInt32());
+            Assert.Equal(TimelineMap.MethodProfanityTimestamps, doc.RootElement.GetProperty("method").GetString());
+            Assert.Equal(10, doc.RootElement.GetProperty("mappedSegmentCount").GetInt32());
+        }
+
+        _postStatus = HttpStatusCode.Created;
+        var submit = await Call("calibrate", new { targetFingerprint = Target, offsetMs = 0L });
+        Assert.Equal((200, "{\"hubStatus\":201}"), submit);
+        var sent = _handler.Requests.Last();
+        AssertSigned(sent, HubRequestSigning.CalibrationsV2Path, _user);
+        using var sentDoc = JsonDocument.Parse(sent.Body);
+        Assert.Equal(TimelineMap.MethodProfanityTimestamps, sentDoc.RootElement.GetProperty("method").GetString());
+        Assert.Equal(959_041, sentDoc.RootElement.GetProperty("intervals")[0].GetProperty("scalePpm").GetInt32());
     }
 }

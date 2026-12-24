@@ -463,6 +463,7 @@ body:not([data-ready]) .player-empty { display: grid; }
 .hub-candidate-meta { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .hub-candidate-meta .mono { color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
 .hub-candidate-meta .what { color: var(--text-2); font-size: 13px; overflow-wrap: anywhere; }
+.hub-candidate-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: none; }
 .hub-publish-title { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 4px; }
 #hubFeedbackDetails :is(input, select) { max-width: 100%; }
 .sub-list li.covered { opacity: 0.68; }
