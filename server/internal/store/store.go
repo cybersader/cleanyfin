@@ -264,6 +264,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_segment_natural_key_v2 ON segment(fingerprint, duration_ms, start_ms, end_ms, category, severity, action, submitter_id)`); err != nil {
 		return err
 	}
+	if _, err := s.db.ExecContext(ctx, releaseTitleSchema); err != nil {
+		return fmt.Errorf("migrate release titles: %w", err)
+	}
 	if err := s.migrateCalibrations(ctx); err != nil {
 		return err
 	}

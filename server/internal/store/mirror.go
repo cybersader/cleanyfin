@@ -52,18 +52,20 @@ var (
 
 // MirrorMeta records the last completed atomic mirror sync.
 type MirrorMeta struct {
-	SourceURL      string `json:"sourceUrl"`
-	SyncedAtUnix   int64  `json:"syncedAtUnix"`
-	SegmentCount   int    `json:"segmentCount"`
-	EmptyConfirmed bool   `json:"emptyConfirmed,omitempty"`
+	SourceURL            string `json:"sourceUrl"`
+	SyncedAtUnix         int64  `json:"syncedAtUnix"`
+	SegmentCount         int    `json:"segmentCount"`
+	EmptyConfirmed       bool   `json:"emptyConfirmed,omitempty"`
+	titlesEmptyConfirmed bool
 }
 
 // MirrorReplaceOptions control safety guards on ReplaceMirrorSegments.
 type MirrorReplaceOptions struct {
-	TakedownsApplied bool // the upstream explicitly reports removals on an empty published dump
-	EmptyConfirmed   bool // the upstream explicitly confirms an empty published dump (takedown, hide, or unapprove)
-	Force            bool // allow overwriting an existing non-mirror database
-	AllowEmpty       bool // allow replacing a non-empty mirror with 0 segments
+	TakedownsApplied     bool // the upstream explicitly reports removals on an empty published dump
+	EmptyConfirmed       bool // the upstream explicitly confirms an empty published dump (takedown, hide, or unapprove)
+	TitlesEmptyConfirmed bool // confirmation applies only to the published title dump
+	Force                bool // allow overwriting an existing non-mirror database
+	AllowEmpty           bool // allow replacing a non-empty mirror with 0 segments
 }
 
 // ValidateMirrorSegment enforces the same structural, taxonomy, span-bound, and
@@ -117,11 +119,7 @@ func (s *Store) ReplaceMirrorSnapshot(ctx context.Context, sourceURL string, seg
 	return s.ReplaceMirrorFull(ctx, sourceURL, segs, cals, nil, nil, opts)
 }
 
-// ReplaceMirrorFull validates every segment, release calibration, curator
-// profile, and curator endorsement from an upstream dump and atomically swaps
-// all four tables inside a single SQLite transaction. Refuses to overwrite a
-// non-mirror hub DB (unless Force) or wipe a non-empty mirror to 0 rows
-// (unless AllowEmpty).
+// ReplaceMirrorFull accepts snapshots from before title links were supported.
 func (s *Store) ReplaceMirrorFull(
 	ctx context.Context,
 	sourceURL string,
@@ -131,6 +129,37 @@ func (s *Store) ReplaceMirrorFull(
 	endorsements []CuratorEndorsement,
 	opts MirrorReplaceOptions,
 ) error {
+	return s.ReplaceMirrorData(ctx, sourceURL, MirrorData{
+		Segments: segs, Calibrations: cals, Curators: curators, Endorsements: endorsements,
+	}, opts)
+}
+
+type MirrorData struct {
+	Segments      []Segment
+	Calibrations  []Calibration
+	Curators      []CuratorProfile
+	Endorsements  []CuratorEndorsement
+	ReleaseTitles []ReleaseTitle
+}
+
+// ReplaceMirrorData validates the complete snapshot before swapping all tables
+// and their empty-dump confirmations in one transaction.
+func (s *Store) ReplaceMirrorData(ctx context.Context, sourceURL string, data MirrorData, opts MirrorReplaceOptions) error {
+	segs, cals, titles := data.Segments, data.Calibrations, data.ReleaseTitles
+	curators, endorsements := data.Curators, data.Endorsements
+	seenTitles := make(map[string]struct{}, len(titles))
+	for _, rt := range titles {
+		if err := ValidateReleaseTitle(rt); err != nil {
+			return err
+		}
+		if !ValidSegmentID(rt.ID) || rt.SubmitterID == "" || rt.Status != StatusApproved {
+			return fmt.Errorf("%w: expected a published title with id and submitterId", ErrInvalidReleaseTitle)
+		}
+		if _, dup := seenTitles[rt.ID]; dup {
+			return fmt.Errorf("%w: duplicate title id %q", ErrInvalidReleaseTitle, rt.ID)
+		}
+		seenTitles[rt.ID] = struct{}{}
+	}
 	seen := make(map[string]struct{}, len(segs))
 	for _, seg := range segs {
 		if err := ValidateMirrorSegment(seg); err != nil {
@@ -209,6 +238,10 @@ func (s *Store) ReplaceMirrorFull(
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM curator_profile`).Scan(&existingCurs); err != nil {
 		return err
 	}
+	var existingTitles bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM release_title)`).Scan(&existingTitles); err != nil {
+		return err
+	}
 	if hasMirrorMeta == 0 && !opts.Force {
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM vote`).Scan(&existingVotes); err != nil {
 			return err
@@ -216,23 +249,27 @@ func (s *Store) ReplaceMirrorFull(
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM submitter`).Scan(&existingSubmitters); err != nil {
 			return err
 		}
-		if existingSegs > 0 || existingVotes > 0 || existingSubmitters > 0 || existingCals > 0 || existingCurs > 0 {
+		if existingSegs > 0 || existingVotes > 0 || existingSubmitters > 0 || existingCals > 0 || existingCurs > 0 || existingTitles {
 			return ErrNotAMirrorDB
 		}
 	}
 
-	// Guard 2: never silently wipe a populated mirror (segments, calibrations, or curators) on a suspicious empty response.
+	// Guard 2: only the same upstream may confirm removal of the last row,
+	// and a confirmation for one dump must never clear another.
 	emptySegments := len(segs) == 0 && existingSegs > 0
+	emptyTitles := len(titles) == 0 && existingTitles
 	upstreamEmpty := opts.TakedownsApplied || opts.EmptyConfirmed
-	if emptySegments && upstreamEmpty && hasMirrorMeta != 0 {
-		// Only the same upstream can clear the last segment on a confirmed empty dump.
+	if hasMirrorMeta != 0 && ((emptySegments && upstreamEmpty) || (emptyTitles && opts.TitlesEmptyConfirmed)) {
 		var previous string
 		if err := tx.QueryRowContext(ctx, `SELECT value FROM mirror_meta WHERE key='source_url'`).Scan(&previous); err != nil {
 			return err
 		}
-		emptySegments = previous != sourceURL
+		if previous == sourceURL {
+			emptySegments = emptySegments && !upstreamEmpty
+			emptyTitles = emptyTitles && !opts.TitlesEmptyConfirmed
+		}
 	}
-	if !opts.AllowEmpty && (emptySegments || (len(cals) == 0 && existingCals > 0) || (len(curators) == 0 && existingCurs > 0)) {
+	if !opts.AllowEmpty && (emptySegments || emptyTitles || (len(cals) == 0 && existingCals > 0) || (len(curators) == 0 && existingCurs > 0)) {
 		return ErrEmptyMirrorSync
 	}
 
@@ -245,6 +282,22 @@ func (s *Store) ReplaceMirrorFull(
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM segment`); err != nil {
 		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM release_title`); err != nil {
+		return err
+	}
+	if len(titles) > 0 {
+		tstmt, err := tx.PrepareContext(ctx, insertReleaseTitle)
+		if err != nil {
+			return err
+		}
+		defer tstmt.Close()
+		for _, rt := range titles {
+			if _, err := tstmt.ExecContext(ctx, rt.ID, rt.Fingerprint, rt.Scheme, rt.ExternalID,
+				rt.DurationMs, rt.SubmitterID, rt.Status, rt.CreatedAt); err != nil {
+				return err
+			}
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM calibration`); err != nil {
 		return err
@@ -337,7 +390,12 @@ func (s *Store) ReplaceMirrorFull(
 	if len(segs) == 0 && (opts.AllowEmpty || upstreamEmpty) {
 		emptyFlag = "1"
 	}
+	titlesEmptyFlag := "0"
+	if len(titles) == 0 && (opts.AllowEmpty || opts.TitlesEmptyConfirmed) {
+		titlesEmptyFlag = "1"
+	}
 	meta := [][2]string{
+		{"titles_empty_confirmed", titlesEmptyFlag},
 		{"source_url", sourceURL},
 		{"synced_at_unix", strconv.FormatInt(now, 10)},
 		{"segment_count", strconv.Itoa(len(segs))},
@@ -365,7 +423,7 @@ func (s *Store) CheckMirrorTarget(ctx context.Context) error {
 	if hasMirrorMeta > 0 {
 		return nil
 	}
-	for _, table := range []string{"segment", "vote", "submitter", "calibration", "curator_profile"} {
+	for _, table := range []string{"segment", "vote", "submitter", "calibration", "curator_profile", "release_title"} {
 		var n int
 		if err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&n); err != nil {
 			return err
@@ -404,11 +462,26 @@ func (s *Store) MirrorInfo(ctx context.Context) (MirrorMeta, error) {
 	synced, _ := strconv.ParseInt(vals["synced_at_unix"], 10, 64)
 	count, _ := strconv.Atoi(vals["segment_count"])
 	return MirrorMeta{
-		SourceURL:      vals["source_url"],
-		SyncedAtUnix:   synced,
-		SegmentCount:   count,
-		EmptyConfirmed: vals["empty_confirmed"] == "1",
+		SourceURL:            vals["source_url"],
+		SyncedAtUnix:         synced,
+		SegmentCount:         count,
+		EmptyConfirmed:       vals["empty_confirmed"] == "1",
+		titlesEmptyConfirmed: vals["titles_empty_confirmed"] == "1",
 	}, nil
+}
+
+// EmptyReleaseTitlesConfirmed distinguishes withdrawing the last published
+// title from a fresh database or an upstream without a title endpoint.
+func (s *Store) EmptyReleaseTitlesConfirmed(ctx context.Context) (bool, error) {
+	if meta, err := s.MirrorInfo(ctx); err == nil {
+		return meta.titlesEmptyConfirmed, nil
+	} else if !errors.Is(err, ErrNotFound) {
+		return false, err
+	}
+	var confirmed bool
+	err := s.readDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM moderation_log
+		WHERE target_kind='release_title' AND from_value='approved')`).Scan(&confirmed)
+	return confirmed, err
 }
 
 // EmptyDumpConfirmed reports whether a 0-row published dump is intentionally
@@ -421,14 +494,9 @@ func (s *Store) EmptyDumpConfirmed(ctx context.Context) (bool, error) {
 	} else if !errors.Is(err, ErrNotFound) {
 		return false, err
 	}
-	for _, table := range []string{"takedown", "moderation_log", "segment"} {
-		var n int
-		if err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&n); err != nil {
-			return false, err
-		}
-		if n > 0 {
-			return true, nil
-		}
-	}
-	return false, nil
+	var confirmed bool
+	err := s.readDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM takedown)
+		OR EXISTS(SELECT 1 FROM moderation_log WHERE target_kind != 'release_title')
+		OR EXISTS(SELECT 1 FROM segment)`).Scan(&confirmed)
+	return confirmed, err
 }

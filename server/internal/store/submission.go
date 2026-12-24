@@ -11,7 +11,7 @@ var (
 	ErrPendingQuota        = errors.New("new keys may have at most 3 pending releases and 600 pending rows; wait for moderation")
 )
 
-// Both submission types share the same pending budget. A calibration belongs
+// All submission types share the same pending budget. A calibration belongs
 // to its source release. A nil quota represents a trusted contributor.
 type pendingQuota struct {
 	releases map[string]bool
@@ -44,7 +44,8 @@ func loadQuota(ctx context.Context, tx *sql.Tx, key string, verifiedOnly bool) (
 		return nil, ErrSubmissionForbidden
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT fingerprint FROM segment WHERE submitter_id=? AND status='pending'
-        UNION ALL SELECT source_fingerprint FROM calibration WHERE submitter_id=? AND status='pending' LIMIT 600`, key, key)
+        UNION ALL SELECT source_fingerprint FROM calibration WHERE submitter_id=? AND status='pending'
+        UNION ALL SELECT fingerprint FROM release_title WHERE submitter_id=? AND status='pending' LIMIT 600`, key, key, key)
 	if err != nil {
 		return nil, err
 	}
