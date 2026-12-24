@@ -8,7 +8,7 @@
 
 An open-source, self-hosted **content-filtering layer for [Jellyfin](https://jellyfin.org)** that lets households skip or mute unwanted scenes (profanity, violence, nudity, and more) backed by a **federated, crowdsourced database of tagged segments**.
 
-**ClearPlay/VidAngel style viewing, SponsorBlock crowdsourcing, and DMCA-safe metadata-only distribution.**
+**Households can share filter metadata while keeping their media on their own Jellyfin servers.**
 
 [![docs](https://github.com/cybersader/cleanyfin/actions/workflows/deploy-docs.yml/badge.svg)](https://cybersader.github.io/cleanyfin/)
 [![server CI](https://github.com/cybersader/cleanyfin/actions/workflows/server-ci.yml/badge.svg)](https://github.com/cybersader/cleanyfin/actions/workflows/server-ci.yml)
@@ -24,7 +24,7 @@ An open-source, self-hosted **content-filtering layer for [Jellyfin](https://jel
 
 ---
 
-> **Ready for self-hosting and household dogfooding.** The full four-stack platform is built, tested, and CI-green across Jellyfin `10.11` and `12.4`: the Go Hub with embedded Web UI and self-syncing mirrors, the C# Jellyfin plugin with in-player Web OSD and built-in capture/review pages, the Kotlin Google TV Quick-Mark companion app, and automated GitHub Releases.
+> Install [v0.2.0](https://github.com/cybersader/cleanyfin/releases/tag/v0.2.0) for the released plugin and TV app. Per-viewer profiles and live muting require newer builds from `main`. See [what's shipped](#whats-shipped) and the [latest CI runs](https://github.com/cybersader/cleanyfin/actions).
 
 ## Why
 
@@ -32,9 +32,9 @@ Watching movies and shows on your own Jellyfin server should not require taking 
 
 The filtering data is **crowdsourced and federated**: people mark timestamps while watching, reviewers refine exact spans and vote on community marks, households can subscribe to trusted **curators**, and anyone can run a read-only **mirror** or publish Ed25519-signed curator bundles in Git.
 
-## The rule that keeps it legal
+## What stays local
 
-Cleanyfin distributes **only timestamps, categories, and edit decisions**. It never hosts, copies, transcodes, or transmits a single frame of audio or video, and it never touches DRM. Filters apply in real time to the media copy you already own inside your own player. That follows the line U.S. law drew in the [Family Movie Act of 2005](https://www.copyright.gov/legislation/pl109-9.html), which separates metadata-only filtering (ClearPlay) from decrypting and re-streaming copyrighted files (VidAngel). See the [legal deep-dive](https://cybersader.github.io/cleanyfin/research/legal/).
+Cleanyfin applies filters during playback. It never creates a fixed edited copy, bypasses DRM, or sends audio, video, images or subtitle text to a Hub (R01). On `main`, an authorized household reviewer can listen to a local WAV preview of up to 15 seconds. Jellyfin decodes it on demand without saving a file. This provisional exception (R16) does not authorize wider audio processing. See the [decisions](docs/src/content/docs/project/decisions.md) and [legal background](https://cybersader.github.io/cleanyfin/research/legal/).
 
 ## How it works
 
@@ -62,9 +62,9 @@ Cleanyfin distributes **only timestamps, categories, and edit decisions**. It ne
 ```
 
 - **Native Jellyfin Media Segments:** The plugin implements `IMediaSegmentProvider` for Jellyfin `10.11` (.NET 9) and `12.4` (.NET 10), emitting skips natively to Jellyfin Web, Wholphin, and other Media Segments clients.
-- **Release-relative fingerprints and cross-rip alignment:** Segments key on the OpenSubtitles moviehash (`osh:`) so tags line up across copies of the same release. When two rips differ by an intro or studio logo, `/cleanyfin/review` compares local subtitle cue timestamps on your server to compute the offset and publish a signed calibration.
-- **Privacy by default (k-anonymity):** The plugin queries `/api/v1/segments/hash/{prefix}` using only a short SHA-256 prefix of the fingerprint and filters matches locally, so a Hub never learns the exact title you are watching.
-- **Super-easy self-hosting:** A Hub is one static Go binary backed by a single SQLite file in WAL mode, and a read-only mirror is one `docker compose` file pointed at any upstream Hub URL.
+- **Matching copies:** The plugin identifies a release by its OpenSubtitles moviehash (`osh:`). Reviewers can compare subtitle timings locally and submit a calibration to map scenes between copies.
+- **Lookup privacy:** For ordinary segment reads the plugin sends the first five hex characters of the fingerprint's SHA-256 hash to `/api/v1/segments/hash/{prefix}` and matches the returned bucket locally. This reduces disclosure, but a small bucket can still identify a release. Sharing marks, linking a title or submitting a calibration intentionally publishes exact release identifiers to the Hub.
+- **Self-hosting:** The Hub runs as a Go binary backed by SQLite in WAL mode. A read-only mirror can sync from an upstream Hub.
 
 Full design: [Architecture](https://cybersader.github.io/cleanyfin/design/architecture/), [Contribution Workflows](https://cybersader.github.io/cleanyfin/design/contribution-workflows/), and [Data Model](https://cybersader.github.io/cleanyfin/design/data-model/).
 
@@ -78,9 +78,13 @@ Add the Cleanyfin plugin repository URL in **Jellyfin Dashboard > Plugins > Repo
 https://cybersader.github.io/cleanyfin/manifest.json
 ```
 
-Install **Cleanyfin** from the catalog and restart Jellyfin. The manifest publishes separate packages for Jellyfin `10.11` and `12.4`. You can run Cleanyfin completely offline for household-only marking by leaving the Hub URL blank, or point it at one or more Hubs and fallback mirrors.
+Install **Cleanyfin** from the catalog and restart Jellyfin. The manifest publishes separate packages for Jellyfin `10.11` and `12.4`. For household-only marking, clear **cleanyfin hub URLs (optional)** in the plugin settings. Otherwise, list the primary Hub first, followed by any fallback mirrors.
 
-### 2. Run a Hub or a turnkey read-only mirror
+### 2. Set up playback for each viewer
+
+Enable skipping **Commercial** segments in a compatible player. That is the plugin's default skip type. With the [plugin built from `main`](plugin/README.md#build), sign in as a household admin at `/cleanyfin/profiles` on your Jellyfin server. Assign **Kids**, **Teens**, **Adults (Unfiltered)** or custom rules to each account, then select **Save profile settings**. You can also use Jellyfin parental ratings for unassigned accounts. Start playback again as that viewer to try the rules. Players can ignore these cooperative filters.
+
+### 3. Optionally run a Hub or read-only mirror
 
 Run your own writable Hub (includes the embedded Web UI, Curator Directory, `.mcf`/`.edl` exporter, and browser WebCrypto moderation console at `http://localhost:8080/`):
 
@@ -94,10 +98,10 @@ Or deploy a zero-config, self-syncing read-only mirror backed by any upstream Hu
 
 ```bash
 CLEANYFIN_MIRROR_SOURCE=https://your-upstream-hub.example.org \
-  docker compose -f docker-compose.mirror.yml up -d
+  docker compose -f docker-compose.mirror.yml up -d --build
 ```
 
-### 3. Mark from the couch or browser
+### 4. Mark from the couch or browser
 
 - **Jellyfin Web:** Click the Cleanyfin icon in the video player bar or press `Shift+M` (quick mark) and `Shift+S` (start/end scene span).
 - **Phone or computer:** Scan the QR code in Jellyfin's Cleanyfin plugin settings to open `/cleanyfin` for 1-tap marking, or `/cleanyfin/review` to trim bounds, compare subtitles, vote on Hub segments, and publish skips.
@@ -105,13 +109,17 @@ CLEANYFIN_MIRROR_SOURCE=https://your-upstream-hub.example.org \
 
 ## What's shipped
 
-| Component | What it does | Status |
-|---|---|---|
-| **`server/`** (Go Hub & `hubctl`) | Single static binary on SQLite WAL with a concurrent read pool, Ed25519-signed submit/vote/calibration/curator routes, moderator approval with verified-voter takedown quorum, k-anonymity hash-prefix lookups, embedded Web UI + Curator Directory + browser WebCrypto console at `/`, self-syncing read-only mirror mode (`CLEANYFIN_MIRROR_SOURCE`), and deterministic Ed25519-signed Git curator bundles (`hubctl export-bundle` / `verify-bundle`). | Built, race-tested, CI-green |
-| **`plugin/` & `delivery/`** (C# Jellyfin plugin) | Dual-target Jellyfin `10.11` (.NET 9) and `12.4` (.NET 10) plugin: `IMediaSegmentProvider` with up to 5 failover Hub/mirror URLs, opt-in R04 cross-rip calibration lookup, R09 curator lock precedence, in-player Web OSD injection, built-in `/cleanyfin` capture and `/cleanyfin/review` pages, local subtitle-cue timing alignment, signed in-Review Hub voting/sharing, and `.mcf` (1.1.0) / `.edl` exports. | Built, 170+ tests on both targets, CI-green |
-| **`tv-companion/`** (Kotlin Android TV / Google TV) | `Cleanyfin Quick-Mark` companion APK using Jellyfin Quick Connect, Android Keystore (AES-256-GCM) token storage, minimal `AccessibilityService` key listener, focusable Quick-Mark drawer with offline ISO/IEC 18004 QR phone handoff, and Silent Instant Mark mode. | Built, unit-tested, CI-green |
-| **`pwa/`** (TypeScript / Vite) | Standalone browser marking app that connects directly to Jellyfin `/Sessions` and submits signed segments. | Built, tested, CI-green |
-| **`docs/` & `tools/release/`** | Astro + Starlight documentation site published to GitHub Pages, plus automated tag-driven GitHub Releases (`release.yml`) for plugin ZIPs, `manifest.json`, multi-arch GHCR Hub images, `hubctl` tarballs, and signed TV APKs. | Live and CI-green |
+### Released in v0.2.0 (`3948902`)
+
+- The [Jellyfin plugin](plugin/README.md) supports 10.11 and 12.4, native Media Segments, Web player controls, household capture and review, signed Hub contributions, curator preferences and offset-based release calibration.
+- The [Go Hub](server/README.md) includes a Web console, signed moderation, public dumps, self-syncing mirrors and the `hubctl` command-line tool. The [standalone marking app](pwa/README.md) can submit signed segments.
+- The [TV companion](tv-companion/README.md) lets you mark a scene with a remote or hand it off to a phone.
+
+### Added on `main` after v0.2.0
+
+- Per-viewer profiles at `/cleanyfin/profiles` control native skips and live profanity muting in Jellyfin Web. The [experimental Google TV companion](tv-companion/README.md#live-profanity-muting-experimental) uses the plugin's millisecond `/Cleanyfin/marking/tv-clock` for live muting.
+- The Private Movie Catalog downloads the full public release index, revalidates it with an ETag and matches titles locally. Review can auto-align from one local subtitle track without a second SRT. Version 2 calibrations support speed and offset changes across a whole copy (affine) or separate intervals (piecewise).
+- Review requires CC0-1.0 confirmation for signed batch sharing and excludes external imports. Hub hardening (Wave A) adds verified-only submissions, pending limits, release-wide moderation, permanent emergency takedowns and WAL-safe backups.
 
 ## Built on and interoperates with
 
@@ -131,5 +139,5 @@ Timestamp and category metadata are factual, so CC0 maximizes federation and reu
 ---
 
 <div align="center">
-<sub>cleanyfin is not affiliated with Jellyfin, ClearPlay, VidAngel, or SponsorBlock. It filters media you already own and never hosts, transcodes, or distributes copyrighted content.</sub>
+<sub>cleanyfin is not affiliated with Jellyfin, ClearPlay, VidAngel, or SponsorBlock.</sub>
 </div>

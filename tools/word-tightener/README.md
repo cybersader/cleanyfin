@@ -1,12 +1,8 @@
-# Cleanyfin Word-Level Profanity Tightener
+# Cleanyfin subtitle profanity filters
 
-Tightens whole-cue subtitle profanity windows (typically 2-4 seconds) down to exact spoken-word boundaries (~300-450 ms) by running `faster-whisper` (`large-v3-turbo`, `word_timestamps=True`) **only on `+/-2.5s` audio slices around flagged subtitle cues** instead of transcribing a full 2-hour film.
+The standard `subtitle-only` mode scans a local `.srt` or `.vtt` file for flagged cues and pads the full cue by 150 ms on each side by default. It needs only Python's standard library and does not decode audio. The `.mcf` (MovieContentFilter 1.1.0) and `.edl` (Kodi/MPlayer) outputs contain filter metadata without subtitle dialogue. Import them into `/cleanyfin/review` to check and refine each suggestion before accepting it.
 
-Outputs metadata-only upstream MovieContentFilter 1.1.0 `.mcf` and Kodi/MPlayer `.edl` files (timestamps + taxonomy only, never subtitle dialogue text — R01) that import straight into `/cleanyfin/review` (**Import or export .mcf / .edl**).
-
-## Usage
-
-Subtitle-only (zero Python dependencies beyond stdlib):
+## Run from the repository root
 
 ```bash
 python3 tools/word-tightener/tighten.py \
@@ -17,20 +13,15 @@ python3 tools/word-tightener/tighten.py \
   --out-edl movie.edl
 ```
 
-Word-level audio tightening (requires `ffmpeg` + `faster-whisper`):
+## Experimental Whisper mode requires separate approval
 
-```bash
-ionice -c 3 nice -n 15 python3 tools/word-tightener/tighten.py \
-  --media movie.mkv \
-  --subtitles movie.en.srt \
-  --mode whisper \
-  --model large-v3-turbo \
-  --action mute \
-  --out-mcf movie.mcf \
-  --out-edl movie.edl
-```
+The [public R16 decision](../../docs/src/content/docs/project/decisions.md) provisionally allows only a local, unstored review preview of up to 15 seconds. Broader audio decoding needs testing and explicit owner confirmation before use. The `--mode whisper` experiment falls outside that permission. The CLI does not enforce this policy for you.
 
-Run tests:
+In this mode FFmpeg writes a temporary WAV for each flagged cue with 2.5 seconds of context on either side by default. `faster-whisper` estimates word timestamps from that audio. Matched words receive 45 ms of padding by default. If no word matches, the tool falls back to the padded subtitle cue. Temporary files are removed on normal cleanup. Never send audio or subtitle text to a Hub.
+
+## Tests
+
+Run from the repository root:
 
 ```bash
 python3 -m unittest discover -s tools/word-tightener -v

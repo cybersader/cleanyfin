@@ -1,6 +1,6 @@
 # cleanyfin docs
 
-The public docs site — Astro + [Starlight](https://starlight.astro.build/), publishing the cleanyfin knowledge base. Content lives in `src/content/docs/`; it is derived from the source-of-truth `.claude/` orientation layer and `knowledge-base/` deep-dives one directory up.
+The maintained public documentation lives in `docs/src/content/docs/`. The [owner decisions](src/content/docs/project/decisions.md) control project intent. Check implementation status against the code. The site uses Astro and [Starlight](https://starlight.astro.build/).
 
 ## Run it
 
@@ -18,12 +18,10 @@ The `preflight` step auto-installs dependencies and heals WSL↔Windows `node_mo
 
 ## Deploy (GitHub Pages)
 
-Two GitHub Actions workflows live in `.github/workflows/`:
+In **Settings → Pages**, select **GitHub Actions** as the source. The project site lives at `https://cybersader.github.io/cleanyfin/`.
 
-- **`ci.yml`** — on every PR/push touching `docs/**`: `bun install` → `bun run build` → Playwright smoke tests. The "is it still up?" gate.
-- **`deploy-docs.yml`** — on push to `main` touching `docs/**` (or manual dispatch): builds `docs/dist` and deploys to Pages via OIDC.
-
-**One-time setup after the repo is pushed:** in the repo **Settings → Pages**, set **Source = "GitHub Actions"** (not "Deploy from a branch"). Then every `docs/**` change on `main` publishes to `https://cybersader.github.io/cleanyfin/`. The site is a project page — `astro.config.mjs` already sets `site` + `base: '/cleanyfin'`, so no path rewriting is needed.
+- [ci.yml](../.github/workflows/ci.yml) builds the docs and runs Playwright smoke tests on pull requests and pushes to `main` that change `docs/**`.
+- [deploy-docs.yml](../.github/workflows/deploy-docs.yml) builds the site and adds the latest release's Jellyfin catalog at [manifest.json](https://cybersader.github.io/cleanyfin/manifest.json) before deploying to Pages. It runs on pushes to `main` that change `docs/**`, `plugin/manifest.json`, `tools/release/build_manifest.py` or the deployment workflow itself. The [release workflow](../.github/workflows/release.yml) also dispatches a refresh after publishing packages. You can dispatch it manually.
 
 ## Conventions
 

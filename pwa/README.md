@@ -2,7 +2,9 @@
 
 The companion **marking app** — stamp in/out points on what you're watching and
 submit them to the cleanyfin API (the SponsorBlock-style separate submission
-flow, decision R14). Vite + TypeScript, built and run with `bun`.
+flow). The app uses Vite and TypeScript and runs with `bun`.
+
+The separate submission flow (R14) and continuous TV playback during capture (R18) refer to the [historical delivery and marking register](../.claude/41-QUESTIONS-RESOLVED.md). The [public R14](../docs/src/content/docs/project/decisions.md) describes signed per-user writes.
 
 ## Run
 
@@ -19,11 +21,11 @@ bun run preview   # serve the built dist/
 The top card is the household marking path ([design](../knowledge-base/01-working/marking-foundation-2026-11-24/01-marking-foundation-design.md)):
 
 - **Mark** saves "something around here" with no category; **Language / Violence / Sex / Nudity / Other** save a moment with that hint; **Start … End** saves a span (a category tapped while it is open names the span).
-- Each press becomes one [capture-v1](../delivery/schema/capture-v1.schema.json) in this browser's IndexedDB. The position is the session's last report plus the time since `LastPlaybackCheckIn`, and the search window widens by that age. The TV is not paused (R18).
+- Each press becomes one [capture-v1](../delivery/schema/capture-v1.schema.json) in this browser's IndexedDB. The position is the session's last report plus the time since `LastPlaybackCheckIn`, and the search window widens by that age. The TV keeps playing.
 - **Export captures** downloads a JSON array of captures for the reviewer, who sets exact bounds with `cleanyfin-mark review` (see [delivery/README](../delivery/README.md#marking)). A capture never filters anything by itself.
 - Captures stay on the phone until exported; clearing site data deletes them.
 
-**For a household, use the page the Jellyfin plugin serves instead:** `<your Jellyfin>/Cleanyfin/marking/capture` (slice 2). It is the same card, signs in with your Jellyfin account, needs no CORS setting, and sends each press to the household store as it is taken, keeping an offline outbox. This PWA card remains as a standalone export tool; `test/plugin-capture.test.ts` keeps both builders identical. See [plugin/README](../plugin/README.md#household-marking-slice-2).
+**For a household, use the page the Jellyfin plugin serves instead:** `/cleanyfin` on your Jellyfin server. It is the same card, signs in with your Jellyfin account, needs no CORS setting, and sends each press to the household store as it is taken, keeping an offline outbox. This PWA card remains as a standalone export tool; `test/plugin-capture.test.ts` keeps both builders identical. See [plugin/README](../plugin/README.md#household-marking-slice-2).
 
 `bun test` checks the capture builder, session choice and request signing.
 
@@ -57,19 +59,18 @@ Clearing site data also discards the key.
 
 Signing is plain TypeScript (`src/signing.ts`: SHA-256, SHA-512 and RFC 8032
 Ed25519, no dependencies), because on a home LAN the app is often served over
-`http://192.168.x.x`, where browsers do not provide `crypto.subtle`. The tests pin it
+plain HTTP, where browsers do not provide `crypto.subtle`. The tests pin it
 to the RFC 8032 vectors, NIST hash vectors, the runtime's own Ed25519 and a request
 signed by the Go reference; with `CLEANYFIN_LIVE_HUB_URL` set, `test/submit.test.ts`
 also submits to a running hub and checks that replayed and tampered copies get 401.
 
-## Honest limits (this slice)
+## Limits
 
 - **CORS:** the browser must be allowed to call both servers cross-origin. The
   cleanyfin API sends permissive CORS headers by default (dev), and Jellyfin's
   CORS policy may need your PWA origin added. If a request fails with a network
   error, that's usually CORS.
-- **Fingerprint is a placeholder** (`jf:` + ItemId), matching the plugin — real
-  moviehash calibration (R04) is a later slice, so marks apply per Jellyfin item.
+- **Fingerprint:** For direct submission the browser requests the moviehash from Jellyfin's `GET /Cleanyfin/Fingerprint?itemId=...`. If unavailable it falls back to `jf:` plus the Jellyfin item ID, which is local to that library. For submission through `POST /Cleanyfin/Segments`, the plugin resolves the fingerprint and duration on the server.
 - **Auth token** is kept only in the page (never stored); this is a minimal dev
   tool, not a hardened client. The signing seed *is* stored (in `localStorage`), so
   anything able to run script on this origin can sign as you: serve the app from its

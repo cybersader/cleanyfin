@@ -2,7 +2,7 @@
 
 These scripts compare what real mpv outputs for a cut list against the ideal: decode the uninterrupted original once, then delete exactly the marked samples. The comparison is sample by sample on both channels with no alignment adjustment. Findings are written up in [`knowledge-base/01-working/exact-audio-2026-11-22/01-audio-at-the-join.md`](../../../../knowledge-base/01-working/exact-audio-2026-11-22/01-audio-at-the-join.md).
 
-They need Python 3 and Docker, the pinned Jellyfin image (for ffmpeg) and the lab mpv image `cleanyfin-edl-lab:mpv` built from [`../edit-list-players/`](../edit-list-players/). Containers run with no network; the optional HTTP trial shares an isolated loopback. The scripts remove their temporary captures.
+They need Python 3 and Docker, the pinned Jellyfin image (for ffmpeg) and the lab mpv image `cleanyfin-edl-lab:mpv` built from [`../edit-list-players/`](../edit-list-players/). The optional HTTP trial also requires `nginx:alpine` in the local Docker image cache. It uses `docker image inspect` to resolve the image ID and shares an isolated loopback. Other containers run without a network. The scripts remove their temporary captures.
 
 | Script | What it does |
 | --- | --- |
