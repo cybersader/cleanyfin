@@ -22,6 +22,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<Editions>();
         serviceCollection.AddSingleton<ShelfStore>();
         serviceCollection.AddSingleton<Marking.TvHandoffStore>();
+        serviceCollection.AddSingleton(_ => new Marking.HubCatalog());
         serviceCollection.AddSingleton<Marking.HouseholdMarking>();
         serviceCollection.AddHostedService<ShelfWorker>();
         serviceCollection.AddScoped<FixtureGate>();

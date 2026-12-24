@@ -187,6 +187,12 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         return PluginConfiguration.PrimaryUrl(cfg?.ApiBaseUrl);
     }
 
+    private IReadOnlyList<string> ConfiguredHubUrls()
+    {
+        var cfg = ConfigurationOverride is not null ? ConfigurationOverride() : Plugin.Instance?.Configuration;
+        return PluginConfiguration.ParseHubUrls(cfg?.ApiBaseUrl);
+    }
+
     [HttpGet("test-playback")]
     public async Task<IActionResult> TestPlayback() => await Act(null, (h, user) => h.Use(user, s =>
     {
@@ -1052,6 +1058,11 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     // The production resolver always goes through Visible and the current household governance. No Hub
     // request, media read or key creation happens inside the household lock.
     internal Func<string, Guid, (Video? Video, Governance Governance)>? FeedbackAccessOverride { get; init; }
+    internal HubCatalog? HubCatalogOverride { get; init; }
+
+    private HubCatalog Catalog => HubCatalogOverride
+        ?? HttpContext.RequestServices?.GetService(typeof(HubCatalog)) as HubCatalog
+        ?? HubCatalog.Shared;
 
     private Task<IActionResult> Feedback(string itemId, byte[]? body,
         Func<Video, HubFeedback.Review, string, byte[], Task<IActionResult>> run) =>
@@ -1099,6 +1110,147 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             }),
         })!);
     });
+
+    /// <summary>
+    /// Discovers other Hub copies of this title strictly locally against the cached full Hub catalog so no
+    /// title-specific lookup ever leaves Jellyfin.
+    /// </summary>
+    [HttpGet("items/{itemId}/hub-candidates")]
+    public Task<IActionResult> HubCandidates(string itemId, [FromQuery] bool refresh = false) =>
+        ActAsync([], async (h, user, _) =>
+        {
+            var apiBases = ConfiguredHubUrls();
+            if (apiBases.Count == 0)
+                return Refuse("HubNotConfigured", 409);
+
+            var (video, governance) = FeedbackAccessOverride is { } resolve
+                ? resolve(itemId, user) : (h.Visible(itemId, user), h.Use(user, s => s.Governance));
+            if (video is null)
+                return Refuse("UnknownItem", 404);
+
+            var actor = HouseholdMarking.UserRef(user);
+            if (!governance.MayMark(actor))
+                return Refuse(MarkingRefusal.NotPermitted);
+
+            var fingerprint = Moviehash.Fingerprint(video.Path, video.Id);
+            long? durationMs = video.RunTimeTicks is > 0 ? video.RunTimeTicks.Value / TimeSpan.TicksPerMillisecond : null;
+            var localIds = HubCatalog.ExtractExternalIds(video);
+            bool canPublishTitle = governance.MayReview(actor)
+                && HubFeedback.IsOsh(fingerprint)
+                && durationMs is > 0 and <= HubShare.MaxDurationMs
+                && localIds.Count > 0;
+
+            if (httpClientFactory is null)
+                return Refuse("UpstreamUnavailable", 502);
+
+            CatalogSnapshot snapshot;
+            try
+            {
+                using var client = httpClientFactory.CreateClient(NamedClient.Default);
+                snapshot = await Catalog.GetAsync(client, apiBases, HttpContext.RequestAborted, forceRefresh: refresh)
+                    .ConfigureAwait(false);
+            }
+            catch (HubFeedback.Failure e) { return Refuse(e.Message, e.Status); }
+            catch (OperationCanceledException) when (!HttpContext.RequestAborted.IsCancellationRequested)
+            { return Refuse("UpstreamUnavailable", 502); }
+            catch (Exception e) when (e is HttpRequestException or UriFormatException or InvalidDataException or JsonException)
+            { return Refuse("UpstreamUnavailable", 502); }
+
+            var matches = snapshot.Supported
+                ? HubCatalog.MatchCandidates(snapshot, localIds, fingerprint, durationMs)
+                : [];
+
+            var localIdNodes = new JsonArray();
+            foreach (var ext in localIds)
+                localIdNodes.Add(new JsonObject { ["scheme"] = ext.Scheme, ["id"] = ext.Id });
+
+            var candidateNodes = new JsonArray();
+            foreach (var c in matches)
+            {
+                var cats = new JsonObject();
+                foreach (var kv in c.Categories)
+                    cats[kv.Key] = kv.Value;
+                candidateNodes.Add(new JsonObject
+                {
+                    ["fingerprint"] = c.Fingerprint,
+                    ["durationMs"] = c.DurationMs,
+                    ["durationDeltaMs"] = c.DurationDeltaMs,
+                    ["segmentCount"] = c.SegmentCount,
+                    ["categories"] = cats,
+                });
+            }
+
+            return Json(new JsonObject
+            {
+                ["catalogSupported"] = snapshot.Supported,
+                ["fingerprint"] = fingerprint,
+                ["canPublishTitle"] = canPublishTitle,
+                ["localExternalIds"] = localIdNodes,
+                ["candidates"] = candidateNodes,
+            });
+        });
+
+    /// <summary>
+    /// Opt-in signed publication of this copy's public TMDB and/or IMDb ID to the primary Hub so other households
+    /// with a different rip can discover these marks locally through the Hub catalog.
+    /// </summary>
+    [HttpPost("items/{itemId}/publish-title")]
+    public async Task<IActionResult> PublishTitle(string itemId) =>
+        await Feedback(itemId, await Body(), async (video, review, apiBase, _) =>
+        {
+            if (!HubFeedback.IsOsh(review.Fingerprint))
+                return Refuse("MoviehashUnavailable", 409);
+            if (review.DurationMs is <= 0 or > HubShare.MaxDurationMs)
+                return Refuse("UnknownDuration", 409);
+            var localIds = HubCatalog.ExtractExternalIds(video);
+            if (localIds.Count == 0)
+                return Refuse("MissingExternalId", 409);
+            if (httpClientFactory is null)
+                return Refuse("UpstreamUnavailable", 502);
+
+            HubSigningKey? key;
+            try { key = signingKeys?.For(review.User); }
+            catch (Exception) { key = null; }
+            if (key is null)
+                return Refuse("SigningKeyUnavailable", 500);
+
+            using var client = httpClientFactory.CreateClient(NamedClient.Default);
+            int submitted = 0;
+            int deduplicated = 0;
+            var links = new JsonArray();
+            foreach (var ext in localIds)
+            {
+                var res = await HubFeedback.PublishTitleAsync(
+                    client,
+                    apiBase,
+                    key,
+                    review.Fingerprint,
+                    ext.Scheme,
+                    ext.Id,
+                    review.DurationMs,
+                    ClockOverride?.Invoke() ?? DateTimeOffset.UtcNow,
+                    NonceOverride?.Invoke() ?? HubRequestSigning.NewNonce(),
+                    HttpContext.RequestAborted).ConfigureAwait(false);
+                if (res.Status == "deduplicated")
+                    deduplicated++;
+                else
+                    submitted++;
+                links.Add(new JsonObject
+                {
+                    ["scheme"] = res.Scheme,
+                    ["id"] = res.Id,
+                    ["status"] = res.Status,
+                });
+            }
+
+            return Json(new JsonObject
+            {
+                ["fingerprint"] = review.Fingerprint,
+                ["submitted"] = submitted,
+                ["deduplicated"] = deduplicated,
+                ["links"] = links,
+            });
+        });
 
     private async Task<IActionResult> SignedFeedback(HttpClient client, string apiBase, Guid user, string path,
         Func<string, object> payload)

@@ -458,6 +458,12 @@ body:not([data-ready]) .player-empty { display: grid; }
 }
 #hubSegmentsList li { display: flex; flex-wrap: wrap; align-items: center; }
 #hubSegmentsList li > span { flex: 1 1 220px; overflow-wrap: anywhere; }
+#hubCandidatesList li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+#hubCandidatesList li.selected { background: var(--surface-2); border-color: var(--accent); }
+.hub-candidate-meta { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.hub-candidate-meta .mono { color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
+.hub-candidate-meta .what { color: var(--text-2); font-size: 13px; overflow-wrap: anywhere; }
+.hub-publish-title { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 4px; }
 #hubFeedbackDetails :is(input, select) { max-width: 100%; }
 .sub-list li.covered { opacity: 0.68; }
 .sub-list input[type="checkbox"] { margin-top: 2px; }
