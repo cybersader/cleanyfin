@@ -210,9 +210,9 @@ public sealed class HouseholdSegmentTests : IDisposable
             ["byFingerprint"] = new JsonObject
             {
                 [fp] = new JsonArray(
-                    new JsonObject { ["startMs"] = 60_000, ["endMs"] = 70_000, ["action"] = "skip", ["category"] = "violence" },
-                    new JsonObject { ["startMs"] = 400_000, ["endMs"] = 405_000, ["action"] = "skip", ["category"] = "gore" },
-                    new JsonObject { ["startMs"] = 500_000, ["endMs"] = 505_000, ["action"] = "cut", ["category"] = "gore" }),
+                    new JsonObject { ["startMs"] = 60_000, ["endMs"] = 70_000, ["durationMs"] = TwoHoursMs, ["action"] = "skip", ["category"] = "violence" },
+                    new JsonObject { ["startMs"] = 400_000, ["endMs"] = 405_000, ["durationMs"] = TwoHoursMs, ["action"] = "skip", ["category"] = "gore" },
+                    new JsonObject { ["startMs"] = 500_000, ["endMs"] = 505_000, ["durationMs"] = TwoHoursMs, ["action"] = "cut", ["category"] = "gore" }),
             },
         }.ToJsonString();
         var (segments, hub) = await Run(new PluginConfiguration { ApiBaseUrl = "http://hub.test" }, body);

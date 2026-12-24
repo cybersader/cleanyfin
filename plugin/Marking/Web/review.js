@@ -645,7 +645,7 @@ async function loadItem(itemId, keepMark) {
   const first = !state.detail || state.detail.item.itemId !== itemId;
   state.detail = res.body;
   if (!feedback && state.me?.mayReview && state.me.hubConfigured) {
-    feedback = { itemId, offsetMs: null, submitting: false, loading: false };
+    feedback = { itemId, offsetMs: null, boundTarget: null, aligning: false, submitting: false, loading: false };
     $('hubFeedbackDetails').hidden = false;
     void loadHubCandidates(itemId);
   }
@@ -959,16 +959,22 @@ function hubReason(res) {
   return ({
     TooFewMatches: 'Too few distinct cues matched across the movie. Check the language and release.',
     EmptySubtitles: 'One file has no readable subtitle cues.',
-    AmbiguousOffset: 'Several offsets fit the subtitles. No calibration was selected.',
-    SpeedOrCutMismatch: 'The timing changes across the movie. Check for a different cut or playback speed.',
-    PreviewRequired: 'Compare the subtitles again before submitting.',
+    AmbiguousOffset: 'Several offsets fit the subtitles, so no calibration was selected.',
+    SpeedOrCutMismatch: 'The timing changes across the movie in a way that could not be safely aligned. Check for a reordered cut or incompatible copy.',
+    PreviewRequired: 'Measure timing against this reference copy again before submitting.',
     TargetDurationUnknown: 'The Hub needs approved segments with one consistent runtime for the reference fingerprint.',
+    NoLocalSubtitles: 'This copy needs a text subtitle track before Jellyfin can auto-align timing.',
+    NoTextSubtitles: 'This copy needs a text subtitle track before Jellyfin can compare timing.',
+    NoTargetProfanitySegments: 'That Hub copy does not have approved profanity segments yet, so upload a reference subtitle file instead.',
+    InvalidSubtitles: 'Jellyfin could not read one of the subtitle files.',
+    InvalidPreview: 'Check the selected subtitle track and reference fingerprint before comparing.',
     MoviehashUnavailable: 'Jellyfin could not read a fingerprint for this copy.',
     MissingExternalId: 'This title does not have a TMDB or IMDb ID in Jellyfin yet.',
     UnknownDuration: 'Jellyfin does not know this copy’s runtime yet.',
     InvalidCalibration: 'Use a different copy’s fingerprint in the format osh:0123456789abcdef.',
     LimitExceeded: 'Choose a smaller subtitle file. The upload limit is 2 MiB.',
     HubDoesNotSupportCatalog: 'This Hub does not support release catalog title links yet.',
+    HubDoesNotSupportV2Calibration: 'This Hub does not support speed-adjusted or piecewise calibrations yet.',
     TakedownBlocked: 'The Hub permanently removed this release and blocked resubmitting links for it.',
     HubRateLimited: 'The Hub is limiting requests. Try again later.',
     HubReadOnly: 'This Hub does not accept changes.',
@@ -976,6 +982,57 @@ function hubReason(res) {
     HubUnauthorized: 'The Hub rejected the request signature or clock skew.',
     UpstreamUnavailable: 'The Hub could not be reached right now.',
   })[res.refusal] ?? `The request failed (${res.refusal ?? res.status}).`;
+}
+
+function hasLocalTextTrack() {
+  const sel = $('hubLocalTrack');
+  return Boolean(sel && sel.options.length > 0 && sel.value !== '');
+}
+
+function formatShiftSeconds(offsetMs) {
+  const sec = (offsetMs ?? 0) / 1000;
+  const sign = sec > 0 ? '+' : sec < 0 ? '-' : '';
+  return `${sign}${Math.abs(sec).toFixed(1)} seconds`;
+}
+
+function formatAlignmentSummary(body, isAuto) {
+  const intervals = Array.isArray(body?.intervals) ? body.intervals : [];
+  const scalePpm = Number.isFinite(body?.scalePpm) ? body.scalePpm : 1_000_000;
+  const cues = body?.matchedCues ?? 0;
+  const speedDiff = Math.abs(scalePpm - 1_000_000);
+  let speedLabel = null;
+  if (speedDiff > 100) {
+    if (scalePpm >= 958_500 && scalePpm <= 960_500) speedLabel = '25fps speedup';
+    else if (scalePpm >= 1_041_000 && scalePpm <= 1_043_500) speedLabel = '25fps slowdown';
+    else speedLabel = `${(scalePpm / 1_000_000).toFixed(4)}x speed adjustment`;
+  }
+
+  let kind;
+  if (intervals.length > 1) {
+    kind = speedLabel
+      ? `a ${speedLabel} across ${intervals.length} intervals`
+      : `${intervals.length} intervals`;
+  } else if (speedLabel) {
+    kind = `a ${speedLabel}`;
+  } else {
+    kind = `a constant shift of ${formatShiftSeconds(body?.offsetMs ?? 0)}`;
+  }
+
+  const cueUnit = isAuto
+    ? (cues === 1 ? 'profanity cue' : 'profanity cues')
+    : (cues === 1 ? 'subtitle cue' : 'subtitle cues');
+
+  if (isAuto) {
+    const mapped = body?.mappedSegmentCount ?? 0;
+    const withheld = body?.withheldSegmentCount ?? 0;
+    const mapText = `${mapped} ${mapped === 1 ? 'segment maps' : 'segments map'} cleanly`;
+    const withheldText = withheld > 0 ? `, ${withheld} withheld inside a cut gap` : '';
+    return `Matched ${kind} across ${cues} ${cueUnit} (${mapText}${withheldText}).`;
+  }
+
+  const confPct = Math.round((body?.confidence ?? 0) * 100);
+  const spread = body?.spreadMs ?? 0;
+  return `Matched ${kind} across ${cues} ${cueUnit} (${confPct}% confidence, ${spread} ms spread).`;
 }
 
 function formatDurationDelta(deltaMs) {
@@ -1016,6 +1073,8 @@ function renderHubCandidates() {
   }
   const activeTarget = $('hubTargetFingerprint').value.trim();
   const candidates = data.candidates ?? [];
+  const canAutoAlign = hasLocalTextTrack() && !feedback?.aligning && !feedback?.submitting;
+  const busy = Boolean(feedback?.aligning || feedback?.submitting);
   list.replaceChildren(...candidates.map((c) => {
     const row = document.createElement('li');
     row.dataset.fingerprint = c.fingerprint;
@@ -1026,17 +1085,30 @@ function renderHubCandidates() {
       piece('span', 'mono', c.fingerprint),
       piece('span', 'what', formatCandidateSummary(c)),
     );
+    const actions = document.createElement('div');
+    actions.className = 'hub-candidate-actions';
+    const autoBtn = document.createElement('button');
+    autoBtn.type = 'button';
+    autoBtn.className = 'small primary';
+    autoBtn.textContent = 'Auto-align';
+    autoBtn.disabled = !canAutoAlign;
+    autoBtn.title = hasLocalTextTrack()
+      ? 'Match this copy using local subtitle profanity timestamps and approved Hub profanity segments'
+      : 'This copy needs a text subtitle track before Jellyfin can auto-align timing';
+    autoBtn.addEventListener('click', () => void autoAlignCandidate(c.fingerprint));
     const useBtn = document.createElement('button');
     useBtn.type = 'button';
     useBtn.className = 'small';
     useBtn.textContent = 'Use this copy';
+    useBtn.disabled = busy;
     useBtn.addEventListener('click', () => {
       const targetInput = $('hubTargetFingerprint');
       const prev = targetInput.value.trim();
-      const switchingCopy = prev !== '' && prev !== c.fingerprint;
+      const switchingCopy = prev !== c.fingerprint;
       targetInput.value = c.fingerprint;
-      if (switchingCopy && feedback) {
+      if (feedback && (switchingCopy || (feedback.boundTarget && feedback.boundTarget !== c.fingerprint))) {
         feedback.offsetMs = null;
+        feedback.boundTarget = null;
         $('hubReferenceFile').value = '';
         $('hubPreviewStatus').textContent = '';
       }
@@ -1046,9 +1118,10 @@ function renderHubCandidates() {
       }
       $('hubCalibrationStatus').textContent = feedback?.offsetMs != null
         ? `Selected ${c.fingerprint} as the reference copy. You can submit this calibration to the Hub now.`
-        : `Selected ${c.fingerprint} as the reference copy. Upload its subtitle file above to measure the timing offset.`;
+        : `Selected ${c.fingerprint} as the reference copy. Click Auto-align or upload its subtitle file below to measure timing.`;
     });
-    row.append(meta, useBtn);
+    actions.append(autoBtn, useBtn);
+    row.append(meta, actions);
     return row;
   }));
 
@@ -1175,14 +1248,57 @@ async function loadHubSegments(view, vote = null) {
 }
 
 function updateCalibration() {
-  $('hubSubmitCalibration').disabled = feedback?.offsetMs == null || feedback.submitting ||
-    !/^osh:[0-9a-f]{16}$/.test($('hubTargetFingerprint').value.trim());
+  const target = $('hubTargetFingerprint').value.trim();
+  const validTarget = /^osh:[0-9a-f]{16}$/.test(target);
+  const targetMismatch = Boolean(feedback?.boundTarget && feedback.boundTarget !== target);
+  $('hubSubmitCalibration').disabled = feedback?.offsetMs == null || feedback.submitting || feedback.aligning ||
+    !validTarget || targetMismatch;
+}
+
+async function autoAlignCandidate(targetFingerprint) {
+  const view = feedback;
+  if (!view || view.aligning || view.submitting || !hasLocalTextTrack()) return;
+  view.aligning = true;
+  view.offsetMs = null;
+  view.boundTarget = null;
+  $('hubTargetFingerprint').value = targetFingerprint;
+  $('hubReferenceFile').value = '';
+  const message = $('hubPreviewStatus');
+  $('hubCalibrationStatus').textContent = '';
+  $('hubLocalTrack').disabled = $('hubReferenceFile').disabled = $('hubTargetFingerprint').disabled = true;
+  updateCalibration();
+  renderHubCandidates();
+  message.textContent = 'Auto-aligning local subtitle cues against approved Hub profanity segments…';
+  try {
+    const body = { targetFingerprint, streamIndex: Number($('hubLocalTrack').value) };
+    const res = await marking(`items/${view.itemId}/hub-align-auto`, { method: 'POST', body });
+    if (view !== feedback) return;
+    if (res.status !== 200) {
+      message.textContent = hubReason(res);
+      return;
+    }
+    view.offsetMs = res.body.offsetMs;
+    view.boundTarget = res.body.targetFingerprint ?? targetFingerprint;
+    message.textContent = formatAlignmentSummary(res.body, true);
+    $('hubCalibrationStatus').textContent = `Ready to submit this calibration for ${view.boundTarget} to the Hub.`;
+  } catch {
+    if (view === feedback) message.textContent = 'Jellyfin could not auto-align this copy right now.';
+  } finally {
+    if (view === feedback) {
+      view.aligning = false;
+      $('hubLocalTrack').disabled = $('hubTargetFingerprint').disabled = false;
+      $('hubReferenceFile').disabled = !hasLocalTextTrack();
+      updateCalibration();
+      renderHubCandidates();
+    }
+  }
 }
 
 async function previewCalibration() {
   const view = feedback;
-  if (!view) return;
+  if (!view || view.aligning || view.submitting) return;
   view.offsetMs = null;
+  view.boundTarget = null;
   updateCalibration();
   const file = $('hubReferenceFile').files[0];
   const message = $('hubPreviewStatus');
@@ -1193,18 +1309,21 @@ async function previewCalibration() {
   message.textContent = 'Comparing subtitles on Jellyfin…';
   try {
     const body = { streamIndex: Number($('hubLocalTrack').value), referenceSubtitleText: await file.text() };
+    const selectedTarget = $('hubTargetFingerprint').value.trim();
+    if (/^osh:[0-9a-f]{16}$/.test(selectedTarget)) body.targetFingerprint = selectedTarget;
     if (view !== feedback) return;
     const res = await marking(`items/${view.itemId}/hub-calibrate-preview`, { method: 'POST', body });
     if (view !== feedback) return;
     if (res.status !== 200) { message.textContent = hubReason(res); return; }
-    const { offsetMs, matchedCues, confidence, spreadMs } = res.body;
-    view.offsetMs = offsetMs;
-    message.textContent = `Local time minus reference time is ${offsetMs} ms. ${matchedCues} cues matched with ${Math.round(confidence * 100)}% confidence and ${spreadMs} ms spread.`;
+    view.offsetMs = res.body.offsetMs;
+    view.boundTarget = body.targetFingerprint ?? null;
+    message.textContent = formatAlignmentSummary(res.body, false);
   } catch {
     if (view === feedback) message.textContent = 'Jellyfin could not compare these subtitles.';
   } finally {
     if (view === feedback) {
-      $('hubLocalTrack').disabled = $('hubReferenceFile').disabled = false;
+      $('hubLocalTrack').disabled = false;
+      $('hubReferenceFile').disabled = !hasLocalTextTrack();
       updateCalibration();
     }
   }
@@ -1217,6 +1336,7 @@ async function submitCalibration() {
   const message = $('hubCalibrationStatus');
   view.submitting = true;
   updateCalibration();
+  renderHubCandidates();
   $('hubLocalTrack').disabled = $('hubReferenceFile').disabled = $('hubTargetFingerprint').disabled = true;
   message.textContent = 'Submitting timing to the Hub…';
   try {
@@ -1224,14 +1344,17 @@ async function submitCalibration() {
     if (view !== feedback) return;
     if (res.status !== 200) { message.textContent = hubReason(res); return; }
     view.offsetMs = null;
+    view.boundTarget = null;
     message.textContent = 'The Hub received the calibration for review.';
   } catch {
     if (view === feedback) message.textContent = 'Could not confirm whether the Hub received the calibration.';
   } finally {
     if (view === feedback) {
       view.submitting = false;
-      $('hubLocalTrack').disabled = $('hubReferenceFile').disabled = $('hubTargetFingerprint').disabled = false;
+      $('hubLocalTrack').disabled = $('hubTargetFingerprint').disabled = false;
+      $('hubReferenceFile').disabled = !hasLocalTextTrack();
       updateCalibration();
+      renderHubCandidates();
     }
   }
 }
@@ -1246,10 +1369,26 @@ $('hubFeedbackDetails').addEventListener('toggle', (e) => {
 $('hubPublishTitleBtn').addEventListener('click', () => void publishTitleStandalone());
 $('hubLinkTitle').addEventListener('change', () => { state.hubLinkTitleTouched = true; });
 $('hubReferenceFile').addEventListener('change', previewCalibration);
-$('hubLocalTrack').addEventListener('change', previewCalibration);
+$('hubLocalTrack').addEventListener('change', () => {
+  if ($('hubReferenceFile').files[0]) {
+    void previewCalibration();
+  } else if (feedback) {
+    feedback.offsetMs = null;
+    feedback.boundTarget = null;
+    $('hubPreviewStatus').textContent = '';
+    $('hubCalibrationStatus').textContent = '';
+    updateCalibration();
+  }
+});
 $('hubTargetFingerprint').addEventListener('input', () => {
-  updateCalibration();
   const active = $('hubTargetFingerprint').value.trim();
+  if (feedback?.boundTarget && active !== feedback.boundTarget) {
+    feedback.offsetMs = null;
+    feedback.boundTarget = null;
+    $('hubPreviewStatus').textContent = '';
+    $('hubCalibrationStatus').textContent = 'Target copy changed. Click Auto-align or upload reference subtitles again.';
+  }
+  updateCalibration();
   for (const el of $('hubCandidatesList').querySelectorAll('li')) {
     el.classList.toggle('selected', el.dataset.fingerprint === active);
   }
@@ -1320,6 +1459,7 @@ async function loadSubtitles(itemId) {
     $('hubLocalTrack').replaceChildren(...textTracks.map((t) => new Option(t.displayTitle, String(t.index), false, t.isDefault)));
     $('hubReferenceFile').disabled = !textTracks.length;
     if (!textTracks.length) $('hubPreviewStatus').textContent = 'This copy needs a text subtitle track to compare timing.';
+    renderHubCandidates();
   }
   if (!tracks.length) {
     sel.replaceChildren(new Option('No subtitle tracks on this file (load .srt / .vtt below)', ''));

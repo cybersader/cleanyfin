@@ -1305,6 +1305,105 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                 keyId => new { value = req.Vote, submitterId = keyId });
         });
 
+    private static JsonArray SerializeTimelineIntervals(IReadOnlyList<TimelineInterval> intervals)
+    {
+        var arr = new JsonArray();
+        foreach (var iv in intervals)
+        {
+            arr.Add(new JsonObject
+            {
+                ["refStartMs"] = iv.RefStartMs,
+                ["refEndMs"] = iv.RefEndMs,
+                ["scalePpm"] = iv.ScalePpm,
+                ["offsetMs"] = iv.OffsetMs,
+                ["anchorCount"] = iv.AnchorCount,
+                ["maxResidualMs"] = iv.MaxResidualMs,
+            });
+        }
+
+        return arr;
+    }
+
+    /// <summary>
+    /// Zero-second-SRT auto-alignment: compares local subtitle profanity cue start times against a target Hub
+    /// release's approved profanity segment start times, caches the bound TimelineMap preview, and returns how many
+    /// approved target segments map cleanly vs. are withheld.
+    /// </summary>
+    [HttpPost("items/{itemId}/hub-align-auto")]
+    public async Task<IActionResult> HubAlignAuto(string itemId) =>
+        await Feedback(itemId, await Body(), async (video, review, apiBase, body) =>
+        {
+            review.Clear();
+            var req = HubFeedback.Read<HubFeedback.AutoAlignRequest>(body);
+            if (req is null || !HubFeedback.IsOsh(req.TargetFingerprint) || req.TargetFingerprint == review.Fingerprint
+                || req.StreamIndex < 0)
+                return Refuse("InvalidCalibration", 400);
+            if (review.DurationMs is <= 0 or > HubShare.MaxDurationMs)
+                return Refuse("UnknownDuration", 409);
+
+            var index = req.StreamIndex ?? SubtitleLoader.ListTracks(video).Where(t => t.IsText)
+                .OrderByDescending(t => t.IsDefault).FirstOrDefault()?.Index;
+            if (index is null) return Refuse("NoLocalSubtitles", 422);
+
+            var loaded = await SubtitleLoader.LoadTextAsync(video, index.Value, subtitleEncoder, HttpContext.RequestAborted);
+            if (loaded.Text is null) return Refuse(loaded.Refusal ?? "SubtitleReadFailed", loaded.StatusCode);
+
+            ImmutableArray<SubtitleCue> cues;
+            try { cues = SubtitleParser.Parse(loaded.Text); }
+            catch (ArgumentException) { return Refuse(MarkingRefusal.LimitExceeded); }
+            catch (FormatException) { return Refuse("InvalidSubtitles", 422); }
+
+            var localReport = ProfanityScanner.Scan(cues, minSeverity: 1, padMs: 0, durationMs: review.DurationMs);
+            var localStarts = localReport.Suggestions.Select(s => s.StartMs).ToArray();
+
+            if (httpClientFactory is null) return Refuse("UpstreamUnavailable", 502);
+            using var client = httpClientFactory.CreateClient(NamedClient.Default);
+            var rows = await HubFeedback.LookupAsync(client, apiBase, req.TargetFingerprint, "", HttpContext.RequestAborted);
+            var durations = rows.Select(s => s.DurationMs).Distinct().ToArray();
+            if (durations.Length != 1) return Refuse("TargetDurationUnknown", 422);
+            long targetDurationMs = durations[0];
+
+            var refProfanityStarts = rows
+                .Where(s => string.Equals(s.Category, "profanity", StringComparison.OrdinalIgnoreCase))
+                .Select(s => s.StartMs)
+                .ToArray();
+            if (refProfanityStarts.Length == 0) return Refuse("NoTargetProfanitySegments", 422);
+
+            var result = SubtitleAlignment.EstimateFromTimestamps(localStarts, refProfanityStarts, review.DurationMs, targetDurationMs);
+            if (result is AlignmentResult.Refused refusal) return Refuse(refusal.Reason.ToString(), 422);
+
+            var match = (AlignmentResult.Matched)result;
+            var map = match.Map!;
+            int mappedCount = 0;
+            int withheldCount = 0;
+            foreach (var seg in rows)
+            {
+                if (map.TryMapSegment(seg.StartMs, seg.EndMs, review.DurationMs, out _, out _))
+                    mappedCount++;
+                else
+                    withheldCount++;
+            }
+
+            var protocol = map.IsPureV1ConstantOffset(review.DurationMs, targetDurationMs, out _) ? "v1" : "v2";
+            review.Remember(new HubFeedback.PreviewRecord(req.TargetFingerprint, targetDurationMs, match, map));
+
+            return Json(new JsonObject
+            {
+                ["matched"] = true,
+                ["targetFingerprint"] = req.TargetFingerprint,
+                ["method"] = map.Method,
+                ["scalePpm"] = match.ScalePpm,
+                ["offsetMs"] = match.OffsetMs,
+                ["intervals"] = SerializeTimelineIntervals(map.Intervals),
+                ["matchedCues"] = match.MatchedCues,
+                ["confidence"] = match.Confidence,
+                ["spreadMs"] = match.SpreadMs,
+                ["mappedSegmentCount"] = mappedCount,
+                ["withheldSegmentCount"] = withheldCount,
+                ["protocol"] = protocol,
+            });
+        });
+
     [HttpPost("items/{itemId}/hub-calibrate-preview")]
     public async Task<IActionResult> HubCalibratePreview(string itemId) =>
         await Feedback(itemId, await Body(SubtitleParser.MaxBytes + 4096), async (video, review, _, body) =>
@@ -1312,6 +1411,8 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             review.Clear();
             var req = HubFeedback.Read<HubFeedback.Preview>(body);
             if (req is null || req.StreamIndex < 0) return Refuse("InvalidPreview", 400);
+            if (req.TargetFingerprint is not null && (!HubFeedback.IsOsh(req.TargetFingerprint) || req.TargetFingerprint == review.Fingerprint))
+                return Refuse("InvalidPreview", 400);
             if (Encoding.UTF8.GetByteCount(req.ReferenceSubtitleText) > SubtitleParser.MaxBytes)
                 return Refuse(MarkingRefusal.LimitExceeded);
             var index = req.StreamIndex ?? SubtitleLoader.ListTracks(video).Where(t => t.IsText)
@@ -1320,16 +1421,30 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             var loaded = await SubtitleLoader.LoadTextAsync(video, index.Value, subtitleEncoder, HttpContext.RequestAborted);
             if (loaded.Text is null) return Refuse(loaded.Refusal ?? "SubtitleReadFailed", loaded.StatusCode);
             AlignmentResult result;
-            try { result = SubtitleAlignment.Estimate(loaded.Text, req.ReferenceSubtitleText, review.DurationMs); }
+            try { result = SubtitleAlignment.Estimate(loaded.Text, req.ReferenceSubtitleText, review.DurationMs > 0 ? review.DurationMs : null); }
             catch (ArgumentException) { return Refuse(MarkingRefusal.LimitExceeded); }
             catch (FormatException) { return Refuse("InvalidSubtitles", 422); }
             if (result is AlignmentResult.Refused refusal) return Refuse(refusal.Reason.ToString(), 422);
             var match = (AlignmentResult.Matched)result;
-            review.Remember(match);
+            var map = match.Map!;
+            review.Remember(new HubFeedback.PreviewRecord(req.TargetFingerprint, null, match, map));
+            var protocol = map.Intervals.Count == 1
+                && map.Intervals[0].ScalePpm == TimelineMap.ScaleUnityPpm
+                && map.Intervals[0].RefStartMs == 0
+                && Math.Abs(map.Intervals[0].OffsetMs) <= TimelineMap.V1MaxOffsetMs
+                ? "v1"
+                : "v2";
             return Json(new JsonObject
             {
-                ["offsetMs"] = match.OffsetMs, ["confidence"] = match.Confidence, ["matchedCues"] = match.MatchedCues,
-                ["spreadMs"] = match.SpreadMs, ["driftMsPerHour"] = match.DriftMsPerHour,
+                ["offsetMs"] = match.OffsetMs,
+                ["confidence"] = match.Confidence,
+                ["matchedCues"] = match.MatchedCues,
+                ["spreadMs"] = match.SpreadMs,
+                ["driftMsPerHour"] = match.DriftMsPerHour,
+                ["scalePpm"] = match.ScalePpm,
+                ["intervals"] = SerializeTimelineIntervals(map.Intervals),
+                ["method"] = map.Method,
+                ["protocol"] = protocol,
             });
         });
 
@@ -1339,25 +1454,84 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         {
             var req = HubFeedback.Read<HubFeedback.Calibration>(body);
             if (req is null || !HubFeedback.IsOsh(req.TargetFingerprint) || req.TargetFingerprint == review.Fingerprint
-                || req.OffsetMs is < -SubtitleAlignment.MaxOffsetMs or > SubtitleAlignment.MaxOffsetMs || req.Note?.Length > 256)
+                || req.OffsetMs is < -TimelineMap.MaxOffsetMs or > TimelineMap.MaxOffsetMs || req.Note?.Length > 256)
                 return Refuse("InvalidCalibration", 400);
             if (!HubFeedback.IsOsh(review.Fingerprint)) return Refuse("MoviehashUnavailable", 409);
             if (review.DurationMs is <= 0 or > HubShare.MaxDurationMs) return Refuse("UnknownDuration", 409);
-            if (review.LastMatch is not { } match || match.OffsetMs != req.OffsetMs) return Refuse("PreviewRequired", 409);
+            if (review.LastPreview is not { } preview || preview.Match.OffsetMs != req.OffsetMs)
+                return Refuse("PreviewRequired", 409);
+            if (preview.TargetFingerprint is not null
+                && !string.Equals(preview.TargetFingerprint, req.TargetFingerprint, StringComparison.Ordinal))
+                return Refuse("PreviewRequired", 409);
             if (httpClientFactory is null) return Refuse("UpstreamUnavailable", 502);
             using var client = httpClientFactory.CreateClient(NamedClient.Default);
             // A subtitle's last cue is not the runtime. Use only consistent, approved target metadata.
             var rows = await HubFeedback.LookupAsync(client, apiBase, req.TargetFingerprint, "", HttpContext.RequestAborted);
             var durations = rows.Select(s => s.DurationMs).Distinct().ToArray();
             if (durations.Length != 1) return Refuse("TargetDurationUnknown", 409);
-            if (Math.Abs(durations[0] - review.DurationMs) > SubtitleAlignment.MaxOffsetMs)
+            long targetDurationMs = durations[0];
+            if (Math.Abs(targetDurationMs - review.DurationMs) > TimelineMap.MaxDurationDeltaMs)
                 return Refuse("SpeedOrCutMismatch", 422);
-            return await SignedFeedback(client, apiBase, review.User, "/api/v1/calibrations", keyId => new
+
+            TimelineMap finalMap = preview.Map;
+            if (preview.TargetDurationMs is null && preview.Map.Intervals.Count == 1)
             {
-                sourceFingerprint = review.Fingerprint, sourceDurationMs = review.DurationMs,
-                targetFingerprint = req.TargetFingerprint, targetDurationMs = durations[0], offsetMs = match.OffsetMs,
-                anchorCount = Math.Min(match.MatchedCues, 1000), submitterId = keyId,
-            });
+                var iv = preview.Map.Intervals[0];
+                if (!TimelineMap.TryClampInterval(0, targetDurationMs, iv.ScalePpm, iv.OffsetMs, review.DurationMs, targetDurationMs, out long refStart, out long refEnd))
+                    return Refuse("SpeedOrCutMismatch", 422);
+                finalMap = new TimelineMap(
+                    [iv with { RefStartMs = refStart, RefEndMs = refEnd }],
+                    preview.Map.Method);
+            }
+
+            if (!finalMap.Validate(review.DurationMs, targetDurationMs))
+                return Refuse("SpeedOrCutMismatch", 422);
+
+            if (finalMap.IsPureV1ConstantOffset(review.DurationMs, targetDurationMs, out long v1Offset))
+            {
+                return await SignedFeedback(client, apiBase, review.User, HubRequestSigning.CalibrationsPath, keyId => new
+                {
+                    sourceFingerprint = review.Fingerprint,
+                    sourceDurationMs = review.DurationMs,
+                    targetFingerprint = req.TargetFingerprint,
+                    targetDurationMs,
+                    offsetMs = v1Offset,
+                    anchorCount = Math.Min(preview.Match.MatchedCues, TimelineMap.MaxAnchorsPerInterval),
+                    submitterId = keyId,
+                });
+            }
+
+            HubSigningKey? key;
+            try { key = signingKeys?.For(review.User); }
+            catch (Exception) { key = null; }
+            if (key is null) return Refuse("SigningKeyUnavailable", 500);
+
+            int status = await HubFeedback.SubmitCalibrationV2Async(
+                client,
+                apiBase,
+                key,
+                new
+                {
+                    sourceFingerprint = review.Fingerprint,
+                    targetFingerprint = req.TargetFingerprint,
+                    sourceDurationMs = review.DurationMs,
+                    targetDurationMs,
+                    method = finalMap.Method,
+                    intervals = finalMap.Intervals.Select(iv => new
+                    {
+                        refStartMs = iv.RefStartMs,
+                        refEndMs = iv.RefEndMs,
+                        scalePpm = iv.ScalePpm,
+                        offsetMs = iv.OffsetMs,
+                        anchorCount = iv.AnchorCount,
+                        maxResidualMs = iv.MaxResidualMs,
+                    }).ToArray(),
+                    submitterId = key.KeyId,
+                },
+                ClockOverride?.Invoke() ?? DateTimeOffset.UtcNow,
+                NonceOverride?.Invoke() ?? HubRequestSigning.NewNonce(),
+                HttpContext.RequestAborted);
+            return Json(new JsonObject { ["hubStatus"] = status });
         });
 
     /// <summary>

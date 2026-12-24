@@ -59,6 +59,12 @@ internal static class HubRequestSigning
     /// <summary>The hub route release title links are submitted to.</summary>
     internal const string ReleasesTitlePath = "/api/v1/releases/title";
 
+    /// <summary>The hub route v1 constant-offset calibrations are submitted to.</summary>
+    internal const string CalibrationsPath = "/api/v1/calibrations";
+
+    /// <summary>The hub route v2 timeline calibrations are submitted to.</summary>
+    internal const string CalibrationsV2Path = "/api/v1/calibrations/v2";
+
     /// <summary><c>ed25519:</c> and the first 32 hex characters (128 bits) of SHA-256 of the raw public key.</summary>
     internal static string KeyId(ReadOnlySpan<byte> publicKey) =>
         KeyIdPrefix + Convert.ToHexString(SHA256.HashData(publicKey), 0, 16).ToLowerInvariant();

@@ -625,11 +625,14 @@ public sealed class HubCatalogTests : IDisposable
         Assert.Contains("contributor key ID", html, StringComparison.Ordinal);
 
         Assert.Contains("hub-candidates", js, StringComparison.Ordinal);
+        Assert.Contains("hub-align-auto", js, StringComparison.Ordinal);
         Assert.Contains("publish-title", js, StringComparison.Ordinal);
+        Assert.Contains("Auto-align", js, StringComparison.Ordinal);
         Assert.Contains("Use this copy", js, StringComparison.Ordinal);
         Assert.DoesNotContain("if (showLinkTitle && !state.hubLinkTitleTouched) linkBox.checked = true", js, StringComparison.Ordinal);
         Assert.Contains("const wantsLinkTitle = Boolean(", js, StringComparison.Ordinal);
         Assert.Contains("#hubCandidatesList", css, StringComparison.Ordinal);
+        Assert.Contains(".hub-candidate-actions", css, StringComparison.Ordinal);
 
         foreach (var text in new[] { html, js, css })
         {

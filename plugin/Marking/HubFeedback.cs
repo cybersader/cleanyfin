@@ -17,8 +17,14 @@ namespace Jellyfin.Plugin.Cleanyfin.Marking;
 internal static class HubFeedback
 {
     internal sealed record VoteRequest(string SegmentId, int Vote);
-    internal sealed record Preview(string ReferenceSubtitleText, int? StreamIndex = null);
+    internal sealed record Preview(string ReferenceSubtitleText, int? StreamIndex = null, string? TargetFingerprint = null);
+    internal sealed record AutoAlignRequest(string TargetFingerprint, int? StreamIndex = null);
     internal sealed record Calibration(string TargetFingerprint, long OffsetMs, string? Note = null);
+    internal sealed record PreviewRecord(
+        string? TargetFingerprint,
+        long? TargetDurationMs,
+        AlignmentResult.Matched Match,
+        TimelineMap Map);
     internal sealed record PublishTitleResult(string Scheme, string Id, string Status, int HubStatus);
     internal sealed record Segment(string Id, long StartMs, long EndMs, string Category, string Action,
         int Votes, string[]? EndorsedBy, bool CuratorLocked, long DurationMs, string Status, string Fingerprint);
@@ -69,15 +75,15 @@ internal static class HubFeedback
         && value.AsSpan(4).IndexOfAnyExcept("0123456789abcdef") < 0;
     internal static bool IsSegmentId(string? value) => value is { Length: 32 } && value.All(char.IsAsciiHexDigitLower);
 
-    // The Hub requires a real anchor count. Keep only recent timing results, never the uploaded file, and
-    // recheck the current user, item and moviehash at submission instead of trusting a browser-supplied count.
+    // The Hub requires real anchor evidence. Keep only recent timing results, never the uploaded file, and
+    // recheck the current user, item, moviehash, and bound target fingerprint at submission.
     private static readonly MemoryCache Previews = new(new MemoryCacheOptions { SizeLimit = 128 });
     internal readonly record struct Review(Guid User, Guid Item, string Fingerprint, long DurationMs)
     {
         internal void Clear() => Previews.Remove(this);
-        internal void Remember(AlignmentResult.Matched match) => Previews.Set(this, match,
+        internal void Remember(PreviewRecord preview) => Previews.Set(this, preview,
             new MemoryCacheEntryOptions().SetSize(1).SetAbsoluteExpiration(TimeSpan.FromMinutes(15)));
-        internal AlignmentResult.Matched? LastMatch => Previews.Get<AlignmentResult.Matched>(this);
+        internal PreviewRecord? LastPreview => Previews.Get<PreviewRecord>(this);
     }
 
     internal sealed class Failure(string reason, int status = 502) : Exception(reason)
@@ -153,6 +159,26 @@ internal static class HubFeedback
 
         var linkStatus = status == 200 ? "deduplicated" : "submitted";
         return new PublishTitleResult(scheme, externalId, linkStatus, status);
+    }
+
+    internal static async Task<int> SubmitCalibrationV2Async(
+        HttpClient client,
+        string apiBase,
+        HubSigningKey key,
+        object metadata,
+        DateTimeOffset now,
+        string nonce,
+        CancellationToken ct)
+    {
+        try
+        {
+            return await PostAsync(client, apiBase, key, HubRequestSigning.CalibrationsV2Path, metadata, now, nonce, ct)
+                .ConfigureAwait(false);
+        }
+        catch (Failure f) when (f.Message == "HubNotFound")
+        {
+            throw new Failure("HubDoesNotSupportV2Calibration", 404);
+        }
     }
 
     // Never relay upstream bodies or turn an upstream 401 into a Jellyfin sign-out.

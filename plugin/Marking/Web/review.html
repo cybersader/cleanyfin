@@ -193,7 +193,7 @@
           </div>
           <div class="sub-results">
             <h3>Match timing across copies</h3>
-            <p class="hint">Choose subtitles in the same language. Jellyfin compares them locally. Neither subtitle file goes to the Hub.</p>
+            <p class="hint">Click Auto-align on a Hub copy above to match timing from this copy's subtitle track without uploading a second file, or upload reference subtitles in the same language to compare locally. Neither subtitle file leaves Jellyfin.</p>
             <label>Subtitle track on this copy <select id="hubLocalTrack"></select></label>
             <label>Subtitles from the reference copy (.srt or .vtt, up to 2 MiB)
               <input id="hubReferenceFile" type="file" accept=".srt,.vtt,text/vtt,application/x-subrip" disabled />
@@ -202,7 +202,7 @@
             <label>Reference copy fingerprint
               <input id="hubTargetFingerprint" type="text" placeholder="osh:0123456789abcdef" maxlength="20" autocomplete="off" spellcheck="false" />
             </label>
-            <p class="hint">Submitting shares both fingerprints, runtimes, the offset and match count under your Hub key. Check that the fingerprint belongs to the copy that supplied the reference subtitles.</p>
+            <p class="hint">Submitting shares both fingerprints, runtimes, and the measured timing map under your Hub key. Check that the fingerprint belongs to the copy you aligned against.</p>
             <button id="hubSubmitCalibration" type="button" disabled>Submit calibration to Hub</button>
             <p id="hubCalibrationStatus" class="status" role="status"></p>
           </div>
