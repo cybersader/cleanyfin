@@ -57,6 +57,7 @@ internal sealed class HubCatalog
     internal const string SchemeTmdbMovie = "tmdb_movie";
     internal const string SchemeImdb = "imdb";
     internal static readonly TimeSpan DefaultRefreshInterval = TimeSpan.FromMinutes(15);
+    internal static readonly TimeSpan DefaultFailureCooldown = TimeSpan.FromMinutes(1);
 
     private const int MaxCacheKeys = 32;
 
@@ -68,21 +69,25 @@ internal sealed class HubCatalog
 
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _refreshInterval;
+    private readonly TimeSpan _failureCooldown;
     private readonly ConcurrentDictionary<string, CacheSlot> _cache = new(StringComparer.Ordinal);
 
     /// <summary>Per-mirror HTTP timeout (overridable in tests for prompt timeout failover checks).</summary>
     internal TimeSpan PerMirrorTimeout { get; set; } = TimeSpan.FromSeconds(10);
 
-    internal HubCatalog(TimeProvider? timeProvider = null, TimeSpan? refreshInterval = null)
+    internal HubCatalog(TimeProvider? timeProvider = null, TimeSpan? refreshInterval = null, TimeSpan? failureCooldown = null)
     {
         _timeProvider = timeProvider ?? TimeProvider.System;
         _refreshInterval = refreshInterval ?? DefaultRefreshInterval;
+        _failureCooldown = failureCooldown ?? DefaultFailureCooldown;
     }
 
     private sealed class CacheSlot
     {
         internal readonly SemaphoreSlim Gate = new(1, 1);
         internal CatalogSnapshot? Snapshot;
+        internal DateTimeOffset? LastFailedAt;
+        internal HubFeedback.Failure? LastFailure;
     }
 
     /// <summary>
@@ -281,7 +286,19 @@ internal sealed class HubCatalog
                 return current;
             }
 
+            if (!forceRefresh && IsInFailureCooldown(slot.LastFailedAt, now))
+            {
+                if (current is { Supported: true })
+                {
+                    return current;
+                }
+
+                throw slot.LastFailure ?? new HubFeedback.Failure("UpstreamUnavailable", 502);
+            }
+
             string? etag = current is { Supported: true, ETag.Length: > 0 } ? current.ETag : null;
+            bool primaryNotSupported = false;
+            HubFeedback.Failure? clientFailure = null;
 
             for (int i = 0; i < normalized.Length; i++)
             {
@@ -290,29 +307,51 @@ internal sealed class HubCatalog
                 var attempt = await TryFetchMirrorAsync(client, apiBase, etag, current, now, cancellationToken).ConfigureAwait(false);
                 if (attempt.Outcome == MirrorOutcome.Success)
                 {
+                    slot.LastFailedAt = null;
+                    slot.LastFailure = null;
                     slot.Snapshot = attempt.Snapshot!;
                     return attempt.Snapshot!;
                 }
 
                 if (attempt.Outcome == MirrorOutcome.NotSupported)
                 {
-                    var unsupported = CatalogSnapshot.Unsupported(now);
-                    slot.Snapshot = unsupported;
-                    return unsupported;
+                    // Only trust "catalog not supported" from the primary Hub; an older fallback mirror returning 404
+                    // during a brief primary outage must never wipe a valid cached catalog.
+                    if (i == 0)
+                    {
+                        primaryNotSupported = true;
+                        break;
+                    }
+
+                    continue;
                 }
 
                 if (attempt.Outcome == MirrorOutcome.ClientFailure)
                 {
-                    throw attempt.Failure!;
+                    clientFailure ??= attempt.Failure;
+                    break;
                 }
             }
+
+            if (primaryNotSupported)
+            {
+                slot.LastFailedAt = null;
+                slot.LastFailure = null;
+                var unsupported = CatalogSnapshot.Unsupported(now);
+                slot.Snapshot = unsupported;
+                return unsupported;
+            }
+
+            var failure = clientFailure ?? new HubFeedback.Failure("UpstreamUnavailable", 502);
+            slot.LastFailedAt = now;
+            slot.LastFailure = failure;
 
             if (current is { Supported: true } && !forceRefresh)
             {
                 return current;
             }
 
-            throw new HubFeedback.Failure("UpstreamUnavailable", 502);
+            throw failure;
         }
         finally
         {
@@ -324,6 +363,17 @@ internal sealed class HubCatalog
     {
         var age = now - snapshot.FetchedAt;
         return age >= TimeSpan.Zero && age < _refreshInterval;
+    }
+
+    private bool IsInFailureCooldown(DateTimeOffset? lastFailedAt, DateTimeOffset now)
+    {
+        if (lastFailedAt is not { } failed || _failureCooldown <= TimeSpan.Zero)
+        {
+            return false;
+        }
+
+        var age = now - failed;
+        return age >= TimeSpan.Zero && age < _failureCooldown;
     }
 
     private enum MirrorOutcome

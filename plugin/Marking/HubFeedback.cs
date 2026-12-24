@@ -168,6 +168,7 @@ internal static class HubFeedback
             405 => new Failure("HubReadOnly", 409),
             409 => new Failure("HubConflict", 409),
             429 => new Failure("HubRateLimited", 429),
+            451 => new Failure("TakedownBlocked", 451),
             507 => new Failure("HubStorageFull", 503),
             _ => new Failure("UpstreamUnavailable"),
         };

@@ -581,6 +581,7 @@ public sealed class HubCatalogTests : IDisposable
     [InlineData(HttpStatusCode.MethodNotAllowed, 409, "HubReadOnly")]
     [InlineData(HttpStatusCode.Forbidden, 502, "HubForbidden")]
     [InlineData(HttpStatusCode.TooManyRequests, 429, "HubRateLimited")]
+    [InlineData(HttpStatusCode.UnavailableForLegalReasons, 451, "TakedownBlocked")]
     public async Task PublishTitleMapsUpstreamErrorsCleanlyWithoutRelayingRawBodies(
         HttpStatusCode upstreamStatus, int expectedStatus, string expectedRefusal)
     {
@@ -621,10 +622,13 @@ public sealed class HubCatalogTests : IDisposable
         Assert.Contains("id=\"hubPublishTitleBtn\"", html, StringComparison.Ordinal);
         Assert.Contains("id=\"hubLinkTitleWrap\"", html, StringComparison.Ordinal);
         Assert.Contains("id=\"hubLinkTitle\"", html, StringComparison.Ordinal);
+        Assert.Contains("contributor key ID", html, StringComparison.Ordinal);
 
         Assert.Contains("hub-candidates", js, StringComparison.Ordinal);
         Assert.Contains("publish-title", js, StringComparison.Ordinal);
         Assert.Contains("Use this copy", js, StringComparison.Ordinal);
+        Assert.DoesNotContain("if (showLinkTitle && !state.hubLinkTitleTouched) linkBox.checked = true", js, StringComparison.Ordinal);
+        Assert.Contains("const wantsLinkTitle = Boolean(", js, StringComparison.Ordinal);
         Assert.Contains("#hubCandidatesList", css, StringComparison.Ordinal);
 
         foreach (var text in new[] { html, js, css })
@@ -633,5 +637,107 @@ public sealed class HubCatalogTests : IDisposable
             Assert.DoesNotContain('\u2022', text);
             Assert.DoesNotContain('\u2219', text);
         }
+    }
+
+    [Fact]
+    public async Task PrimaryOutageWithOlderMirror404KeepsCachedCatalogAndAppliesFailureCooldown()
+    {
+        var clock = new MutableTimeProvider(DateTimeOffset.Parse("2026-12-23T20:00:00Z"));
+        var catalog = new HubCatalog(clock, TimeSpan.FromMinutes(15), TimeSpan.FromMinutes(1));
+        var catalogJson = """
+            {"generatedAtUnix":1700000000,"count":1,"releases":[
+              {"fingerprint":"osh:aaaaaaaaaaaaaaaa","durationMs":7200000,"segmentCount":5,"categories":{"profanity":5},
+               "externalIds":[{"scheme":"tmdb_movie","id":"550"}]}
+            ]}
+            """;
+
+        bool primaryDown = false;
+        int primaryCalls = 0;
+        int mirrorCalls = 0;
+        var handler = new AsyncHandler((req, _) =>
+        {
+            if (req.RequestUri!.AbsoluteUri.StartsWith(PrimaryHub, StringComparison.Ordinal))
+            {
+                primaryCalls++;
+                if (primaryDown)
+                {
+                    return Task.FromResult(RecordingHandler.Reply(HttpStatusCode.BadGateway, "upstream error"));
+                }
+
+                var ok = RecordingHandler.Reply(HttpStatusCode.OK, catalogJson);
+                ok.Headers.TryAddWithoutValidation("ETag", "\"etag-1\"");
+                return Task.FromResult(ok);
+            }
+
+            mirrorCalls++;
+            return Task.FromResult(RecordingHandler.Reply(HttpStatusCode.NotFound, "legacy mirror"));
+        });
+        using var client = new HttpClient(handler);
+        var bases = new[] { PrimaryHub, MirrorHub };
+
+        var first = await catalog.GetAsync(client, bases, CancellationToken.None);
+        Assert.True(first.Supported);
+        Assert.Single(first.Releases);
+        Assert.Equal(1, primaryCalls);
+        Assert.Equal(0, mirrorCalls);
+
+        // Expire cache, take primary down (502), older fallback mirror returns 404.
+        // Must KEEP the valid cached catalog (never overwrite with Supported=false).
+        clock.UtcNow += TimeSpan.FromMinutes(20);
+        primaryDown = true;
+        var duringOutage = await catalog.GetAsync(client, bases, CancellationToken.None);
+        Assert.True(duringOutage.Supported);
+        Assert.Single(duringOutage.Releases);
+        Assert.Equal(2, primaryCalls);
+        Assert.Equal(1, mirrorCalls);
+
+        // Within failure cooldown (30s later), callers return cached catalog immediately without hitting network.
+        clock.UtcNow += TimeSpan.FromSeconds(30);
+        var cooled = await catalog.GetAsync(client, bases, CancellationToken.None);
+        Assert.True(cooled.Supported);
+        Assert.Equal(2, primaryCalls);
+        Assert.Equal(1, mirrorCalls);
+
+        // After failure cooldown (61s total) and primary recovery, refresh succeeds cleanly.
+        primaryDown = false;
+        clock.UtcNow += TimeSpan.FromSeconds(31);
+        var recovered = await catalog.GetAsync(client, bases, CancellationToken.None);
+        Assert.True(recovered.Supported);
+        Assert.Equal(3, primaryCalls);
+    }
+
+    [Fact]
+    public async Task PublishTitleReportsPartialSuccessWhenSecondExternalIdFails()
+    {
+        var mediaPath = NewTempMediaFile(9);
+        var movie = new Movie
+        {
+            Id = Guid.NewGuid(),
+            Path = mediaPath,
+            RunTimeTicks = LocalRuntimeMs * TimeSpan.TicksPerMillisecond,
+            ProviderIds = new Dictionary<string, string> { ["Tmdb"] = "550", ["Imdb"] = "tt0137523" },
+        };
+
+        int n = 0;
+        var handler = new AsyncHandler((_, _) =>
+        {
+            n++;
+            return Task.FromResult(n == 1
+                ? RecordingHandler.Reply(HttpStatusCode.Created, """{"status":"pending"}""")
+                : RecordingHandler.Reply(HttpStatusCode.TooManyRequests, """{"error":"slow down"}"""));
+        });
+        int nonceCounter = 0;
+        var ctrl = CreateController(movie, handler, PrimaryHub, Roles.Reviewer, nonce: () => $"pnonce00000000000000{++nonceCounter}");
+        var res = await Results.Run(await ctrl.PublishTitle(movie.Id.ToString("N")), ctrl.HttpContext);
+
+        Assert.Equal(200, res.Status);
+        using var doc = JsonDocument.Parse(res.Body);
+        var root = doc.RootElement;
+        Assert.Equal(1, root.GetProperty("submitted").GetInt32());
+        Assert.Equal(0, root.GetProperty("deduplicated").GetInt32());
+        Assert.Equal(1, root.GetProperty("failed").GetInt32());
+        Assert.Equal("HubRateLimited", root.GetProperty("failedReason").GetString());
+        Assert.Equal("submitted", root.GetProperty("links")[0].GetProperty("status").GetString());
+        Assert.Equal("failed", root.GetProperty("links")[1].GetProperty("status").GetString());
     }
 }

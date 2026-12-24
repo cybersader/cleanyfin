@@ -1217,39 +1217,63 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             using var client = httpClientFactory.CreateClient(NamedClient.Default);
             int submitted = 0;
             int deduplicated = 0;
+            int failed = 0;
+            HubFeedback.Failure? firstFailure = null;
             var links = new JsonArray();
             foreach (var ext in localIds)
             {
-                var res = await HubFeedback.PublishTitleAsync(
-                    client,
-                    apiBase,
-                    key,
-                    review.Fingerprint,
-                    ext.Scheme,
-                    ext.Id,
-                    review.DurationMs,
-                    ClockOverride?.Invoke() ?? DateTimeOffset.UtcNow,
-                    NonceOverride?.Invoke() ?? HubRequestSigning.NewNonce(),
-                    HttpContext.RequestAborted).ConfigureAwait(false);
-                if (res.Status == "deduplicated")
-                    deduplicated++;
-                else
-                    submitted++;
-                links.Add(new JsonObject
+                try
                 {
-                    ["scheme"] = res.Scheme,
-                    ["id"] = res.Id,
-                    ["status"] = res.Status,
-                });
+                    var res = await HubFeedback.PublishTitleAsync(
+                        client,
+                        apiBase,
+                        key,
+                        review.Fingerprint,
+                        ext.Scheme,
+                        ext.Id,
+                        review.DurationMs,
+                        ClockOverride?.Invoke() ?? DateTimeOffset.UtcNow,
+                        NonceOverride?.Invoke() ?? HubRequestSigning.NewNonce(),
+                        HttpContext.RequestAborted).ConfigureAwait(false);
+                    if (res.Status == "deduplicated")
+                        deduplicated++;
+                    else
+                        submitted++;
+                    links.Add(new JsonObject
+                    {
+                        ["scheme"] = res.Scheme,
+                        ["id"] = res.Id,
+                        ["status"] = res.Status,
+                    });
+                }
+                catch (HubFeedback.Failure ex)
+                {
+                    failed++;
+                    firstFailure ??= ex;
+                    links.Add(new JsonObject
+                    {
+                        ["scheme"] = ext.Scheme,
+                        ["id"] = ext.Id,
+                        ["status"] = "failed",
+                        ["reason"] = ex.Message,
+                    });
+                }
             }
 
-            return Json(new JsonObject
+            if (submitted == 0 && deduplicated == 0 && firstFailure is not null)
+                return Refuse(firstFailure.Message, firstFailure.Status);
+
+            var payload = new JsonObject
             {
                 ["fingerprint"] = review.Fingerprint,
                 ["submitted"] = submitted,
                 ["deduplicated"] = deduplicated,
+                ["failed"] = failed,
                 ["links"] = links,
-            });
+            };
+            if (firstFailure is not null)
+                payload["failedReason"] = firstFailure.Message;
+            return Json(payload);
         });
 
     private async Task<IActionResult> SignedFeedback(HttpClient client, string apiBase, Guid user, string path,

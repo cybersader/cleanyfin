@@ -819,7 +819,7 @@ function updateHubShareActions() {
   );
   if (linkWrap) linkWrap.hidden = !showLinkTitle;
   if (linkBox) {
-    if (showLinkTitle && !state.hubLinkTitleTouched) linkBox.checked = true;
+    if (!showLinkTitle) linkBox.checked = false;
     linkBox.disabled = state.hubSharing;
   }
   if (!isReviewer) {
@@ -852,11 +852,17 @@ async function shareToHub() {
   const itemId = state.itemId;
   const { shareable } = acceptedMarksSplit();
   if (state.hubSharing || !itemId || !state.me?.hubConfigured || shareable.length === 0 || !$('hubCc0Confirm').checked) return;
+  // Snapshot the reviewer's opt-in choice before confirmation and network I/O so late catalog responses cannot toggle it.
+  const wantsLinkTitle = Boolean(!$('hubLinkTitleWrap')?.hidden && $('hubLinkTitle')?.checked);
   const keyNote = state.me.hubKeyId ? ` under ${state.me.hubKeyId}` : '';
   const title = state.detail?.item?.name ?? 'this title';
+  const linkConfirmNote = wantsLinkTitle
+    ? ' This will also link this copy\'s public TMDB or IMDb ID under your Hub contributor key ID (visible in public Hub dumps) so other households with a different rip can find these marks.'
+    : '';
   if (!window.confirm(
     `Permanently dedicate ${shareable.length} accepted metadata-only mark(s) for "${title}" to the public domain under CC0-1.0 and share them to the configured Cleanyfin hub${keyNote}? ` +
-    'Marks already on the hub are skipped automatically; new marks land pending until a hub moderator approves them. Household custom labels and external imports are never sent.')) return;
+    'Marks already on the hub are skipped automatically; new marks land pending until a hub moderator approves them. Household custom labels and external imports are never sent.' +
+    linkConfirmNote)) return;
   state.hubSharing = true;
   updateHubShareActions();
   status(`Signing and sharing ${shareable.length} mark(s) to hub…`, 'proposed');
@@ -887,20 +893,20 @@ async function shareToHub() {
     if (skipped > 0) parts.push(`${skipped} skipped (outside hub bounds)`);
     if (failed > 0) parts.push(rejectionSummary ? `${failed} failed (${rejectionSummary})` : `${failed} failed`);
     if (reasonText) parts.push(`stopped: ${reasonText}`);
-    const wantsLinkTitle = Boolean(
-      (submitted + alreadyShared) > 0 &&
-      !$('hubLinkTitleWrap')?.hidden &&
-      $('hubLinkTitle')?.checked
-    );
     let titleNote = '';
-    if (wantsLinkTitle) {
+    if (wantsLinkTitle && (submitted + alreadyShared) > 0) {
       try {
         const linked = await marking(`items/${itemId}/publish-title`, { method: 'POST', body: {} });
         if (state.itemId !== itemId) return;
         if (linked.status === 200) {
-          titleNote = linked.body?.submitted > 0
-            ? ' Linked public movie ID on the Hub.'
-            : ' Public movie ID was already linked on the Hub.';
+          const { submitted: lSub = 0, deduplicated: lDedup = 0, failed: lFail = 0, failedReason } = linked.body ?? {};
+          if (lFail > 0) {
+            titleNote = ` Linked ${lSub + lDedup} public movie ID(s), though ${lFail} failed (${hubReason({ refusal: failedReason })}).`;
+          } else {
+            titleNote = lSub > 0
+              ? ' Linked public movie ID on the Hub.'
+              : ' Public movie ID was already linked on the Hub.';
+          }
           $('hubPublishTitleStatus').textContent = titleNote.trim();
         } else {
           titleNote = ` Marks were saved, though linking the public movie ID failed (${hubReason(linked)}).`;
@@ -910,7 +916,10 @@ async function shareToHub() {
         titleNote = ' Marks were saved, though linking the public movie ID could not be completed.';
       }
     }
-    if (!failed && !stoppedReason) $('hubCc0Confirm').checked = false;
+    if (!failed && !stoppedReason) {
+      $('hubCc0Confirm').checked = false;
+      if ($('hubLinkTitle')) $('hubLinkTitle').checked = false;
+    }
     status(`${parts.join('; ')}.${titleNote}`, failed > 0 || stoppedReason ? 'refused' : 'published');
   } finally {
     state.hubSharing = false;
@@ -960,6 +969,7 @@ function hubReason(res) {
     InvalidCalibration: 'Use a different copy’s fingerprint in the format osh:0123456789abcdef.',
     LimitExceeded: 'Choose a smaller subtitle file. The upload limit is 2 MiB.',
     HubDoesNotSupportCatalog: 'This Hub does not support release catalog title links yet.',
+    TakedownBlocked: 'The Hub permanently removed this release and blocked resubmitting links for it.',
     HubRateLimited: 'The Hub is limiting requests. Try again later.',
     HubReadOnly: 'This Hub does not accept changes.',
     HubForbidden: 'Your Hub key is not permitted to perform this action.',
@@ -1021,7 +1031,15 @@ function renderHubCandidates() {
     useBtn.className = 'small';
     useBtn.textContent = 'Use this copy';
     useBtn.addEventListener('click', () => {
-      $('hubTargetFingerprint').value = c.fingerprint;
+      const targetInput = $('hubTargetFingerprint');
+      const prev = targetInput.value.trim();
+      const switchingCopy = prev !== '' && prev !== c.fingerprint;
+      targetInput.value = c.fingerprint;
+      if (switchingCopy && feedback) {
+        feedback.offsetMs = null;
+        $('hubReferenceFile').value = '';
+        $('hubPreviewStatus').textContent = '';
+      }
       updateCalibration();
       for (const el of list.querySelectorAll('li')) {
         el.classList.toggle('selected', el.dataset.fingerprint === c.fingerprint);
@@ -1103,8 +1121,10 @@ async function publishTitleStandalone() {
       message.textContent = hubReason(res);
       return;
     }
-    const { submitted = 0, deduplicated = 0 } = res.body ?? {};
-    if (submitted > 0 && deduplicated > 0) {
+    const { submitted = 0, deduplicated = 0, failed = 0, failedReason } = res.body ?? {};
+    if (failed > 0) {
+      message.textContent = `Linked ${submitted + deduplicated} public movie ID(s), though ${failed} failed (${hubReason({ refusal: failedReason })}).`;
+    } else if (submitted > 0 && deduplicated > 0) {
       message.textContent = `Linked ${submitted} new public movie ID on the Hub (${deduplicated} already linked).`;
     } else if (submitted > 0) {
       message.textContent = submitted === 1
