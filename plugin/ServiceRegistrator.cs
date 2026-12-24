@@ -23,6 +23,8 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<ShelfStore>();
         serviceCollection.AddSingleton<Marking.TvHandoffStore>();
         serviceCollection.AddSingleton(_ => new Marking.HubCatalog());
+        serviceCollection.AddSingleton<Profiles.ViewerProfileStore>();
+        serviceCollection.AddSingleton<Profiles.CleanyfinSegmentIndex>();
         serviceCollection.AddSingleton<Marking.HouseholdMarking>();
         serviceCollection.AddHostedService<ShelfWorker>();
         serviceCollection.AddScoped<FixtureGate>();
@@ -31,6 +33,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.Configure<MvcOptions>(o => o.Filters.Add(new GrantActionFilter()));
         serviceCollection.Configure<MvcOptions>(o => o.Filters.Add(new PointerPlaybackFilter()));
         serviceCollection.Configure<MvcOptions>(o => o.Filters.Add(new ShelfAncillaryFilter()));
+        serviceCollection.Configure<MvcOptions>(o => o.Filters.Add(new Profiles.MediaSegmentsActionFilter()));
         serviceCollection.AddSingleton<MediaBrowser.Controller.Providers.IMetadataProvider, PointerMetadata>();
         serviceCollection.AddSingleton<IMediaSegmentProvider, CleanyfinSegmentProvider>();
     }

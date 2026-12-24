@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#100f0d" />
+  <title>Cleanyfin: per-viewer profiles</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="assets/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Cleanyfin" />
+  <link rel="stylesheet" href="assets/marking.css" />
+</head>
+<body class="desk">
+  <header class="bar">
+    <div class="brand"><img src="assets/icon.svg" alt="Cleanyfin" width="24" height="24" /><h1>Cleanyfin</h1></div>
+    <nav class="seg-nav" aria-label="Cleanyfin pages">
+      <a href="capture">Mark</a>
+      <a href="review">Review</a>
+      <a href="profiles" aria-current="page">Profiles</a>
+    </nav>
+    <span id="who" class="who" data-needs-login hidden></span>
+    <button id="signOutBtn" class="ghost small" data-needs-login hidden>Sign out</button>
+  </header>
+
+  <form id="login" class="card login" hidden>
+    <div class="login-head">
+      <img src="assets/icon.svg" alt="" width="40" height="40" />
+      <div><h2>Sign in</h2><p>Use your Jellyfin account.</p></div>
+    </div>
+    <label>Name <input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" required /></label>
+    <label>Password <input id="password" type="password" autocomplete="current-password" /></label>
+    <button type="submit" class="primary">Sign in</button>
+    <p id="loginStatus" class="status" aria-live="polite"></p>
+  </form>
+
+  <main class="profiles-main" data-needs-login hidden>
+    <p id="pageStatus" class="status" role="status" aria-live="polite"></p>
+
+    <section id="viewerSelfSection" class="panel profiles-section" hidden aria-labelledby="viewerSelfTitle">
+      <div class="profiles-head">
+        <div>
+          <h2 id="viewerSelfTitle">Your active filter profile</h2>
+          <p id="viewerSelfSummary" class="hint"></p>
+        </div>
+        <span id="viewerSelfBadge" class="pill"></span>
+      </div>
+      <ul id="viewerSelfRules" class="rule-readonly-list"></ul>
+      <p class="hint">Only a household administrator can change filter profiles for family accounts.</p>
+    </section>
+
+    <div id="adminWorkspace" class="profiles-workspace" hidden>
+      <fieldset id="adminFieldset" class="profiles-fieldset">
+      <div class="profiles-savebar panel">
+        <div>
+          <h2>Per-viewer filter profiles</h2>
+          <p class="hint">Each Jellyfin account gets its own skip list on TV and Web without changing the media files or affecting Intro Skipper. Changes take effect the next time a viewer starts playback.</p>
+        </div>
+        <div class="profiles-save-actions">
+          <span id="dirtyBadge" class="pill" hidden>Unsaved changes</span>
+          <button id="saveProfilesBtn" type="button" class="primary" disabled>Save profile settings</button>
+        </div>
+      </div>
+
+      <section class="panel profiles-section" aria-labelledby="usersTitle">
+        <div class="profiles-head">
+          <div>
+            <h2 id="usersTitle">Family accounts</h2>
+            <p class="hint">Choose a profile for each Jellyfin user, leave them on Auto to follow their Jellyfin parental rating or the household default, or set custom rules per account.</p>
+          </div>
+          <span id="userCount" class="count"></span>
+        </div>
+        <ol id="usersList" class="profiles-user-list"></ol>
+      </section>
+
+      <section class="panel profiles-section" aria-labelledby="fallbackTitle">
+        <div class="profiles-head">
+          <div>
+            <h2 id="fallbackTitle">Automatic fallback and household default</h2>
+            <p class="hint">Controls what happens for any Jellyfin user set to Auto. Jellyfin 10.11+ uses age-based parental rating scores (G = 0, TV-Y7 = 7, PG / TV-PG = 10, PG-13 = 13, TV-14 = 14, R / TV-MA = 17).</p>
+          </div>
+        </div>
+        <label class="profiles-check">
+          <input type="checkbox" id="fallbackEnabled" />
+          <span>Automatically match accounts with a Jellyfin parental rating limit when they are set to Auto</span>
+        </label>
+        <div class="profiles-fallback-grid">
+          <label>
+            Kids max Jellyfin rating score (0 to 18)
+            <input id="kidsMaxScore" type="number" min="0" max="18" step="1" />
+          </label>
+          <label>
+            Profile for Kids rating tier
+            <select id="kidsProfileId"></select>
+          </label>
+          <label>
+            Teens max Jellyfin rating score (0 to 18)
+            <input id="teensMaxScore" type="number" min="0" max="18" step="1" />
+          </label>
+          <label>
+            Profile for Teens rating tier
+            <select id="teensProfileId"></select>
+          </label>
+          <label class="profiles-fallback-wide">
+            Household default profile (when no explicit profile and no rating tier matches)
+            <select id="defaultProfileId"></select>
+          </label>
+        </div>
+      </section>
+
+      <section class="panel profiles-section" aria-labelledby="presetsTitle">
+        <div class="profiles-head">
+          <div>
+            <h2 id="presetsTitle">Edit profile rules and custom presets</h2>
+            <p class="hint">Customize any built-in preset or create your own named profiles. Unchecking every category makes a profile completely unfiltered for Cleanyfin skips.</p>
+          </div>
+        </div>
+        <div class="profiles-preset-bar">
+          <label class="profiles-preset-pick">
+            Profile to edit
+            <select id="presetSelect"></select>
+          </label>
+          <div class="profiles-preset-btns">
+            <button id="newPresetBtn" type="button" class="small">New custom profile</button>
+            <button id="deletePresetBtn" type="button" class="small quiet-danger" hidden>Delete custom profile</button>
+            <button id="resetPresetsBtn" type="button" class="small ghost">Reset built-in presets</button>
+          </div>
+        </div>
+        <div id="newPresetBox" class="profiles-new-box" hidden>
+          <label>
+            New profile name
+            <input id="newPresetName" type="text" maxlength="64" placeholder="For example: Family Movie Night" autocomplete="off" />
+          </label>
+          <div class="profiles-new-actions">
+            <button id="confirmNewPresetBtn" type="button" class="primary small">Create profile</button>
+            <button id="cancelNewPresetBtn" type="button" class="ghost small">Cancel</button>
+          </div>
+        </div>
+        <div class="profiles-preset-meta">
+          <label class="profiles-name-field">
+            Display name
+            <input id="presetNameInput" type="text" maxlength="64" autocomplete="off" />
+          </label>
+          <div class="profiles-quick-actions">
+            <button id="presetAllBtn" type="button" class="small ghost">Filter all (mild+)</button>
+            <button id="presetNoneBtn" type="button" class="small ghost">Unfiltered (none)</button>
+          </div>
+        </div>
+        <div id="presetRulesGrid" class="rule-grid"></div>
+        <p class="hint">Movies scanned before this update already work immediately for published household marks; run Jellyfin's Media Segment Scan scheduled task once if you want older community hub segments to filter per viewer.</p>
+      </section>
+      </fieldset>
+    </div>
+  </main>
+
+  <script type="module" src="assets/profiles.js"></script>
+</body>
+</html>

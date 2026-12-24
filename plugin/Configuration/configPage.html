@@ -56,6 +56,7 @@
                 <div class="cf-links">
                     <a is="emby-linkbutton" class="raised button-submit emby-button" id="CleanyfinCaptureLink" href="/Cleanyfin/marking/capture" target="_blank" rel="noopener">Mark while watching (phone)</a>
                     <a is="emby-linkbutton" class="raised emby-button" id="CleanyfinReviewLink" href="/Cleanyfin/marking/review" target="_blank" rel="noopener">Review and publish marks</a>
+                    <a is="emby-linkbutton" class="raised emby-button" id="CleanyfinProfilesLink" href="/Cleanyfin/marking/profiles" target="_blank" rel="noopener">Per-viewer profiles</a>
                 </div>
                 <div id="CleanyfinPhoneBox" class="cf-phone">
                     <div id="CleanyfinQrFrame" class="cf-qr-frame"><div id="CleanyfinQr" class="cf-qr"></div></div>
@@ -110,7 +111,7 @@
                     <div class="inputContainer">
                         <label class="inputLabel inputLabelUnfocused" for="SegmentCategories">Categories to skip (optional)</label>
                         <input id="SegmentCategories" name="SegmentCategories" type="text" is="emby-input" />
-                        <div class="fieldDescription">Comma-separated, e.g. nudity,sex_scene,gore. Applies to household and hub marks. Leave empty to use every category.</div>
+                        <div class="fieldDescription">Comma-separated server-wide upper bound, e.g. nudity,sex_scene,gore. Leave empty to let each Jellyfin user's profile on /cleanyfin/profiles control which categories and severities skip.</div>
                     </div>
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label>
@@ -394,6 +395,7 @@
             if (window.ApiClient && ApiClient.getUrl) {
                 document.querySelector('#CleanyfinCaptureLink').href = ApiClient.getUrl('Cleanyfin/marking/capture');
                 document.querySelector('#CleanyfinReviewLink').href = ApiClient.getUrl('Cleanyfin/marking/review');
+                document.querySelector('#CleanyfinProfilesLink').href = ApiClient.getUrl('Cleanyfin/marking/profiles');
             }
             cleanyfinShowPhoneLink();
             cleanyfinError('');
