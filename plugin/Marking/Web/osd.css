@@ -140,9 +140,35 @@
   outline: none;
 }
 
+/* Subtle pill shown only while Cleanyfin is actively muting a marked word in Jellyfin Web. */
+.cleanyfin-mute-pill {
+  position: fixed;
+  top: max(18px, env(safe-area-inset-top));
+  left: max(18px, env(safe-area-inset-left));
+  z-index: 100000;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(16, 15, 13, 0.84);
+  border: 1px solid rgba(217, 178, 106, 0.42);
+  color: #e6c88f;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  opacity: 0;
+  transition: opacity 90ms ease;
+  pointer-events: none;
+}
+
+.cleanyfin-mute-pill[data-visible="true"] {
+  opacity: 1;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .cleanyfin-osd-btn,
-  .cleanyfin-osd-toast {
+  .cleanyfin-osd-toast,
+  .cleanyfin-mute-pill {
     transition: none;
   }
   .cleanyfin-osd-btn[data-recording="true"] .cleanyfin-osd-dot {

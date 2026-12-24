@@ -49,7 +49,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     ISubtitleEncoder? subtitleEncoder = null, IHttpClientFactory? httpClientFactory = null,
     HubSigningKeys? signingKeys = null, ISessionManager? sessionManager = null,
     TvHandoffStore? handoffStore = null, IMediaEncoder? mediaEncoder = null,
-    ViewerProfileStore? profileStore = null) : ControllerBase
+    ViewerProfileStore? profileStore = null, CleanyfinSegmentIndex? segmentIndex = null) : ControllerBase
 {
     internal const long MaxAudioPreviewMs = 15_000;
     private const int MaxAudioPreviewBytes = 2 * 1024 * 1024;
@@ -64,6 +64,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     internal Func<string, Guid, (Video? Video, Governance Governance)>? AudioPreviewAccessOverride { get; init; }
     internal Func<Guid, (bool IsAdmin, IReadOnlyList<ProfileUserInfo> Users)>? ProfileAccessOverride { get; init; }
     internal Action<DateTimeOffset, string, string, string, string>? ProfileAuditOverride { get; init; }
+    internal Func<Guid, Guid, (Video? Video, int? MaxParentalRatingScore)>? MuteAccessOverride { get; init; }
     private const int MaxBody = 64 * 1024;
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(Guid UserId, string HubUrl, string Fingerprint), HashSet<HubShare.SegmentKey>> ConfirmedHubShares = new();
     private static readonly string[] VersionedAssetResources =
@@ -97,6 +98,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
 
     private HouseholdMarking Household => (HouseholdMarking)HttpContext.RequestServices?.GetService(typeof(HouseholdMarking))!;
     private ViewerProfileStore Profiles => profileStore ?? (ViewerProfileStore)HttpContext.RequestServices?.GetService(typeof(ViewerProfileStore))!;
+    private CleanyfinSegmentIndex SegmentIndex => segmentIndex ?? (CleanyfinSegmentIndex)HttpContext.RequestServices?.GetService(typeof(CleanyfinSegmentIndex))!;
 
     // ---------------- pages (static, no data; everything else needs a login) ----------------
 
@@ -1984,6 +1986,113 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         }
 
         return obj;
+    }
+
+    // ---------------- live per-viewer Web muting ----------------
+
+    /// <summary>
+    /// Returns the disjoint, sorted millisecond spans that should be muted live in Jellyfin Web for the signed-in
+    /// viewer on <paramref name="itemId"/>. Strictly per-user, whole-item visibility checked, and <c>no-store</c>.
+    /// </summary>
+    [HttpGet("items/{itemId}/mutes")]
+    public async Task<IActionResult> GetItemMutes(string itemId) => await Act(null, (h, user) =>
+    {
+        if (!Guid.TryParse(itemId, out var guid) || guid == Guid.Empty)
+            return Refuse("UnknownItem", 404);
+
+        var normalizedId = guid.ToString("N");
+        Video? video;
+        int? maxParentalRatingScore;
+        if (MuteAccessOverride is not null)
+        {
+            (video, maxParentalRatingScore) = MuteAccessOverride(user, guid);
+        }
+        else
+        {
+            video = h.Visible(normalizedId, user);
+            maxParentalRatingScore = h.FindUser(user)?.MaxParentalRatingScore;
+        }
+
+        if (video is null)
+            return Refuse("UnknownItem", 404);
+
+        var profileConfig = Profiles.TryLoadForPlayback();
+        var resolved = profileConfig is null
+            ? null
+            : ViewerProfileResolver.Resolve(profileConfig, user, maxParentalRatingScore);
+
+        var pluginConfig = ConfigurationOverride is not null ? ConfigurationOverride() : Plugin.Instance?.Configuration;
+        var classified = SegmentIndex.GetForItem(guid, video, pluginConfig);
+        long? durationMs = video.RunTimeTicks is > 0 ? video.RunTimeTicks.Value / TimeSpan.TicksPerMillisecond : null;
+
+        var rawSpans = new List<(long StartMs, long EndMs)>();
+        if (classified is { Count: > 0 } && (resolved is null || !resolved.IsUnfiltered))
+        {
+            foreach (var entry in classified)
+            {
+                if (!string.Equals(entry.Action, CleanyfinSegmentProvider.MuteAction, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (resolved is not null && !ViewerProfileResolver.ShouldFilter(resolved, entry.Category, entry.Severity))
+                    continue;
+
+                var startMs = Math.Max(0, entry.StartTicks / TimeSpan.TicksPerMillisecond);
+                var endMs = entry.EndTicks / TimeSpan.TicksPerMillisecond;
+                if (durationMs is { } dur && endMs > dur)
+                    endMs = dur;
+                if (endMs > startMs)
+                    rawSpans.Add((startMs, endMs));
+            }
+        }
+
+        var merged = MergeMuteSpans(rawSpans);
+        var mutesArray = new JsonArray();
+        foreach (var (startMs, endMs) in merged)
+        {
+            mutesArray.Add(new JsonObject
+            {
+                ["startMs"] = startMs,
+                ["endMs"] = endMs,
+            });
+        }
+
+        return Json(new JsonObject
+        {
+            ["itemId"] = normalizedId,
+            ["profile"] = resolved?.EffectiveProfileName ?? "Fail-safe default",
+            ["isUnfiltered"] = resolved?.IsUnfiltered ?? false,
+            ["mutes"] = mutesArray,
+        });
+    });
+
+    internal static List<(long StartMs, long EndMs)> MergeMuteSpans(List<(long StartMs, long EndMs)> spans)
+    {
+        if (spans.Count <= 1)
+            return spans;
+
+        spans.Sort(static (a, b) =>
+        {
+            var cmp = a.StartMs.CompareTo(b.StartMs);
+            return cmp != 0 ? cmp : a.EndMs.CompareTo(b.EndMs);
+        });
+
+        var merged = new List<(long StartMs, long EndMs)>(spans.Count);
+        var current = spans[0];
+        for (int i = 1; i < spans.Count; i++)
+        {
+            var next = spans[i];
+            if (next.StartMs <= current.EndMs)
+            {
+                if (next.EndMs > current.EndMs)
+                    current = (current.StartMs, next.EndMs);
+            }
+            else
+            {
+                merged.Add(current);
+                current = next;
+            }
+        }
+        merged.Add(current);
+        return merged;
     }
 
     // ---------------- plumbing ----------------

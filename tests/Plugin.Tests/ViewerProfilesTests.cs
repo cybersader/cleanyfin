@@ -641,7 +641,196 @@ public sealed class ViewerProfilesTests : IDisposable
         Assert.Equal(ViewerProfileResolver.MaxUsers, new ViewerProfileStore(() => _tempDir).LoadStrict().Users.Count);
     }
 
+    // ---------------- live per-viewer Web profanity muting ----------------
+
+    [Fact]
+    public async Task ProviderIndexesHubAndHouseholdMutesWithoutEmittingNativeSkipsAndServesPerViewerMutes()
+    {
+        var itemId = Guid.NewGuid();
+        var movie = new Movie { Id = itemId, Name = "MuteTest", RunTimeTicks = TimeSpan.FromMinutes(100).Ticks };
+        var (library, libState) = FakeLibrary.Create();
+        libState.Items[itemId] = movie;
+
+        var fp = Moviehash.Fingerprint(movie.Path, itemId);
+        var durationMs = movie.RunTimeTicks!.Value / TimeSpan.TicksPerMillisecond;
+        var hubBody = JsonSerializer.Serialize(new
+        {
+            byFingerprint = new Dictionary<string, object[]>
+            {
+                [fp] =
+                [
+                    new { startMs = 30_000, endMs = 40_000, durationMs, category = "gore", severity = 3, action = "skip" },
+                    new { startMs = 60_000, endMs = 61_000, durationMs, category = "profanity", severity = 1, action = "mute" },
+                    new { startMs = 60_800, endMs = 62_000, durationMs, category = "profanity", severity = 1, action = "mute" },
+                    new { startMs = 120_000, endMs = 121_500, durationMs, category = "profanity", severity = 2, action = "mute" },
+                    new { startMs = 180_000, endMs = 181_000, durationMs, category = "profanity", severity = 3, action = "mute" },
+                ],
+            },
+        });
+
+        var handler = new RecordingHandler(_ => RecordingHandler.Reply(HttpStatusCode.OK, hubBody));
+        var index = new CleanyfinSegmentIndex(() => _tempDir);
+        var config = new PluginConfiguration { ApiBaseUrl = "https://hub.example.test", SegmentType = "Commercial" };
+        var provider = new CleanyfinSegmentProvider(
+            new FakeHttpClientFactory(handler),
+            library,
+            NullLogger<CleanyfinSegmentProvider>.Instance,
+            () => config,
+            segmentIndex: index);
+
+        var emitted = await provider.GetMediaSegments(
+            new MediaSegmentGenerationRequest { ItemId = itemId, ExistingSegments = [] },
+            CancellationToken.None);
+
+        // Native Jellyfin segments contain ONLY the single skip, never any mute spans.
+        var onlySkip = Assert.Single(emitted);
+        Assert.Equal(30_000L * TimeSpan.TicksPerMillisecond, onlySkip.StartTicks);
+
+        // MediaSegmentsActionFilter ignores mute entries in the index even if another provider shares exact ticks.
+        var foreignSegAtMuteTicks = new MediaSegmentDto
+        {
+            ItemId = itemId,
+            Type = MediaSegmentType.Commercial,
+            StartTicks = 120_000L * TimeSpan.TicksPerMillisecond,
+            EndTicks = 121_500L * TimeSpan.TicksPerMillisecond,
+        };
+        var adultProfile = ViewerProfileResolver.Resolve(ViewerProfileResolver.DefaultConfig() with { DefaultProfileId = "adults" }, Guid.NewGuid(), null);
+        var classified = index.GetForItem(itemId, movie, config)!;
+        Assert.Single(MediaSegmentsActionFilter.FilterSegments([foreignSegAtMuteTicks], classified, adultProfile));
+
+        var profileStore = new ViewerProfileStore(() => _tempDir);
+        var kid = Results.NewUser("Kid");
+        kid.MaxParentalRatingScore = 10;
+        var teen = Results.NewUser("Teen");
+        teen.MaxParentalRatingScore = 13;
+        var adult = Results.NewUser("Adult");
+        var cfg = ViewerProfileResolver.DefaultConfig() with
+        {
+            Users = new Dictionary<string, UserProfileAssignment>
+            {
+                [ViewerProfileResolver.UserKey(adult.Id)] = new(ViewerProfileResolver.ModeProfile, ViewerProfileResolver.AdultsId),
+            },
+        };
+        Assert.Null(profileStore.Save(cfg).Error);
+
+        // 1. API key is refused with 403 NotAPerson.
+        var apiKeyCtrl = NewMutesController(FakeAuth.ApiKey(), profileStore, index, (_, _) => (movie, null), config);
+        var apiKeyRes = await Results.Run(await apiKeyCtrl.GetItemMutes(itemId.ToString("N")), apiKeyCtrl.HttpContext);
+        Assert.Equal(403, apiKeyRes.Status);
+
+        // 2. Invisible item is refused with 404 UnknownItem.
+        var hiddenCtrl = NewMutesController(FakeAuth.Person(kid), profileStore, index, (_, _) => (null, 10), config);
+        var hiddenRes = await Results.Run(await hiddenCtrl.GetItemMutes(itemId.ToString("N")), hiddenCtrl.HttpContext);
+        Assert.Equal(404, hiddenRes.Status);
+
+        // 3. Kid gets all profanity mutes (1+), with overlapping [60000,61000]+[60800,62000] merged to [60000,62000].
+        var kidCtrl = NewMutesController(FakeAuth.Person(kid), profileStore, index, (_, _) => (movie, 10), config);
+        var kidRes = await Results.Run(await kidCtrl.GetItemMutes(itemId.ToString("N")), kidCtrl.HttpContext);
+        Assert.Equal(200, kidRes.Status);
+        Assert.Equal("private, no-store", kidRes.Headers.CacheControl.ToString());
+        using (var doc = JsonDocument.Parse(kidRes.Body))
+        {
+            Assert.False(doc.RootElement.GetProperty("isUnfiltered").GetBoolean());
+            var mutes = doc.RootElement.GetProperty("mutes");
+            Assert.Equal(3, mutes.GetArrayLength());
+            Assert.Equal(60_000, mutes[0].GetProperty("startMs").GetInt64());
+            Assert.Equal(62_000, mutes[0].GetProperty("endMs").GetInt64());
+            Assert.Equal(120_000, mutes[1].GetProperty("startMs").GetInt64());
+            Assert.Equal(180_000, mutes[2].GetProperty("startMs").GetInt64());
+        }
+
+        // 4. Teen gets strong+ profanity mutes (2+), dropping mild (1) [60000,62000].
+        var teenCtrl = NewMutesController(FakeAuth.Person(teen), profileStore, index, (_, _) => (movie, 13), config);
+        var teenRes = await Results.Run(await teenCtrl.GetItemMutes(itemId.ToString("N")), teenCtrl.HttpContext);
+        Assert.Equal(200, teenRes.Status);
+        using (var doc = JsonDocument.Parse(teenRes.Body))
+        {
+            var mutes = doc.RootElement.GetProperty("mutes");
+            Assert.Equal(2, mutes.GetArrayLength());
+            Assert.Equal(120_000, mutes[0].GetProperty("startMs").GetInt64());
+            Assert.Equal(180_000, mutes[1].GetProperty("startMs").GetInt64());
+        }
+
+        // 5. Adult gets empty mute list and isUnfiltered = true.
+        var adultCtrl = NewMutesController(FakeAuth.Person(adult), profileStore, index, (_, _) => (movie, null), config);
+        var adultRes = await Results.Run(await adultCtrl.GetItemMutes(itemId.ToString("N")), adultCtrl.HttpContext);
+        Assert.Equal(200, adultRes.Status);
+        using (var doc = JsonDocument.Parse(adultRes.Body))
+        {
+            Assert.True(doc.RootElement.GetProperty("isUnfiltered").GetBoolean());
+            Assert.Equal(0, doc.RootElement.GetProperty("mutes").GetArrayLength());
+        }
+
+        // 6. Corrupt profiles file fails safe by returning all mute spans.
+        File.WriteAllText(Path.Combine(_tempDir, ViewerProfileStore.FileName), "{corrupt");
+        var corruptCtrl = NewMutesController(FakeAuth.Person(adult), new ViewerProfileStore(() => _tempDir), index, (_, _) => (movie, null), config);
+        var corruptRes = await Results.Run(await corruptCtrl.GetItemMutes(itemId.ToString("N")), corruptCtrl.HttpContext);
+        Assert.Equal(200, corruptRes.Status);
+        using (var doc = JsonDocument.Parse(corruptRes.Body))
+        {
+            Assert.Equal(3, doc.RootElement.GetProperty("mutes").GetArrayLength());
+        }
+    }
+
+    [Fact]
+    public async Task HouseholdPublishedMuteMarksWorkImmediatelyWithoutSegmentIndex()
+    {
+        var shelfRoot = Path.Combine(_tempDir, "shelf-mute");
+        var markingRoot = Path.Combine(_tempDir, "marking-mute");
+        Directory.CreateDirectory(Path.Combine(shelfRoot, "snapshots"));
+        Directory.CreateDirectory(markingRoot);
+
+        var itemId = Guid.NewGuid();
+        var itemHex = itemId.ToString("N");
+        var movieFile = Path.Combine(_tempDir, "movie-mute.mkv");
+        File.WriteAllBytes(movieFile, new byte[128]);
+        var movie = new Movie { Id = itemId, Name = "LocalMute", Path = movieFile, RunTimeTicks = TimeSpan.FromMinutes(60).Ticks };
+
+        var adminRef = "jf:user:" + Guid.NewGuid().ToString("N");
+        var gov = new Governance("gov:1", [new Member(adminRef, [Roles.Admin, Roles.Reviewer])], [], new ApprovalSettings(true, 365));
+        var store = new PluginMarkingStore(markingRoot);
+        var svc = new MarkingService(store, gov, Taxonomy.Empty, TimeProvider.System);
+        var binding = new SourceBinding("srv:1", itemHex, itemHex, new string('a', 64), 128, "tl:1", $"bind:{itemHex}:1", 3_600_000, "source-presentation-zero",
+            [new TrackClock(0, "video", 1, 1000, 0, 0), new TrackClock(1, "audio", 1, 1000, 0, 0)]);
+
+        var m1 = svc.ProposeFromSubtitle("m:mute1", binding.BindingRev, new MarkEdit(45_000, 45_900, "profanity", null, 2, "mute"), adminRef);
+        Assert.True(m1.Accepted);
+        Assert.True(svc.Accept(m1.Value!.Ref, m1.Value.Rev, adminRef).Accepted);
+        var snapTarget = new FileSnapshotTarget(Path.Combine(shelfRoot, "snapshots", itemHex + ".json"));
+        Assert.True(svc.Publish(binding, adminRef, "snap:mute1", target: snapTarget).Accepted);
+
+        var household = new HouseholdSnapshots(() => shelfRoot, () => markingRoot, TimeProvider.System);
+        var index = new CleanyfinSegmentIndex(() => markingRoot, household);
+        var profileStore = new ViewerProfileStore(() => markingRoot);
+
+        var teen = Results.NewUser("Teen");
+        var ctrl = NewMutesController(FakeAuth.Person(teen), profileStore, index, (_, _) => (movie, 13), new PluginConfiguration());
+        var res = await Results.Run(await ctrl.GetItemMutes(itemHex), ctrl.HttpContext);
+        Assert.Equal(200, res.Status);
+        using var doc = JsonDocument.Parse(res.Body);
+        var mutes = doc.RootElement.GetProperty("mutes");
+        Assert.Equal(1, mutes.GetArrayLength());
+        Assert.Equal(45_000, mutes[0].GetProperty("startMs").GetInt64());
+        Assert.Equal(45_900, mutes[0].GetProperty("endMs").GetInt64());
+    }
+
     // ---------------- helpers ----------------
+
+    private static MarkingController NewMutesController(
+        IAuthorizationContext auth,
+        ViewerProfileStore store,
+        CleanyfinSegmentIndex index,
+        Func<Guid, Guid, (Video? Video, int? MaxParentalRatingScore)> access,
+        PluginConfiguration config)
+    {
+        var ctx = Results.NewContext();
+        return new MarkingController(auth, profileStore: store, segmentIndex: index)
+        {
+            ControllerContext = new ControllerContext { HttpContext = ctx },
+            MuteAccessOverride = access,
+            ConfigurationOverride = () => config,
+        };
+    }
 
     private static MarkingController NewProfileController(
         IAuthorizationContext auth,

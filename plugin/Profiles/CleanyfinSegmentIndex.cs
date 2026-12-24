@@ -23,7 +23,8 @@ internal sealed record ClassifiedSegment(
     [property: JsonPropertyName("type")] MediaSegmentType Type,
     [property: JsonPropertyName("category")] string Category,
     [property: JsonPropertyName("severity")] int? Severity,
-    [property: JsonPropertyName("source")] string Source);
+    [property: JsonPropertyName("source")] string Source,
+    [property: JsonPropertyName("action")] string Action = "skip");
 
 /// <summary>
 /// Per-item index of segments emitted by <see cref="CleanyfinSegmentProvider"/>. Stored atomically under
@@ -213,23 +214,43 @@ public sealed class CleanyfinSegmentIndex
 
         var type = CleanyfinSegmentProvider.EffectiveSegmentType(config?.SegmentType);
         var categories = CleanyfinSegmentProvider.ParseCategories(config?.SegmentCategories);
-        var accepted = CleanyfinSegmentProvider.AcceptClassified(
+        var apiAnnotations = snapshot.Annotations.Select(a => new CleanyfinSegmentProvider.ApiSegment
+        {
+            StartMs = a.StartMs,
+            EndMs = a.EndMs,
+            Category = a.Category,
+            Severity = a.Severity,
+            Action = a.Action,
+        }).ToArray();
+
+        var skips = CleanyfinSegmentProvider.AcceptClassified(
             itemId,
-            snapshot.Annotations.Select(a => new CleanyfinSegmentProvider.ApiSegment
-            {
-                StartMs = a.StartMs,
-                EndMs = a.EndMs,
-                Category = a.Category,
-                Severity = a.Severity,
-                Action = a.Action,
-            }),
+            apiAnnotations,
             item?.RunTimeTicks,
             categories,
             type,
             source: "household",
-            actions: CleanyfinSegmentProvider.LocalSkipActions);
+            actions: CleanyfinSegmentProvider.LocalSkipActions,
+            classifiedAction: CleanyfinSegmentProvider.SkipAction);
 
-        return accepted.Count == 0 ? null : accepted.Select(x => x.Classified).ToArray();
+        var mutes = CleanyfinSegmentProvider.AcceptClassified(
+            itemId,
+            apiAnnotations,
+            item?.RunTimeTicks,
+            categories,
+            type,
+            source: "household",
+            actions: CleanyfinSegmentProvider.LocalMuteActions,
+            classifiedAction: CleanyfinSegmentProvider.MuteAction);
+
+        if (skips.Count == 0 && mutes.Count == 0)
+            return null;
+
+        var combined = new ClassifiedSegment[skips.Count + mutes.Count];
+        int idx = 0;
+        foreach (var s in skips) combined[idx++] = s.Classified;
+        foreach (var m in mutes) combined[idx++] = m.Classified;
+        return combined;
     }
 
     private void TryDeleteStaleDiskFileLocked(string root, string path)
