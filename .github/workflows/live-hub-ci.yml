@@ -1,0 +1,87 @@
+# Cross-language live integration CI: builds the real Go Hub binary (server/cmd/api),
+# boots it against a fresh SQLite DB with a test moderator key, and runs the compiled
+# C# plugin LiveHubTests (Jellyfin 10.11 and 12.4) against it over real HTTP.
+name: live-hub-ci
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'server/**'
+      - 'plugin/**'
+      - 'delivery/Cleanyfin.Marking/**'
+      - 'tests/Plugin.Tests/**'
+      - '.github/workflows/live-hub-ci.yml'
+  pull_request:
+    paths:
+      - 'server/**'
+      - 'plugin/**'
+      - 'delivery/Cleanyfin.Marking/**'
+      - 'tests/Plugin.Tests/**'
+      - '.github/workflows/live-hub-ci.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-hub-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cross-language:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build Go Hub binary
+        working-directory: server
+        run: CGO_ENABLED=0 go build -mod=readonly -o /tmp/cleanyfin-api ./cmd/api
+
+      - name: Run compiled C# plugin LiveHubTests against live Go Hub
+        run: |
+          set -euo pipefail
+          # Deterministic 32-byte test-only Ed25519 moderator seed (RFC 8032 test vector 1) and its base64 public key.
+          MOD_SEED="9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+          MOD_PUB_B64="11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+
+          CLEANYFIN_ADDR="127.0.0.1:18080" \
+          CLEANYFIN_DB="/tmp/cleanyfin-live-ci.db" \
+          CLEANYFIN_MODERATOR_KEYS="$MOD_PUB_B64" \
+          CLEANYFIN_WRITE_RATE_PER_IP="300" \
+          CLEANYFIN_WRITE_RATE_PER_KEY="300" \
+          /tmp/cleanyfin-api >/tmp/cleanyfin-api.log 2>&1 &
+          HUB_PID=$!
+          trap 'kill "$HUB_PID" 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:18080/readyz >/dev/null; then
+              break
+            fi
+            sleep 0.25
+          done
+          curl -sf http://127.0.0.1:18080/readyz
+
+          export CLEANYFIN_LIVE_HUB_URL="http://127.0.0.1:18080"
+          export CLEANYFIN_LIVE_HUB_MOD_SEED="$MOD_SEED"
+
+          dotnet test tests/Plugin.Tests/Plugin.Tests.csproj -p:JellyfinTarget=10.11 \
+            --filter "Category=LiveHub" --logger "console;verbosity=detailed"
+          dotnet test tests/Plugin.Tests/Plugin.Tests.csproj -p:JellyfinTarget=12.4 \
+            --filter "Category=LiveHub" --logger "console;verbosity=detailed"
