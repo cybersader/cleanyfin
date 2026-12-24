@@ -1,51 +1,52 @@
 ---
 title: The Problem
-description: Why safe, per-profile content filtering on a self-hosted Jellyfin library isn't solved yet, and the precise legal line cleanyfin stays behind.
+description: Why safe, per-profile content filtering on a self-hosted Jellyfin library wasn't solved before Cleanyfin, and the precise legal line Cleanyfin stays behind.
 sidebar:
   order: 1
 ---
 
 ## The want
 
-People run their own Jellyfin server and want to watch mainstream movies and shows **without the objectionable parts** — profanity, sex/nudity, graphic violence, gore — gated **per viewer profile** (the kids get one filter, the adults get another, with a "request a bypass" escape hatch). This is the VidAngel/ClearPlay *experience*, brought to a self-hosted library.
+People run their own Jellyfin server and want to watch mainstream movies and shows **without the objectionable parts** (profanity, sex and nudity, graphic violence, and gore) configured **per viewer profile** so kids get one filter, teens get another, and adults watch unfiltered on the same server (R17). This is the ClearPlay and VidAngel viewing experience brought to a self-hosted library.
 
-## Why it isn't solved yet
+## Why it wasn't solved before
 
-Two walls, and cleanyfin exists to get past both.
+Two walls stood in the way, and Cleanyfin exists to get past both.
 
-1. **The OSS options are weak.** There is exactly one Jellyfin-specific content-filter plugin (`jacob-willden/jellyfin-plugin-moviecontentfilter`) and it is self-described as "very early development," single dev, no releases, and — critically — **no crowdsourcing, no moderation, no federation, no in-player marking**. It consumes local `.mcf` files. Adjacent tools each solve one slice (SponsorBlock = crowdsourcing but for YouTube ads; cleanvid = profanity-only, subtitle-driven; PlexAutoSkip = Plex-only, no shared DB). Nobody ships the *combination*: a real crowdsourced+moderated segment database, self-host/federation, native per-profile Jellyfin enforcement, and frictionless marking. That gap is the opening (see [Existing Work](/cleanyfin/project/existing-work/), [Prior Art](/cleanyfin/project/prior-art/)).
-2. **The legal history is scary.** Anyone who has looked at this space knows VidAngel got hit with a **~$62.4M jury verdict** (settled down to $9.9M, Chapter 11). That verdict scares builders off the whole category. But the verdict was about *how* VidAngel operated, not about filtering itself — and the difference is the entire ballgame.
+1. **Existing OSS options were fragmented or incomplete.** The only prior Jellyfin-specific content-filter plugin (`jacob-willden/jellyfin-plugin-moviecontentfilter`) stayed in early development with no published releases, no crowdsourced database, no moderation, no federation, and no in-player marking (consuming local `.mcf` files only). Adjacent tools each solved a single slice: SponsorBlock solved crowdsourced timestamps for YouTube ads, `cleanvid` handled local subtitle profanity, and `PlexAutoSkip` served single-instance Plex libraries with no shared database. Nobody shipped the full combination: a moderated crowdsourced database, turnkey mirrors and curators, per-viewer Jellyfin filtering, and frictionless couch marking. That four-way gap is Cleanyfin's opening (see [Existing Work](/cleanyfin/project/existing-work/) and [Prior Art](/cleanyfin/project/prior-art/)).
+2. **The legal history scared builders away.** Anyone who looked at this space saw VidAngel hit with a **~$62.4M jury verdict** (later settled for $9.9M after Chapter 11). That verdict chilled open-source work across the whole category, even though the verdict was about *how* VidAngel operated rather than about filtering itself.
 
 ## The legal line — precisely
 
-The **Family Movie Act** (17 U.S.C. §110(11), enacted 2005-04-27, Pub. L. 109-9) is a statutory safe harbor. It exempts from infringement the **real-time "making imperceptible"** (skip or mute) of *limited portions* of a motion picture, during private home viewing, **from an authorized copy**, **provided no fixed copy of the altered version is created**. It explicitly blesses *providing the enabling technology*, not just end-user use. Four load-bearing conditions:
+The **Family Movie Act** (17 U.S.C. §110(11), enacted 2005-04-27, Pub. L. 109-9) is a statutory safe harbor. It exempts from copyright infringement the **real-time "making imperceptible"** (skipping or muting) of *limited portions* of a motion picture, during private home viewing, **from an authorized copy**, **provided no fixed copy of the altered version is created**. It explicitly protects providing the enabling technology, not just end-user viewing. Four load-bearing conditions define the line:
 
-| Condition | Meaning for cleanyfin |
+| Condition | Meaning for Cleanyfin |
 |---|---|
-| "making imperceptible" only | Skip/mute allowed; **adding** replacement audio/video is not. |
-| "authorized copy" | Source must be the user's own lawfully obtained file. |
-| "private home viewing" | Household use, not redistribution. |
-| "no fixed copy" of the edit | **Never** export/bake a cleaned MP4. Filter live, in the player. |
+| "making imperceptible" only | Skipping and muting are allowed; adding replacement audio or video is not. |
+| "authorized copy" | The source must be the user's own lawfully obtained file. |
+| "private home viewing" | Household playback, never public redistribution. |
+| "no fixed copy" of the edit | Never export or bake a cleaned MP4; filter live at playback time. |
 
-**ClearPlay (legal, 20+ years):** ships a timeline edit-list; the user's own player skips/mutes the user's own copy. No A/V redistributed. Never enjoined. This is the exact architecture cleanyfin copies.
+**ClearPlay (legal, 20+ years):** ships a timeline edit list while the user's own player skips or mutes the user's own copy. No A/V is redistributed, and it has never been enjoined. That is the architecture Cleanyfin follows.
 
-**VidAngel (lost):** it *decrypted DRM* on discs (DMCA §1201 anti-circumvention — strict liability, independent of infringement) and *streamed its own decrypted copies*. The FMA did not save it, because the copies were not "authorized" and it created fixed intermediate copies. Two things the FMA does not cover — and the two things cleanyfin must never do.
+**VidAngel (lost):** decrypted DRM on physical discs (DMCA §1201 anti-circumvention carries strict liability independent of copyright infringement) and streamed its own decrypted copies. The Family Movie Act did not cover VidAngel because the copies were neither authorized nor unfixed. Those are the exact two things Cleanyfin must never do.
 
-Two more shields from the deep-dive: timestamp+category lists are **uncopyrightable facts** (Feist; the basis SponsorBlock has run on openly since 2019), and user contributions are covered by **DMCA §512** notice-and-takedown hygiene (registered agent + moderation).
+Two more legal foundations reinforce the model: timestamp and category lists are **uncopyrightable facts** (*Feist*, the basis SponsorBlock has run on openly since 2019), and public Hub operators can pair moderation with **DMCA §512** notice-and-takedown hygiene (registered agent plus permanent takedowns).
 
-## What cleanyfin solves — and the constraint it's born under
+## What Cleanyfin solves — and the constraint it lives under
 
-**cleanyfin is the crowdsourced segment *layer* that makes a self-hosted Jellyfin library safe to watch per profile** — the missing "shared database + native enforcement + easy marking" that no OSS project delivers together.
+**Cleanyfin is the crowdsourced segment layer that makes a self-hosted Jellyfin library watchable per viewer profile** by combining a shared moderated Hub, turnkey mirrors and curators, per-viewer Jellyfin filtering (cooperative first, with server-side enforcement retained on the longer-term roadmap under R13), and frictionless couch marking.
 
-It can only exist by staying on the ClearPlay side of the line. That is **R01, the legal keystone**: metadata only, never media. The federated database contains **only** `title/version identifier + in-point + out-point + category + moderation metadata`. cleanyfin never hosts, caches, transcodes, proxies, exports, or decrypts a single frame of A/V, and never performs or scripts DRM circumvention — the filtering happens in real time, in the user's own player, against the user's own file. (R01; see [Tradeoffs](/cleanyfin/project/tradeoffs/), [Principles](/cleanyfin/vision/principles/).)
+It can only exist by staying strictly on the ClearPlay side of the line. That is **R01, the legal keystone**: metadata only, never media. The federated database contains **only** release identifiers, integer millisecond in/out points, categories, severities, actions, calibrations, optional public title metadata, and moderation/curator records. Cleanyfin never uploads, hosts, caches, transcodes, proxies, exports, or decrypts a single frame of A/V over any network, never touches DRM, and never creates a fixed edited copy of any film. *(For local household review only, [R16](/cleanyfin/project/decisions/) provisionally allows a bounded 15-second unstored FFmpeg audio preview strictly inside the household Jellyfin server while under testing.)*
 
 **Honest scope limits (not glossed):**
-- The FMA is **US-only** — no EU/UK equivalent — so a federated design must be jurisdiction-aware; node operators bear their own local risk (legal deep-dive Finding 10).
-- Native Jellyfin clients have **no mute action yet** (as of 10.11, mid-2026): the MVP is **skip-only** on Web + Android TV, with EDL export giving true mute on Kodi/mpv. The word-level "mute the profanity, keep the scene" that VidAngel is loved for is upstream-gated — cleanyfin must not overpromise it (R07; [Jellyfin integration research](/cleanyfin/research/jellyfin/)).
+- The Family Movie Act is **U.S.-only** (with no EU or UK equivalent), so federation stays jurisdiction-aware and independent node operators bear their own local risk.
+- Upstream Jellyfin Media Segments still has **no native mute action** (feature request #3396 remains open). Cleanyfin bridges this today with shipped **live per-viewer profanity muting in Jellyfin Web**, an **experimental Google TV live muting prototype**, and portable Kodi/mpv `.edl` and `.mcf` exports, while being honest that other native Jellyfin clients still skip only (R07).
 
 ## Sources
 
 - Family Movie Act text — <https://www.copyright.gov/legislation/pl109-9.html>
 - VidAngel verdict — <https://variety.com/2019/biz/news/vidangel-jury-verdict-damages-1203245947>
 - ClearPlay model — <https://en.wikipedia.org/wiki/ClearPlay>
-- DMCA §1201 — <https://www.copyright.gov/1201/> · Feist basis — <https://github.com/ajayyy/SponsorBlock/wiki/Database-and-API-License>
+- DMCA §1201 — <https://www.copyright.gov/1201/>
+- Feist / database license basis — <https://github.com/ajayyy/SponsorBlock/wiki/Database-and-API-License>

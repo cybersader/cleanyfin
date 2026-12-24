@@ -1,19 +1,21 @@
 ---
 title: On-TV Quick-Mark & Phone Handoff
-description: Mark moments from your TV remote or Jellyfin Web player without forking Wholphin, then jump straight into the Review editor on your phone.
+description: Mark moments from your TV remote or Jellyfin Web player without forking Wholphin, use live profanity muting on Web and experimental Google TV, and jump straight into Review on your phone.
+sidebar:
+  order: 5
 ---
 
-Cleanyfin keeps stock Jellyfin TV players (such as Google Play Wholphin and Jellyfin for Android TV) untouched while letting you mark a scene from the couch and optionally continue editing on your phone.
+Cleanyfin keeps stock Jellyfin TV players (such as Google Play Wholphin and Jellyfin for Android TV) untouched while letting you mark a scene from the couch, mute profanity live on supported setups, and optionally continue editing on your phone.
 
 ## Platform Compatibility Matrix
 
 Cleanyfin focuses on maintainable paths instead of per-remote databases or forked media players:
 
-| Platform | Best-effort auto-skip playback | Phone marking (`/cleanyfin`) | Direct in-session marking | Notes |
-| --- | --- | --- | --- | --- |
-| **Android TV / Google TV (Android 9+)** (onn. 4K / 4K Pro, Shield, Chromecast, Sony/TCL/Hisense, Fire TV) | Yes (via Jellyfin Media Segments, for example Wholphin) | Yes | **Yes** (`Cleanyfin Quick-Mark` companion APK) | Uses Android TV Accessibility key filtering with a focusable Quick-Mark drawer (plus offline QR code) or silent corner toast; never forks Wholphin |
-| **Desktop & Mobile Web** | Yes (Jellyfin Web Media Segments) | Yes | **Yes** (built-in Web OSD button, `Shift+M`, `Shift+S`) | Injected in memory by `WebOsdPipeline.cs` with zero disk edits (compatible with `FileTransformation`) |
-| **Apple TV (tvOS), Roku, LG webOS, Samsung Tizen** | Depends on client Media Segments support | **Yes** (works with any Jellyfin client) | Via Home Assistant `rest_command` | Platforms restrict background key interception over third-party apps |
+| Platform | Best-effort auto-skip playback | Live per-viewer profanity muting | Phone marking (`/cleanyfin`) | Direct in-session marking | Notes |
+| --- | --- | --- | --- | --- | --- |
+| **Android TV / Google TV (Android 9+)** (onn. 4K / 4K Pro, Shield, Chromecast, Sony/TCL/Hisense, Fire TV) | Yes (via Jellyfin Media Segments, for example Wholphin) | **Experimental prototype** (`TvLiveMuteController` in `tv-companion/`) | Yes | **Yes** (`Cleanyfin Quick-Mark` companion APK) | Uses Android TV Accessibility key filtering with a focusable Quick-Mark drawer (plus offline QR code) or silent corner toast; never forks Wholphin |
+| **Desktop & Mobile Web** | Yes (Jellyfin Web Media Segments) | **Yes** (built-in `osd.js` via `/Cleanyfin/marking/items/{itemId}/mutes`) | Yes | **Yes** (built-in Web OSD button, `Shift+M`, `Shift+S`) | Injected in memory by `WebOsdPipeline.cs` with zero disk edits (compatible with `FileTransformation`) |
+| **Apple TV (tvOS), Roku, LG webOS, Samsung Tizen** | Depends on client Media Segments support | No (use `.edl`/`.mcf` on Kodi/mpv where supported) | **Yes** (works with any Jellyfin client) | Via Home Assistant `rest_command` | Platforms restrict background key interception and external audio control over third-party apps |
 
 ## Android TV / Google TV Companion (`tv-companion/`)
 
@@ -26,6 +28,16 @@ The companion app (**Cleanyfin Quick-Mark**) in `tv-companion/` gives Android TV
   - **Silent Instant Mark:** Single press marks quietly (`mode: "mark"`, showing a discreet 1.5-second upper-right `✓ Marked` pill only after server acknowledgement). Long press (0.7 seconds) marks and arms the 3-minute **Edit on phone** handoff (`mode: "both"`).
 - **One-time setup:** The setup screen provides a unified server bar with `http://` and `https://` protocol toggles, D-pad-friendly focus pills, and an **All Set** banner with one-click launch buttons back to **Wholphin** or **Jellyfin**.
 
+### Live Profanity Muting (Experimental)
+
+On `main`, the Google TV companion also includes an opt-in **Live Profanity Muting** prototype (`TvLiveMuteController`) that mutes TV audio during `mute`-action spans without forking Wholphin or Jellyfin TV:
+
+- **Millisecond playback clock (`/Cleanyfin/marking/tv-clock`):** Instead of relying on whole-second HTTP `Date` headers or Jellyfin's synthetic 1-second session timer (which can double-count playback position), the plugin's `TvPlaybackClock` tracks real non-automated `ISessionManager.PlaybackProgress` events and serves exact millisecond playback anchors on `GET /Cleanyfin/marking/tv-clock`. The companion pairs that clock with the signed-in viewer's mute spans from `GET /Cleanyfin/marking/items/{itemId}/mutes` and runs a dedicated 40 ms audio tick loop separate from network polling so a slow HTTP request never stalls unmuting.
+- **Required `deviceName` target filter:** Live TV muting requires configuring an explicit target `deviceName` (matching the TV player's Jellyfin device name) so playback on another TV, phone, or browser in the household can never mute the wrong television.
+- **Built-in 2-second hardware check (`Test TV Mute (2s)`):** The setup screen includes a **Test TV Mute (2s)** button that briefly mutes `AudioManager.STREAM_MUSIC` for two seconds and reports whether Android actually muted the stream, letting you verify compatibility before movie night.
+- **Crash-safe audio restoration:** Before muting, `TvLiveMuteController` synchronously persists a `cleanyfinOwnsMute` flag. If the app crashes, is force-stopped, or updates mid-span while muted, it automatically unmutes TV audio on restart.
+- **Hardware and HDMI-CEC passthrough limits:** Because this prototype relies on Android `AudioManager.STREAM_MUSIC`, it checks `AudioManager.isVolumeFixed` and reads back `isStreamMute` after the first mute. On fixed-volume or HDMI-CEC bitstream passthrough setups where Android cannot mute the stream locally (for example, certain AVRs or soundbars controlled purely over CEC), the controller detects the limitation and halts immediately rather than repeatedly toggling CEC mute.
+
 ### Installing on Android TV / Google TV
 
 Download the release APK from [GitHub Releases](https://github.com/cybersader/cleanyfin/releases) or build locally from `tv-companion/` and sideload via ADB (Google TV 12+ supports Wireless debugging pairing):
@@ -36,12 +48,12 @@ cd tv-companion
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-## Jellyfin Web In-Player OSD
+## Jellyfin Web In-Player OSD & Live Profanity Muting
 
-When **In-player Web OSD marking** is enabled in Cleanyfin plugin settings (on by default), Jellyfin Web automatically gains a discreet Cleanyfin button inside the video player bar:
+When **In-player Web OSD marking** is enabled in Cleanyfin plugin settings (on by default), `WebOsdPipeline.cs` injects `osd.js` strictly in memory (zero disk edits, content-hash cache-busted, compatible with `FileTransformation`) to provide both in-player marking and live per-viewer profanity muting:
 
-- **`Shift+M`** stamps an instant capture at the current playback time.
-- **`Shift+S`** toggles a scene span (first press marks the start; second press closes the span).
+- **In-player marking:** Click the Cleanyfin control in the video player bar, press **`Shift+M`** to stamp an instant capture at the current playback time, or press **`Shift+S`** to start and close a scene span.
+- **Live per-viewer profanity muting:** While playing an item in Jellyfin Web, `osd.js` fetches the signed-in viewer's resolved mute spans from `GET /Cleanyfin/marking/items/{itemId}/mutes` (respecting the viewer's `/cleanyfin/profiles` rules) and mutes/unmutes the HTML5 `<video>` element right on cue without skipping video or losing plot. Because `mute` segments stay separate from native `skip` segments, profanity is muted cleanly while visual cuts continue using native Media Segments skips.
 - The overlay syncs with the server clock, reuses your active Jellyfin Web session credentials, and works inside fullscreen playback without touching any files on disk.
 
 ## How Server-Side Quick-Capture & Phone Handoff Work

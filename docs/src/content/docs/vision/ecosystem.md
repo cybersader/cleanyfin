@@ -5,55 +5,59 @@ sidebar:
   order: 4
 ---
 
-cleanyfin is not inventing a category — it is assembling proven pieces that already exist *separately*. This is the "who's who + where we fit" map. Deeper notes live in the [prior-art](/cleanyfin/research/prior-art-oss/) and [Jellyfin integration](/cleanyfin/research/jellyfin/) research, and in [Prior Art](/cleanyfin/project/prior-art/) and [Existing Work](/cleanyfin/project/existing-work/).
+Cleanyfin is not inventing a brand-new category; it assembles proven pieces that previously existed only *separately*. This is the landscape map of who does what and where Cleanyfin fits. Deeper notes live in [prior-art](/cleanyfin/research/prior-art-oss/), [Jellyfin integration](/cleanyfin/research/jellyfin/), [Prior Art](/cleanyfin/project/prior-art/), and [Existing Work](/cleanyfin/project/existing-work/).
 
 ## The two load-bearing foundations
 
-- **Jellyfin — the host we build ON (don't fork).** Native **Media Segments** landed in server 10.10 (Nov 2024) and matured in 10.11. A segment = `ItemId + StreamIndex + Type + StartTicks/EndTicks + Action`; **plugins** supply segments via `IMediaSegmentProvider`, and clients render the skip UI. cleanyfin registers as a standard segment provider (R02). Two structural facts to design around: (1) the **type enum is fixed** (Intro/Outro/Recap/Preview/Commercial/Unknown — no "Profanity"/"Nudity"), so cleanyfin carries its own category taxonomy in its DB and translates at emit time; (2) **client support is uneven** — Web + Android TV 0.18+ do skip today; Swiftfin (iOS/tvOS) and webOS lag; **no native mute action** exists yet, so MVP is skip-only with EDL for real mute (R07). Segments are also **global per item, not per-profile** — cleanyfin builds its own profile→category layer.
-- **SponsorBlock — the data MODEL we clone.** The reference architecture for crowdsourced timestamps: community submission, up/down voting, category re-voting, VIP/submitter moderation overrides, a **public downloadable DB dump**, and a **hash-prefix privacy query**. cleanyfin copies these mechanics wholesale (R08, R03), scoped to `(title/version + category)` instead of YouTube IDs. Its DB is **CC BY-NC-SA 4.0** — a license cleanyfin must *not* reuse, and a deliberate own-license choice it must make (Q40).
+- **Jellyfin — the host we build on (without forking).** Native **Media Segments** landed in server 10.10 and matured across 10.11 and 12.4. The shipped `MediaSegmentDto` carries only `Id`, `ItemId`, `Type`, `StartTicks`, and `EndTicks` (there is no `Action`, `StreamIndex`, or `Comment` field on Jellyfin's DTO, R14). Plugins supply segments via `IMediaSegmentProvider`, and clients render the skip UI. Cleanyfin registers as a standard segment provider (R02) and designs around three structural facts: (1) Jellyfin's **type enum is fixed** (Intro, Outro, Recap, Preview, Commercial, and Unknown), so Cleanyfin keeps its 9-category taxonomy in its own stores and translates `skip` spans to `Commercial` (configurable) at emit time; (2) **no native Media Segments mute action exists yet** (upstream request #3396), so Cleanyfin pairs native skips with shipped **live per-viewer Jellyfin Web profanity muting** (`osd.js`), an **experimental Google TV live muting prototype** (`TvLiveMuteController`), and `.edl`/`.mcf` exports for Kodi/mpv (R07); and (3) Jellyfin's provider pipeline is **global per item**, so Cleanyfin adds `MediaSegmentsActionFilter` and `/cleanyfin/profiles` for per-viewer cooperative filtering while keeping server-side bypass-resistant enforcement on the longer-term roadmap (R13).
+- **SponsorBlock — the data model we adapt.** SponsorBlock proved the architecture for crowdsourced timestamps: community submission, voting, moderation overrides, **public downloadable database dumps**, and **hash-prefix privacy queries**. Cleanyfin adapts those mechanics for movies and TV keyed by release fingerprint (R03, R08), strengthening them with Ed25519 signing keys, mandatory moderator approval, and verified-voter takedown quorum. SponsorBlock's dataset is licensed **CC BY-NC-SA 4.0**, so Cleanyfin chose **CC0-1.0** for its dataset and **AGPL-3.0-or-later** for its code (R15) and never ingests CC BY-NC-SA data into its CC0 corpus.
 
 ## Product reference points (the feature bar)
 
-| Product | What it is | Take-away for cleanyfin |
+| Product | What it is | Take-away for Cleanyfin |
 |---|---|---|
-| **ClearPlay** | Commercial, edit-list applied to your own player; ~14 categories; ~20 yrs legal | The FMA-safe architecture we emulate; the curated-catalog bar |
-| **VidAngel** | Commercial; post-lawsuit filters over your own Netflix/Prime/etc. streams | Cautionary tale (DRM+copies lost); word-level mute is the UX to aspire to |
-| **TVGuardian** | Hardware/CC audio filter; 150+ word dictionary; mutes + shows cleaned caption; no streaming | The sentence-level profanity-mute trick OSS hasn't matched |
+| **ClearPlay** | Commercial edit list applied in the user's own player; ~14 categories; 20+ years legal | The Family Movie Act architecture Cleanyfin emulates and the curated-catalog bar |
+| **VidAngel** | Commercial streaming filter over Netflix, Prime, and similar services | Cautionary legal lesson (DRM decryption and fixed copies lost in court); word-level mute is the UX standard |
+| **TVGuardian** | Hardware and closed-caption audio filter with a 150+ word dictionary | Inspiration for clean sentence- and word-level profanity muting |
 
 ## Where we fit — the landscape map
 
-```
+```text
               CROWDSOURCED DATA MODEL  ───────────────►
               (submit / vote / moderate / public dump)
         low                                         high
    ┌───────────────────────────┬──────────────────────────────┐
  J │  jacob-willden MCF plugin  │        ✦ cleanyfin ✦          │  Jellyfin-
  E │  (early, local .mcf,       │  (crowdsourced + federated +  │  native
- L │   no crowdsourcing)        │   per-profile + in-player mark)│
+ L │   no crowdsourcing)        │   per-profile + couch mark)   │
  L ├───────────────────────────┼──────────────────────────────┤
  Y │  TheIntroDB (intros only)  │  SponsorBlock (YouTube ads,   │  adjacent /
  F │  Intro Skipper (auto-detect)│  not content-filtering)      │  other host
  I └───────────────────────────┴──────────────────────────────┘
-   Adjacent hosts: Kodi + EDL · Plex + PlexAutoSkip · Stremio CleanStream
+   Adjacent hosts: Kodi + EDL, Plex + PlexAutoSkip, and Stremio CleanStream
 ```
 
-## Adjacent / interop players
+## Adjacent and interop players
 
-- **Kodi + EDL** — the simplest, oldest, most portable edit-decision format (`start end action`; 0=cut,1=mute,2=scene,3=commercial). **EDL is our real mute path** for Kodi/mpv and a first-class import/export target (R11).
-- **Plex + PlexAutoSkip** — closest Plex analog: server-side Python auto-skip/mute of markers, but **in maintenance mode, no shared DB**. Shows the single-instance, non-crowdsourced ceiling.
-- **Movie Content Filter (MCF)** — the open `.mcf`/WebVTT standard + taxonomy (`delight-im`) and its crowdsourced site. Real prior art to **interoperate with** (import/export), not dismiss (R11). Its Jellyfin port is the weak direct competitor above.
-- **Stremio CleanStream** — MCF-compatible crowdsourced addon; validates the model *and* that auto-skip is hard (it ships warnings first).
-- **cleanvid / monkeyplug** — subtitle- and speech-based profanity detection that emit EDL/JSON edit-decisions; **seed automation** for the Language category (suggestion-only, human-gated — R10).
-- **Intro Skipper + segment-editor** — the flagship `IMediaSegmentProvider` to clone, and an existing in-player "copy timestamps while you watch" marking UI to borrow for the companion PWA.
+- **Kodi + EDL:** The oldest, simplest portable edit-decision format (`start end action`, where 0 is cut and 1 is mute). `.edl` export is a first-class interop target for Kodi and mpv users (R11).
+- **Plex + PlexAutoSkip:** Closest Plex analog (server-side Python skipping and muting), but in maintenance mode with no shared database. Shows the ceiling of single-instance tools.
+- **Movie Content Filter (MCF):** Open `.mcf`/WebVTT standard and taxonomy (`delight-im`) plus its CC BY-NC-SA crowdsourced site. Cleanyfin treats `.mcf` as a first-class local import/export interop format (R11) while blocking third-party imports (`external-import`) from entering the CC0 Hub corpus (R15).
+- **Stremio CleanStream:** MCF-compatible crowdsourced Stremio addon validating community content filtering on another host.
+- **cleanvid and monkeyplug:** Subtitle- and speech-based profanity detection emitting edit decisions; inspiration for Cleanyfin's suggestion-only subtitle scanner (R10).
+- **Intro Skipper and segment-editor:** Key references for Jellyfin's `IMediaSegmentProvider` contract and in-player timestamp marking workflows.
 
-## Where cleanyfin sits (the gap)
+## Where Cleanyfin sits (the gap)
 
-Every existing OSS project has *some* of the pieces; **none has all four together**: (1) real crowdsourcing + moderation, (2) federation / self-host, (3) native per-profile Jellyfin enforcement + request-bypass, (4) frictionless in-player marking. That four-way intersection — SponsorBlock's data model + VidAngel's experience, on Jellyfin, metadata-only — is cleanyfin's whole reason to exist. See [Architecture](/cleanyfin/design/architecture/) for how the plugin + server + PWA realize it, and [Existing Work](/cleanyfin/project/existing-work/) for the head-to-head.
+Every earlier open-source project covered only part of the picture, and none combined all four pillars: (1) crowdsourced moderation with Ed25519 keys, (2) self-hosted federation with turnkey mirrors and signed curator bundles, (3) per-viewer Jellyfin filtering (cooperative today per R13 with routine per-movie unlocks deprioritized per R17, and server-side enforcement on the longer-term roadmap), and (4) frictionless couch marking across Web, phone, and Google TV. See [Architecture](/cleanyfin/design/architecture/) for how the four stacks realize it and [Existing Work](/cleanyfin/project/existing-work/) for the direct comparison.
 
 ## Sources
 
 - Jellyfin Media Segments — <https://jellyfin.org/docs/general/server/metadata/media-segments/>
-- SponsorBlock — <https://github.com/ajayyy/SponsorBlock> · API — <https://wiki.sponsor.ajay.app/w/API_Docs>
-- MCF standard — <https://github.com/delight-im/MovieContentFilter> · Jellyfin port — <https://github.com/jacob-willden/jellyfin-plugin-moviecontentfilter>
-- Kodi EDL — <https://kodi.wiki/view/Edit_decision_list> · PlexAutoSkip — <https://github.com/mdhiggins/PlexAutoSkip>
-- cleanvid — <https://github.com/mmguero/cleanvid> · CleanStream — <https://github.com/ameen-roayan/stremio-cleanstream>
+- SponsorBlock — <https://github.com/ajayyy/SponsorBlock>
+- SponsorBlock API — <https://wiki.sponsor.ajay.app/w/API_Docs>
+- MCF standard — <https://github.com/delight-im/MovieContentFilter>
+- Jellyfin MCF port — <https://github.com/jacob-willden/jellyfin-plugin-moviecontentfilter>
+- Kodi EDL — <https://kodi.wiki/view/Edit_decision_list>
+- PlexAutoSkip — <https://github.com/mdhiggins/PlexAutoSkip>
+- cleanvid — <https://github.com/mmguero/cleanvid>
+- CleanStream — <https://github.com/ameen-roayan/stremio-cleanstream>

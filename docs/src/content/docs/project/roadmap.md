@@ -61,11 +61,21 @@ Shipped and CI-tested across both Jellyfin `10.11` (.NET 9) and `12.4` (.NET 10)
 
 ## Active Focus — Dogfooding & Public Database Readiness
 
-`v0.2.0` is published on GitHub Releases, GHCR (`ghcr.io/cybersader/cleanyfin-api:0.2.0`), and the Jellyfin Plugin Catalog (`https://cybersader.github.io/cleanyfin/manifest.json`). Since `v0.2.0`, `main` also includes private movie catalog discovery (`GET /api/v1/catalog`, opt-in signed title links), cross-copy v2 affine/piecewise alignment with zero-second-SRT auto-align, live compiled C#-to-Go integration CI (`live-hub-ci.yml`), in-plugin per-viewer filter profiles (`/cleanyfin/profiles`, with optional Jellyfin parental-rating fallback), and live per-viewer profanity muting in Jellyfin Web (per R17, routine per-movie unlock requests are deprioritized). Remaining unfinished work:
+**Published release (`v0.2.0`):** `v0.2.0` is published on GitHub Releases, GHCR (`ghcr.io/cybersader/cleanyfin-api:0.2.0`), and the Jellyfin Plugin Catalog (`https://cybersader.github.io/cleanyfin/manifest.json`).
 
-- **Real-world household dogfooding:** End-to-end movie-night testing across Jellyfin `12.4`, Jellyfin Web OSD and live Web muting, per-viewer profiles across Kids/Teens/Adults accounts, Wholphin on Google TV, the signed Google TV Quick-Mark APK, the embedded Go Hub Web UI, and real-world evaluation of the provisional 15-second local review audio preview (R16), fixing ergonomic rough edges found in daily viewing.
+**Shipped on `main` since `v0.2.0` (staged for the next release):**
+
+- **Wave A Go Hub hardening (PR #64):** Optional invite-only submissions (`CLEANYFIN_SUBMISSION_POLICY=verified`), batch segment submission (`POST /api/v1/segments/batch`, up to 200 rows per call), release-level moderation (`POST /api/v1/releases/{fingerprint}/status`), permanent DMCA/emergency takedowns (`POST /api/v1/takedowns`), public moderation audit log (`GET /api/v1/moderation/log`), and safe online SQLite WAL backups (`hubctl backup`).
+- **Rights-safe CC0 sharing, SDH guardrails, and 15-second audio preview (PR #65 & PR #70):** Explicit CC0-1.0 sharing gate that blocks `external-import` marks from leaving the household, signed batch Hub sharing in chunks of up to 100 with sequential fallback for older Hubs, SDH/homograph subtitle scan guardrails, and the provisional 15-second unstored local review audio preview (`R16`).
+- **Private Movie Catalog & v2 cross-copy alignment (PR #66, PR #67, PR #68, PR #69, PR #71):** Full public catalog endpoint (`GET /api/v1/catalog` with ETag caching and opt-in signed title links), versioned v2 affine and piecewise release calibrations (`calibration_v2`), zero-second-SRT auto-align with exact runtime checks, expanded mirror sync, and live compiled C#-to-Go integration CI (`live-hub-ci.yml`).
+- **Per-viewer profiles & live Web profanity muting (PR #72 & PR #73):** In-plugin per-viewer filter profiles (`/cleanyfin/profiles`, `MediaSegmentsActionFilter` on `GetItemSegments`, optional Jellyfin parental-rating fallback), live per-viewer profanity muting in Jellyfin Web (`osd.js` + `GET /Cleanyfin/marking/items/{itemId}/mutes`), and `R17` deprioritizing routine per-movie unlock requests.
+- **Experimental Google TV live profanity muting prototype (PR #74):** `TvLiveMuteController` in `tv-companion/` paired with the plugin's millisecond `GET /Cleanyfin/marking/tv-clock` endpoint (`TvPlaybackClock`), required target `deviceName` filtering, `Test TV Mute (2s)` diagnostics, and crash-safe audio restoration.
+
+**Remaining unfinished work:**
+
+- **Real-world household dogfooding:** End-to-end movie-night testing across Jellyfin `12.4`, Jellyfin Web OSD and live Web muting, per-viewer profiles across Kids/Teens/Adults accounts, Wholphin on Google TV, the signed Google TV Quick-Mark APK and its experimental live profanity muting prototype, the embedded Go Hub Web UI, and real-world evaluation of the provisional 15-second local review audio preview (R16), fixing ergonomic rough edges found in daily viewing.
 - **Public database and pipeline readiness:** Remaining open items before operating a public community Hub: evaluation of local word-tightening and acoustic alignment after testing the provisional R16 boundary, public hosting with U.S. DMCA §512 agent hygiene, ClearPlay post-2015 patent freedom-to-operate check, and Jellyfin FLOSS naming check (`team@jellyfin.org`).
-- **Catalog and release polish:** Keep `publish-release` artifacts isolated from repo root `assets/` before `v0.2.1` and evaluate native Go cross-compilation in `server/Dockerfile` to speed up multi-arch releases.
+- **Catalog and release polish:** Evaluate native Go cross-compilation in `server/Dockerfile` to speed up multi-arch releases and cut `v0.2.1` / `v0.3.0` once household dogfooding checks pass.
 
 ---
 

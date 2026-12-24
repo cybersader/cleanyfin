@@ -1,6 +1,6 @@
 ---
 title: Contribution Workflows
-description: How a mark goes from a couch button press to a reviewed household skip, a signed Hub contribution, a curator endorsement, and a mirrored dataset.
+description: How a mark goes from a couch button press to a reviewed household skip or mute, a CC0 signed Hub contribution, a curator endorsement, and a mirrored dataset.
 sidebar:
   order: 4
 ---
@@ -20,33 +20,41 @@ Four marking surfaces feed the same household capture store on your Jellyfin ser
 
 All timestamps are stored as **integer milliseconds relative to the release**, and no audio, video, screenshot, or subtitle text is ever transmitted to a Hub (R01).
 
-## 2. Reviewing, cross-rip calibration, and Hub voting (`/cleanyfin/review`)
+## 2. Reviewing, rapid triage, cross-rip alignment, and Hub sharing (`/cleanyfin/review`)
 
 After the movie (or via the 3-minute phone handoff), a household reviewer opens `/cleanyfin/review`:
 
-1. **Refine and publish locally:** Trim exact start and end timestamps, pick the category (`profanity`, `sexual_dialogue`, `sex_scene`, `nudity`, `violence`, `gore`, `disturbing`, `substance_use`, `crude`), severity (`0` to `3`), and action (`skip`, `mute`, or `mark`), then approve for native Jellyfin playback.
-2. **Inspect and vote on Hub segments:** When a Hub is configured, Review fetches matching community segments using k-anonymity hash-prefix queries so reviewers can compare them against local marks and cast signed **upvote (`+1`)** or **downvote (`-1`)** signals (`POST /Cleanyfin/marking/hub-vote`) using their per-user Ed25519 key.
-3. **Share accepted marks to the Hub:** Reviewers can publish accepted household marks to the primary Hub (`POST /Cleanyfin/marking/items/{itemId}/share-hub`), with duplicate detection and per-user Ed25519 signing (`cleanyfin-request-v1`).
-4. **Compare subtitles for cross-rip calibration (R04):** If your copy is a different rip from a release that already has Hub segments, you can select or upload a reference `.srt`/`.vtt` file in `/cleanyfin/review`. `SubtitleAlignment.cs` compares normalized cue timing strictly inside your Jellyfin server, displays the computed millisecond offset and anchor count, and lets you publish a signed metadata-only calibration (`sourceFingerprint`, `targetFingerprint`, `offsetMs`, durations, and anchor count) to `POST /api/v1/calibrations`.
-5. **Export portable files:** Download **MovieContentFilter `.mcf` (1.1.0)** or **Kodi/mpv `.edl`** files directly from Review or from the Hub's embedded Web UI.
+1. **Refine and publish locally:** Trim exact start and end timestamps, pick the category (`profanity`, `sexual_dialogue`, `sex_scene`, `nudity`, `violence`, `gore`, `disturbing`, `substance_use`, `crude`), severity (`0` to `3`), and action (`skip`, `mute`, or `mark`), then approve for household playback (per-viewer skips via `MediaSegmentsActionFilter` and live Web/TV profanity muting via `/mutes`).
+2. **Suggestion-only subtitle scan with SDH/homograph guardrails (R10):** Reviewers can scan local subtitles for profanity suggestions. The scanner applies SDH (hearing-impaired bracketed/speaker-label) and homograph guardrails to cut false positives, and every match enters the review queue strictly as a proposal until a human accepts it.
+3. **Provisional 15-second local audio preview (R16):** While triaging proposed marks inside `/cleanyfin/review`, reviewers can listen to a bounded 15-second local FFmpeg audio preview (`GET /Cleanyfin/marking/items/{itemId}/audio-preview`, `Cache-Control: no-store`, zero files written to disk, strictly inside the household Jellyfin server) to verify whether a spoken line actually needs muting or tightening.
+4. **Inspect and vote on Hub segments:** When a Hub is configured, Review fetches matching community segments using 5-character k-anonymity hash-prefix queries so reviewers can compare them against local marks and cast signed **upvote (`+1`)** or **downvote (`-1`)** signals (`POST /Cleanyfin/marking/items/{itemId}/hub-vote`) using their per-user Ed25519 key.
+5. **Rights-safe CC0-1.0 batch sharing to the Hub:** Sharing accepted household marks (`POST /Cleanyfin/marking/items/{itemId}/share-hub`) requires explicit **CC0-1.0** confirmation and automatically excludes any mark tagged `external-import` (imported from third-party filter files such as CC BY-NC-SA `.mcf` lists) so only rights-clear original household marks enter the public CC0 corpus (R15). Eligible marks are submitted in signed batches of up to 100 per call via `POST /api/v1/segments/batch` (falling back automatically to sequential `POST /api/v1/segments` when talking to older Hubs returning 404 or 405), relying on Hub natural-key deduplication and per-user Ed25519 signing (`cleanyfin-request-v1`).
+6. **Private Movie Catalog discovery and opt-in title linking:** Review can download the Hub's full ETag-cached catalog (`GET /api/v1/catalog`) and match your movie locally inside Jellyfin (`GET /Cleanyfin/marking/items/{itemId}/hub-candidates`) to discover other rips of the same film without ever telling the Hub which title you own. Reviewers who share marks can also opt in to publish a signed title link (`POST /Cleanyfin/marking/items/{itemId}/publish-title` -> `POST /api/v1/releases/title`) so other households can discover that release in the catalog.
+7. **Cross-rip alignment (v1 fixed offset and v2 zero-second-SRT auto-align, R04):**
+   - **Zero-second-SRT auto-align (`POST /Cleanyfin/marking/items/{itemId}/hub-align-auto`):** When a candidate release from the Private Movie Catalog already has approved Hub segments, Review can align your local copy using only your local subtitle track plus the candidate's metadata and runtime, computing a versioned v2 affine or piecewise calibration (`POST /api/v1/calibrations/v2`) with exact duration checks.
+   - **Two-subtitle comparison (`hub-calibrate-preview` / `hub-calibrate`):** Reviewers can also compare a local subtitle track against another rip's `.srt`/`.vtt` file strictly inside Jellyfin (`SubtitleAlignment.cs`) to compute a fixed millisecond offset or affine/piecewise mapping and publish a signed metadata-only calibration (`POST /api/v1/calibrations` or `POST /api/v1/calibrations/v2`).
+8. **Export portable files:** Download **MovieContentFilter `.mcf` (1.1.0)** or **Kodi/mpv `.edl`** files directly from Review or from the Hub's embedded Web UI.
 
 ## 3. Hub moderation and embedded Web UI (`/`)
 
-Every Go Hub serves a zero-external-dependency Web UI at `/` with four tabs (**Overview**, **Lookup & Export**, **Curators**, and **Sign & Moderate**):
+Every Go Hub serves a zero-external-dependency Web UI at `/` with three tabs: **Overview and Lookup**, **Curators**, and **Console**.
 
 | Mechanism | Shipped rule | Why |
 | --- | --- | --- |
-| **Per-key Ed25519 identity** | Writes are signed with `cleanyfin-request-v1` (method, path, timestamp, nonce, body SHA-256). No email or password account is required. | Prevents spoofing and replay without collecting PII. |
-| **Browser WebCrypto signing** | The Hub Web UI signs requests locally in browser memory using the WebCrypto Ed25519 API. Private keys are never transmitted to the server. | Safe moderation and curator management from any browser without installing CLI tools. |
-| **Moderator approval** | New submissions start `pending` and are never served by default until a configured moderator (`CLEANYFIN_MODERATOR_KEYS`) marks them `approved`. | Stops unvetted or hostile skips from reaching households. |
+| **Per-key Ed25519 identity** | Writes are signed with `cleanyfin-request-v1` (method, path, timestamp, nonce, body SHA-256). No email or password account is required. | Prevents spoofing and replay without collecting personal data. |
+| **Browser WebCrypto signing** | The **Console** tab signs requests locally in browser memory using the WebCrypto Ed25519 API. Private keys are never transmitted to the server. | Safe moderation and curator management from any browser without installing CLI tools. |
+| **Moderator approval** | New submissions start `pending` and are never served by default until a configured moderator (`CLEANYFIN_MODERATOR_KEYS`) marks them `approved` (per segment or across a whole release via `POST /api/v1/releases/{fingerprint}/status`). | Stops unvetted or hostile skips from reaching households. |
+| **Optional invite-only policy** | Setting `CLEANYFIN_SUBMISSION_POLICY=verified` restricts new submissions (single, batch, calibrations, title links) to `verified` contributors and moderators. | Lets public or community Hubs defend against anonymous spam waves without adding account walls. |
 | **Verified-voter takedown quorum** | Taking down an `approved` segment (`approved -> hidden`) requires at least `CLEANYFIN_HIDE_QUORUM` verified/moderator downvotes and more verified downvotes than upvotes. | Prevents unilateral takedowns while keeping vandalism easy to reverse. |
-| **Rate limits and size caps** | Per-IP and per-key write rate limits, span caps (at most 10 minutes and 20% of runtime), and optional SQLite `CLEANYFIN_MAX_DB_BYTES` guard. | Protects self-hosted Hubs on modest hardware. |
+| **Permanent DMCA / emergency takedowns** | Moderators can issue permanent takedowns via `POST /api/v1/takedowns` (recorded in the `takedown` table), hiding affected entries and blocking re-submission with HTTP `451`. | Supports DMCA §512 and emergency abuse compliance cleanly. |
+| **Public moderation audit log** | Every status, trust, release, and takedown action is appended to `moderation_log` and readable via `GET /api/v1/moderation/log`. | Makes Hub governance transparent and auditable by mirrors and households. |
+| **Rate limits and size caps** | Per-IP and per-key write rate limits, new-key row budgets, batch cap (up to 200 segments per Hub HTTP call), span caps (at most 10 minutes and 20% of runtime), and optional SQLite `CLEANYFIN_MAX_DB_BYTES` guard. | Protects self-hosted Hubs on modest hardware. |
 
 ## 4. Curators, self-syncing mirrors, and signed Git bundles (R09)
 
 - **Curator Directory:** Verified contributors and moderators can publish a handle, display name, and bio on the Hub, then endorse or lock approved segments. Households copy handles from the Hub's **Curators** tab into Jellyfin's `SubscribedCurators` setting (and can optionally enable `CuratorsOnly`).
 - **Zero-trust precedence:** The Jellyfin plugin enforces precedence locally in this order: **household marks > subscribed curator locked segments > subscribed curator endorsed segments > general approved community segments**, scoped per category so an excluded category can never suppress an allowed one.
-- **Self-syncing read-only mirrors:** Anyone can mirror a Hub using `docker-compose.mirror.yml` (`CLEANYFIN_READ_ONLY=true` and `CLEANYFIN_MIRROR_SOURCE=<upstream>`). Mirrors sync segments, calibrations, curator profiles, and endorsements atomically on a 15-minute schedule and refuse to overwrite a writable Hub database.
+- **Self-syncing read-only mirrors:** Anyone can mirror a Hub using `docker-compose.mirror.yml` (`CLEANYFIN_READ_ONLY=true` and `CLEANYFIN_MIRROR_SOURCE=<upstream>`). Mirrors sync atomically on a 15-minute schedule across all six dump endpoints (`/api/v1/dump`, `/api/v1/calibrations/dump`, `/api/v1/calibrations/v2/dump`, `/api/v1/releases/title/dump`, `/api/v1/curators/dump`, and `/api/v1/curators/endorsements/dump`) and refuse to overwrite a writable Hub database.
 - **Signed Git curator bundles (`cleanyfin-curator-bundle-v1`):** Curators can export their endorsed segments and calibrations into a deterministic, timestamp-free, Ed25519-signed JSON file suitable for Git hosting:
 
 ```bash
@@ -58,4 +66,4 @@ Verification enforces exact canonical JSON bytes, sorted order, keyId-to-publicK
 
 ## 5. Automation gate (R10)
 
-Automated subtitle word-list scans stay strictly **suggestion-only**: scanned matches enter a household's review queue and never become active Jellyfin skips or Hub submissions until a human reviewer explicitly confirms and approves them.
+Automated subtitle word-list scans stay strictly **suggestion-only**: scanned matches enter a household's review queue and never become active Jellyfin skips, live mutes, or Hub submissions until a human reviewer explicitly confirms and approves them.

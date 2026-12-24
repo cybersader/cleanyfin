@@ -1,82 +1,59 @@
 ---
 title: Vision
-description: The elevator pitch, the one-year picture, and the longer arc from a single self-host node to a curator-signed federation.
+description: The elevator pitch, what success looks like for households, and the longer arc from a single self-hosted node to curator-signed federation and longer-term enforcement.
 sidebar:
   order: 2
 ---
 
 ## The elevator pitch
 
-cleanyfin is an open-source, self-hosted **content-filtering layer for Jellyfin**, backed by a **federated, crowdsourced database of tagged segments**. It gives you the VidAngel *experience* (skip/mute profanity, violence, nudity — gated per viewer profile) on a SponsorBlock *data model* (community-submitted, voted, moderated timestamps anyone can mirror).
+Cleanyfin is an open-source, self-hosted **content-filtering layer for Jellyfin**, backed by a **federated, crowdsourced database of tagged segments**. It brings the ClearPlay and VidAngel experience (skipping and muting profanity, violence, and nudity per viewer profile) onto a SponsorBlock-style open data model (community-submitted, moderated, mirrorable timestamps under CC0-1.0).
 
-It is **DMCA-safe by construction**: cleanyfin ships **only** timestamps + category metadata + edit-decisions, applied in real time to media the user already owns, in the user's own player. It never hosts, caches, transcodes, proxies, or decrypts a single frame of A/V — the exact line ClearPlay stayed behind and VidAngel crossed (R01, [legal research](/cleanyfin/research/legal/)).
+It is **DMCA-safe by construction**: Cleanyfin distributes **only** timestamps, category metadata, and edit-decisions applied in real time to media the user already owns, inside the user's own player. It never hosts, caches, transcodes, proxies, or decrypts a single frame of A/V over any network and never creates a fixed edited copy of any film, staying strictly on the ClearPlay side of the Family Movie Act boundary (R01; see [R16](/cleanyfin/project/decisions/) for the provisional local-only unstored 15-second review audio preview and [legal research](/cleanyfin/research/legal/)).
 
-Category word: **"layer/filter."** Not a VidAngel clone, not a media server.
+Category word: **"layer/filter."** Not a VidAngel clone, and not a separate media server.
 
-## What success looks like in one year
+## What success looks like
 
-A Jellyfin admin should be able to:
+A Jellyfin household admin should be able to:
 
-1. **Install one plugin** — a thin C# `IMediaSegmentProvider` added from a manifest URL — and **run one `docker compose up`** to stand up the segment API + companion marking PWA. Non-expert self-host in ~5 minutes; backup is copying a file. (R02, Hard Constraint #2; [Architecture](/cleanyfin/design/architecture/))
-2. Give **households per-profile filtering**: each kid's profile resolves the 9 categories × severity to skip/mute actions, with a **"request a bypass"** escape hatch (v1 = admin dashboard toggle with expiry). (R05, R06)
-3. Have **contributors mark segments in the companion app** — stamp in/out points while watching, three taps, no signup — that flow into a moderation queue (vote + curator lock). (R08, R10; [Contribution Workflows](/cleanyfin/design/contribution-workflows/))
-4. Watch the **community DB grow and mirror freely**: the whole dataset publishes as periodic public dumps; standing up a read-only mirror is a documented 5-minute task (sb-mirror pattern). (R03; [federation research](/cleanyfin/research/federation/))
+1. **Install one plugin** from the Jellyfin catalog manifest (`https://cybersader.github.io/cleanyfin/manifest.json`) and optionally run **one `docker compose up`** to stand up a self-hosted Go Hub with its embedded Web UI. A non-expert is running in minutes, and writable Hub backups are a single `hubctl backup` command (R02; [Architecture](/cleanyfin/design/architecture/)).
+2. **Give every family member their own filter rules:** Assign **Kids**, **Teens**, **Adults / Unfiltered**, or custom per-category severity thresholds per Jellyfin account at `/cleanyfin/profiles` (with optional fallback to Jellyfin's parental-rating limits). Routine viewer-initiated per-movie unlock requests stay out of the core flow because profiles handle day-to-day household differences cleanly (R05, R06, R17).
+3. **Mark scenes effortlessly from the couch:** Stamp moments from Jellyfin Web (`Shift+M` / `Shift+S`), a phone shortcut (`/cleanyfin`), or a spare remote button on Google TV, then refine and share rights-clear CC0 marks from `/cleanyfin/review` using pseudonymous Ed25519 keys with no account wall (R08, R10, R15; [Contribution Workflows](/cleanyfin/design/contribution-workflows/)).
+4. **Watch the community database grow and mirror freely:** Stand up a self-syncing read-only mirror with one Compose file, configure multi-mirror failover in Jellyfin, subscribe to trusted curators, and verify deterministic signed Git curator bundles (R03, R09; [federation research](/cleanyfin/research/federation/)).
 
-### Honest scope of the one-year picture
+### Honest scope today
 
-- **Filtering is SKIP-only** on native clients (Web + Android TV) — Jellyfin has no mute action yet. Real profanity **mute ships via EDL export** for Kodi/mpv. We say so plainly; native mute is upstream-gated. (R07; [Tradeoffs](/cleanyfin/project/tradeoffs/))
-- **Segments key to a release fingerprint** (moviehash + exact duration); when confidence is low, cleanyfin **fails safe** — "no verified data for this exact file" — rather than mis-timing a family-safety filter. (R04)
-- The **server + its open dataset are the product**; the plugin and PWA are thin clients.
+- **Cooperative filtering first; server-side enforcement longer term (R13):** Native Jellyfin Media Segments skips (default `Commercial`), live per-viewer Jellyfin Web profanity muting (`osd.js`), and the experimental Google TV live profanity muting prototype (`TvLiveMuteController`) all work cooperatively without forking Jellyfin or Wholphin. Genuine bypass-resistant server-side enforcement remains a separately gated longer-term roadmap track.
+- **Native upstream mute is still open (R07):** Jellyfin's own Media Segments API still has no native mute action (upstream request #3396). Live Web muting, experimental Google TV muting, and `.edl`/`.mcf` exports fill the gap today without silently converting mutes into skips.
+- **Fail-safe version matching (R04):** Segments key to `(moviehash + exact duration)`, bridged across rips by Private Movie Catalog local discovery and approved v1/v2 calibrations. When no verified match exists, Cleanyfin applies no community segments rather than silently mis-timing a family filter.
 
 ## The longer arc
 
-The whole point is that the **openness promise stays credible without ever building heavy distributed-systems machinery**. Each stage delivers a real property; nothing later stage requires re-doing an earlier one.
+The goal is keeping the **openness promise credible without heavy distributed-systems machinery**. Each stage adds a real property without forcing a rewrite of earlier layers:
 
+```text
+Stage 1  Single self-host node   (SHIPPED)   one compose file; SQLite WAL + hubctl backup; per-viewer profiles; Web/TV marking & muting
+Stage 2  Mirror network          (SHIPPED)   public dumps + turnkey self-syncing read-only mirrors + 5-URL failover
+Stage 3  Curator federation      (SHIPPED)   subscribable curators, local lock precedence, and Ed25519-signed Git bundles (hubctl)
+Stage 4  Cross-rip alignment     (SHIPPED)   Private Movie Catalog local matching + v1 offset & v2 affine/piecewise calibrations + zero-2nd-SRT auto-align
+Stage 5  Broader interop         (SHIPPED)   .mcf 1.1.0 and Kodi/mpv .edl export, rights-safe CC0 sharing gate
+Stage 6  Native mute & hardening (ONGOING)   upstream Jellyfin mute (#3396), R16 audio-preview evaluation, public Hub §512 readiness, longer-term R13 enforcement
 ```
-Stage 1  Single self-host node        one docker compose up; SQLite file; skip on Web/AndroidTV; EDL mute
-Stage 2  Mirror network               public dumps + trivial read-only mirrors (sb-mirror); offline/anti-lock-in
-Stage 3  Curator federation           signed Git-bundle dumps; per-curator keypairs; fork/PR; subsidiarity realized
-Stage 4  Native mute                   when upstream Jellyfin ships a mute action, drop it in (no re-architecture)
-Stage 5  Cross-rip alignment           optional Chromaprint audio-anchor auto-align; one segment covers many rips
-Stage 6  Broader interop               Kodi/EDL round-trip, MCF import/export, other servers/players
-```
-
-### Stage 1 — Single-node self-host (v1)
-
-Thin C# `IMediaSegmentProvider` plugin + a small self-hostable Go API (single static binary embedding the PWA, `modernc.org/sqlite`, SQLite-WAL) + the marking PWA. One `docker compose up` or a binary + systemd. This is the whole product on day one. (R02; [Architecture](/cleanyfin/design/architecture/))
-
-### Stage 2 — Mirror network
-
-Publish the **entire dataset as periodic public dumps** from day one; make read-only mirrors a first-class, documented feature (incremental HTTP range sync, sb-mirror pattern). A household holds a full local copy that works fully offline; reads survive the hub dying. This *is* the v1 "federation." (R03; [federation research](/cleanyfin/research/federation/) R1–R2)
-
-### Stage 3 — Signed-Git-bundle curator federation (subsidiarity realized)
-
-Define the dump format now as **signed, curator-scoped bundles** that can live in a Git repo (fork / PR / pull). A curator becomes a repo/branch or a signed bundle families subscribe to; conflicting community norms coexist as competing segment sets with a clear precedence rule (subscribed-curator-locked > community-voted > unmoderated). Live submission stays on the API server; durable distribution moves to auditable, tamper-evident Git — borrowing nostr-style signed contributions without adopting relays. (R09; [federation research](/cleanyfin/research/federation/) R7)
-
-### Stage 4 — Native mute
-
-Today native Jellyfin clients only skip. When upstream ships a mute action, cleanyfin's default category→action map (profanity/sexual_dialogue/crude → mute) lights up on Web/Android TV with no schema change. We **track upstream, don't hack playback**. (R07; [Tradeoffs](/cleanyfin/project/tradeoffs/))
-
-### Stage 5 — Optional Chromaprint cross-rip alignment
-
-v1 keys every segment to `(moviehash + exact duration)` = exact-file only, which is correct-by-construction but coverage is sparse. A later **opt-in** Chromaprint audio-anchor layer computes the offset between rips so one authored segment auto-aligns across editions. It stays opt-in and fail-safe — never silently mis-time a family filter. (R04; [federation research](/cleanyfin/research/federation/) F6)
-
-### Stage 6 — Broader interop
-
-First-class **MCF (.mcf/WebVTT) + Kodi EDL import/export** so cleanyfin interoperates with the existing MovieContentFilter ecosystem, PlexAutoSkip, Stremio CleanStream, and can seed a non-empty DB — then reach toward other servers/players. (R11; [Prior Art](/cleanyfin/project/prior-art/))
 
 ## Explicitly OUT of scope (permanent non-goals)
 
 | Non-goal | Why |
 |---|---|
-| **Hosting / caching / transcoding / exporting media** | The legal keystone. Metadata only, forever. An "export a filtered MP4" feature forfeits Family-Movie-Act protection. (R01) |
-| **DRM circumvention** (rip-your-disc helpers, decrypting streams) | DMCA §1201 is strict-liability; it destroyed VidAngel independent of infringement. cleanyfin never touches a TPM. (R01) |
-| **Hyperscalers / Kubernetes** | Self-host is the mission. Single-node resilience via `restart: unless-stopped` + healthcheck + file/Litestream backup — no AWS/GCP/k8s. |
-| **Forced accounts** | Contribution safety = pseudonymous submitter IDs + moderation, never an account wall. (R08) |
-| **Forking Jellyfin or its clients** | Build on native Media Segments; ride the native skip UI; contribute upstream instead. |
-| **Heavy S2S protocols** (ActivityPub / nostr / matrix / shared-DB CRDTs) | Mirrors + signed Git dumps deliver subsidiarity at a fraction of the cost. Deferred, not planned. (R03) |
-| **Filtering commercial DRM streams** (VidAngel's pivot model) | Only the user's own Jellyfin library files — the cleanest, most defensible scope. |
+| **Hosting, caching, transcoding, or exporting media** | The legal keystone (R01). Metadata only over every network, and never a fixed edited copy of any film. *(The provisional R16 local review audio preview stays strictly inside the household server, unstored, and capped at 15 seconds while under evaluation.)* |
+| **DRM circumvention** (rip-your-disc helpers or decrypting streams) | DMCA §1201 carries strict liability independent of infringement. Cleanyfin never touches a technological protection measure (R01). |
+| **Hyperscalers or Kubernetes** | Self-hosting is the mission. Single-node resilience via `restart: unless-stopped`, `/healthz`, and `hubctl backup` or Litestream keeps setup accessible. |
+| **Forced accounts** | Contribution safety comes from local Ed25519 signing keys, moderator approval, verified-voter takedown quorum, and curator locks rather than an email/password wall (R08). |
+| **Forking Jellyfin or its clients** | Build cleanly on native Media Segments, in-memory Web overlays, and lightweight companion surfaces; contribute upstream instead (R02). |
+| **Heavy S2S protocols** (ActivityPub, Nostr, Matrix, or shared-DB CRDTs) | Public dumps, self-syncing mirrors, and signed Git curator bundles deliver real subsidiarity at a fraction of the operational cost (R03). |
+| **Filtering commercial DRM streams** | Operating strictly on the household's own Jellyfin library files keeps the legal and technical scope clean (R01). |
+| **Routine per-movie unlock requests** | Per-viewer filter profiles handle different family standards cleanly without turning unlocks into an everyday viewer habit (R17). |
 
-Reality checks: the FMA safe harbor is **US-only** (no EU/UK equivalent) — federation stays jurisdiction-aware and nodes bear their own local risk. A **freedom-to-operate review** of ClearPlay's post-2015 patents belongs before any funded launch. (See [legal research](/cleanyfin/research/legal/) and [Open Questions](/cleanyfin/project/open-questions/).)
+Reality checks: the U.S. Family Movie Act safe harbor is **U.S.-only** (no EU or UK statutory equivalent), so independent node operators bear their own local legal responsibility, and a targeted **freedom-to-operate review** of ClearPlay's post-2015 patents belongs before any funded launch (see [legal research](/cleanyfin/research/legal/) and [Open Questions](/cleanyfin/project/open-questions/)).
 
-Next: the two feasibility spikes and the data-license call gate real code — see the [Roadmap](/cleanyfin/project/roadmap/).
+Next: install or self-host in five minutes via [Start here](/cleanyfin/start-here/), or check what is shipped and what is next on the [Roadmap](/cleanyfin/project/roadmap/).
