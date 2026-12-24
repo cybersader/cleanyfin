@@ -40,8 +40,13 @@ class SecureTokenStore(context: Context) {
         private const val KEY_TRIGGER_KEY_CODE = "trigger_key_code"
         private const val KEY_TRIGGER_SCAN_CODE = "trigger_scan_code"
         private const val KEY_TRIGGER_MODE = "trigger_mode"
+        private const val KEY_LIVE_MUTE_ENABLED = "live_mute_enabled"
+        private const val KEY_LIVE_MUTE_PAD_MS = "live_mute_pad_ms"
+        private const val KEY_OWNS_MUTE = "cleanyfin_owns_mute"
+        private const val KEY_TOKEN_GENERATION = "token_generation"
         const val MODE_MODAL = "modal"
         const val MODE_INSTANT = "instant"
+        const val DEFAULT_LIVE_MUTE_PAD_MS = 250L
     }
 
     private val securePrefs = context.applicationContext.getSharedPreferences(SECURE_PREFS, Context.MODE_PRIVATE)
@@ -57,6 +62,8 @@ class SecureTokenStore(context: Context) {
             .putString(KEY_TOKEN_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
             .putString(KEY_TOKEN_SERVER_URL, boundServerUrl)
             .apply()
+        val nextGen = configPrefs.getLong(KEY_TOKEN_GENERATION, 0L) + 1L
+        configPrefs.edit().putLong(KEY_TOKEN_GENERATION, nextGen).apply()
     }
 
     /**
@@ -115,8 +122,34 @@ class SecureTokenStore(context: Context) {
             .remove(KEY_TOKEN_IV)
             .remove(KEY_TOKEN_SERVER_URL)
             .apply()
-        configPrefs.edit().remove(KEY_USER_NAME).apply()
+        val nextGen = configPrefs.getLong(KEY_TOKEN_GENERATION, 0L) + 1L
+        configPrefs.edit()
+            .remove(KEY_USER_NAME)
+            .putLong(KEY_TOKEN_GENERATION, nextGen)
+            .apply()
     }
+
+    /** Clears stored token ONLY if it still matches [expectedServerUrl] and [expectedToken] so stale 401s cannot wipe a newer sign-in. */
+    @Synchronized
+    fun clearTokenIfMatches(expectedServerUrl: String, expectedToken: String): Boolean {
+        val current = loadToken(expectedServerUrl) ?: return false
+        if (current != expectedToken) return false
+        clearToken()
+        return true
+    }
+
+    val tokenGeneration: Long
+        get() = configPrefs.getLong(KEY_TOKEN_GENERATION, 0L)
+
+    /**
+     * Synchronous crash-recovery flag persisted via commit() before muting STREAM_MUSIC so a restart after a crash,
+     * force-stop, or app update mid-span always restores TV sound.
+     */
+    var cleanyfinOwnsMute: Boolean
+        get() = configPrefs.getBoolean(KEY_OWNS_MUTE, false)
+        set(value) {
+            configPrefs.edit().putBoolean(KEY_OWNS_MUTE, value).commit()
+        }
 
     var serverUrl: String
         get() = configPrefs.getString(KEY_SERVER_URL, "").orEmpty()
@@ -144,6 +177,20 @@ class SecureTokenStore(context: Context) {
         set(value) {
             val normalized = if (value == MODE_INSTANT) MODE_INSTANT else MODE_MODAL
             configPrefs.edit().putString(KEY_TRIGGER_MODE, normalized).apply()
+        }
+
+    /** Opt-in experimental live profanity muting via Android AudioManager STREAM_MUSIC. Default false. */
+    var liveMuteEnabled: Boolean
+        get() = configPrefs.getBoolean(KEY_LIVE_MUTE_ENABLED, false)
+        set(value) = configPrefs.edit().putBoolean(KEY_LIVE_MUTE_ENABLED, value).apply()
+
+    /** Symmetric timing cushion (ms) added before/after each mute span on TV (0..1500, default 250). */
+    var liveMutePadMs: Long
+        get() = configPrefs.getLong(KEY_LIVE_MUTE_PAD_MS, DEFAULT_LIVE_MUTE_PAD_MS)
+            .coerceIn(LiveMuteEngine.MIN_PAD_MS, LiveMuteEngine.MAX_PAD_MS)
+        set(value) {
+            val clamped = value.coerceIn(LiveMuteEngine.MIN_PAD_MS, LiveMuteEngine.MAX_PAD_MS)
+            configPrefs.edit().putLong(KEY_LIVE_MUTE_PAD_MS, clamped).apply()
         }
 
     fun hasTriggerButton(): Boolean =
