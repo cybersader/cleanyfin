@@ -63,6 +63,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     internal Func<string, long, long, CancellationToken, Task<Stream?>>? AudioPreviewProviderOverride { get; init; }
     internal Func<string, Guid, (Video? Video, Governance Governance)>? AudioPreviewAccessOverride { get; init; }
     internal Func<Guid, (bool IsAdmin, IReadOnlyList<ProfileUserInfo> Users)>? ProfileAccessOverride { get; init; }
+    internal Action<DateTimeOffset, string, string, string, string>? ProfileAuditOverride { get; init; }
     private const int MaxBody = 64 * 1024;
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(Guid UserId, string HubUrl, string Fingerprint), HashSet<HubShare.SegmentKey>> ConfirmedHubShares = new();
     private static readonly string[] VersionedAssetResources =
@@ -1790,50 +1791,32 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
 
     // ---------------- per-viewer profiles ----------------
 
+    internal const string ProfileRevisionHeader = "X-Cleanyfin-Profiles-Rev";
+
     /// <summary>
     /// Returns the caller's own effective filter profile. Household admins also receive the full editable profile
-    /// configuration and Jellyfin user list; non-admin callers never see other household accounts.
+    /// configuration, optimistic-concurrency revision, and Jellyfin user list; non-admin callers never see other
+    /// household accounts.
     /// </summary>
     [HttpGet("profiles/state")]
     public async Task<IActionResult> GetProfilesState() => await Act(null, (h, user) =>
     {
         var (isAdmin, usersList) = ResolveProfileAccess(h, user);
-        var config = Profiles.LoadStrict();
-        return Json(BuildProfilesStateJson(config, user, isAdmin, usersList));
+        var (config, revision) = Profiles.LoadStrictWithRevision();
+        return Json(BuildProfilesStateJson(config, revision, user, isAdmin, usersList));
     });
 
     /// <summary>Updates per-viewer profiles, presets, and parental-rating fallback settings. Household admins only.</summary>
     [HttpPut("profiles/config")]
     public async Task<IActionResult> PutProfilesConfig() => await Act(await Body(ViewerProfileStore.MaxConfigBytes), (h, user, body) =>
     {
-        var (isAdmin, usersList) = ResolveProfileAccess(h, user);
-        if (!isAdmin)
-            return Refuse(MarkingRefusal.NotPermitted);
-
-        var (parsed, parseErr) = ViewerProfileResolver.ParseJson(body);
-        if (parsed is null)
-            return Refuse(parseErr ?? "InvalidConfig", parseErr == "InvalidJson" ? 400 : 422);
-
-        if (ProfileAccessOverride is not null)
+        var expectedRev = Request.Headers[ProfileRevisionHeader].FirstOrDefault();
+        return MutateProfiles(h, user, expectedRev, _ =>
         {
-            var (saved, _, saveErr) = Profiles.Save(parsed);
-            if (saved is null)
-                return Refuse(saveErr ?? "InvalidConfig", 422);
-            return Json(BuildProfilesStateJson(saved, user, isAdmin: true, usersList));
-        }
-
-        return h.Use(user, s =>
-        {
-            if (!s.Roles.Contains(Roles.Admin))
-                return Refuse(MarkingRefusal.NotPermitted);
-
-            var (saved, digest, saveErr) = Profiles.Save(parsed);
-            if (saved is null)
-                return Refuse(saveErr ?? "InvalidConfig", 422);
-
-            var now = ClockOverride is not null ? ClockOverride() : DateTimeOffset.UtcNow;
-            s.Store.AppendAudit(now, s.Actor, AuditTypes.GovernanceChange, "viewer-profiles-v1", digest);
-            return Json(BuildProfilesStateJson(saved, user, isAdmin: true, usersList));
+            var (parsed, parseErr) = ViewerProfileResolver.ParseJson(body);
+            return parsed is null
+                ? (null, parseErr ?? "InvalidConfig", parseErr == "InvalidJson" ? 400 : 422)
+                : (parsed, null, 200);
         });
     });
 
@@ -1841,35 +1824,61 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     [HttpPost("profiles/reset-presets")]
     public async Task<IActionResult> ResetProfilePresets() => await Act(null, (h, user) =>
     {
-        var (isAdmin, usersList) = ResolveProfileAccess(h, user);
-        if (!isAdmin)
-            return Refuse(MarkingRefusal.NotPermitted);
+        var expectedRev = Request.Headers[ProfileRevisionHeader].FirstOrDefault();
+        return MutateProfiles(h, user, expectedRev, current => (ViewerProfileResolver.ResetBuiltInPresets(current), null, 200));
+    });
 
-        var current = Profiles.LoadStrict();
-        var updated = ViewerProfileResolver.ResetBuiltInPresets(current);
+    private IActionResult MutateProfiles(
+        HouseholdMarking? h,
+        Guid user,
+        string? expectedRevision,
+        Func<ViewerProfilesConfig, (ViewerProfilesConfig? Config, string? Error, int Status)> buildNext)
+    {
+        IActionResult Apply(bool isAdmin, IReadOnlyList<ProfileUserInfo> usersList, string actor, Action<DateTimeOffset, string, string, string, string> appendAudit)
+        {
+            if (!isAdmin)
+                return Refuse(MarkingRefusal.NotPermitted);
+
+            var (current, currentRev) = Profiles.LoadStrictWithRevision();
+            if (!string.IsNullOrEmpty(expectedRevision) && !string.Equals(expectedRevision, currentRev, StringComparison.Ordinal))
+                return Refuse(MarkingRefusal.StaleRevision);
+
+            var (candidate, buildErr, buildStatus) = buildNext(current);
+            if (candidate is null)
+                return Refuse(buildErr ?? "InvalidConfig", buildStatus);
+
+            var (staged, stageErr) = Profiles.StageSave(candidate);
+            if (staged is null)
+                return Refuse(stageErr ?? "InvalidConfig", 422);
+
+            using (staged)
+            {
+                var now = ClockOverride is not null ? ClockOverride() : DateTimeOffset.UtcNow;
+                // Stage -> record audit event -> commit rename so new rules never become active without an audit record.
+                appendAudit(now, actor, AuditTypes.GovernanceChange, "viewer-profiles-v1", staged.Digest);
+                staged.Commit();
+                return Json(BuildProfilesStateJson(staged.Config, staged.Digest, user, isAdmin: true, usersList));
+            }
+        }
 
         if (ProfileAccessOverride is not null)
         {
-            var (saved, _, saveErr) = Profiles.Save(updated);
-            if (saved is null)
-                return Refuse(saveErr ?? "InvalidConfig", 422);
-            return Json(BuildProfilesStateJson(saved, user, isAdmin: true, usersList));
+            lock (HouseholdMarking.Lock)
+            {
+                var (isAdmin, usersList) = ProfileAccessOverride(user);
+                var audit = ProfileAuditOverride ?? ((_, _, _, _, _) => { });
+                return Apply(isAdmin, usersList, HouseholdMarking.UserRef(user), audit);
+            }
         }
 
-        return h.Use(user, s =>
+        return h!.Use(user, s =>
         {
-            if (!s.Roles.Contains(Roles.Admin))
-                return Refuse(MarkingRefusal.NotPermitted);
-
-            var (saved, digest, saveErr) = Profiles.Save(updated);
-            if (saved is null)
-                return Refuse(saveErr ?? "InvalidConfig", 422);
-
-            var now = ClockOverride is not null ? ClockOverride() : DateTimeOffset.UtcNow;
-            s.Store.AppendAudit(now, s.Actor, AuditTypes.GovernanceChange, "viewer-profiles-v1", digest);
-            return Json(BuildProfilesStateJson(saved, user, isAdmin: true, usersList));
+            var isAdmin = s.Roles.Contains(Roles.Admin);
+            var usersList = isAdmin ? AllProfileUsers(h) : [];
+            return Apply(isAdmin, usersList, s.Actor, (at, actor, type, subject, digest) =>
+                s.Store.AppendAudit(at, actor, type, subject, digest));
         });
-    });
+    }
 
     private (bool IsAdmin, IReadOnlyList<ProfileUserInfo> Users) ResolveProfileAccess(HouseholdMarking? h, Guid user)
     {
@@ -1888,16 +1897,19 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             return (false, [selfInfo]);
         }
 
-        var all = h.AllUsers().Select(u => new ProfileUserInfo(
+        return (true, AllProfileUsers(h));
+    }
+
+    private static IReadOnlyList<ProfileUserInfo> AllProfileUsers(HouseholdMarking h) =>
+        h.AllUsers().Select(u => new ProfileUserInfo(
             u.Id,
             u.Username,
             u.HasPermission(Jellyfin.Database.Implementations.Enums.PermissionKind.IsAdministrator),
             u.MaxParentalRatingScore)).ToArray();
-        return (true, all);
-    }
 
     private static JsonObject BuildProfilesStateJson(
         ViewerProfilesConfig config,
+        string revision,
         Guid callerId,
         bool isAdmin,
         IReadOnlyList<ProfileUserInfo> usersList)
@@ -1916,6 +1928,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         if (!isAdmin)
             return root;
 
+        root["revision"] = revision;
         root["config"] = JsonNode.Parse(ViewerProfileResolver.Serialize(config));
         var usersArray = new JsonArray();
         foreach (var u in usersList)

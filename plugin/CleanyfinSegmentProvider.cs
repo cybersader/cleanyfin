@@ -178,6 +178,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                 _logger.LogWarning("cleanyfin: ApiBaseUrl contains no valid http(s) hub URLs; skipping hub segments");
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             _segmentIndex.Save(request.ItemId, classified);
             return result;
         }
@@ -187,6 +188,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         if (!TryParseCurators(config?.SubscribedCurators, out var subscribedCurators, out var curatorConfigError))
         {
             _logger.LogWarning("cleanyfin: invalid SubscribedCurators setting ({Error}); skipping hub segments to fail safe", curatorConfigError);
+            cancellationToken.ThrowIfCancellationRequested();
             _segmentIndex.Save(request.ItemId, classified);
             return result;
         }
@@ -194,6 +196,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         if (curatorsOnly && subscribedCurators.Count == 0)
         {
             _logger.LogWarning("cleanyfin: CuratorsOnly is enabled without any SubscribedCurators; skipping hub segments to fail safe");
+            cancellationToken.ThrowIfCancellationRequested();
             _segmentIndex.Save(request.ItemId, classified);
             return result;
         }
@@ -215,6 +218,9 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             classified.Add(s.Classified);
         }
 
+        // Never overwrite the persisted classification index when the scan/refresh was cancelled: Jellyfin aborts its
+        // own DB replacement on cancellation and keeps the prior segments, so our index must stay aligned with them.
+        cancellationToken.ThrowIfCancellationRequested();
         _segmentIndex.Save(request.ItemId, classified);
         return result;
     }

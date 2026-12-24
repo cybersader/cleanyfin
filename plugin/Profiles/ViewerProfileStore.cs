@@ -10,12 +10,14 @@ namespace Jellyfin.Plugin.Cleanyfin.Profiles;
 /// <summary>
 /// Thread-safe persistent store for <c>viewer-profiles-v1.json</c> inside the plugin's private marking directory.
 /// Playback reads use a stat-checked in-memory cache and fail safe (returning null on corruption so skips are not
-/// silently dropped). Admin API reads/writes are strict and atomic.
+/// silently dropped). Admin API reads/writes are strict, revision-checked, and staged so audit events precede
+/// making new rules visible on disk and in memory.
 /// </summary>
 public sealed class ViewerProfileStore
 {
     internal const string FileName = "viewer-profiles-v1.json";
-    internal const int MaxConfigBytes = 256 * 1024;
+    internal const string DefaultRevision = "default";
+    internal const int MaxConfigBytes = 512 * 1024;
 
     private readonly Func<string?> _rootProvider;
     private readonly ILogger<ViewerProfileStore>? _logger;
@@ -25,6 +27,7 @@ public sealed class ViewerProfileStore
     private DateTime _cachedMtimeUtc;
     private long _cachedLength = -1;
     private ViewerProfilesConfig? _cachedConfig;
+    private string? _cachedRevision;
 
     public ViewerProfileStore(ILogger<ViewerProfileStore>? logger = null)
         : this(() => Plugin.Instance is null ? null : HouseholdMarking.Root, logger)
@@ -90,10 +93,7 @@ public sealed class ViewerProfileStore
                     return null;
                 }
 
-                _cachedPath = path;
-                _cachedMtimeUtc = info.LastWriteTimeUtc;
-                _cachedLength = info.Length;
-                _cachedConfig = parsed;
+                SetCacheLocked(path, info, parsed, Convert.ToHexStringLower(SHA256.HashData(bytes)));
                 return parsed;
             }
             catch (Exception ex)
@@ -106,7 +106,10 @@ public sealed class ViewerProfileStore
     }
 
     /// <summary>Strict read for admin/profile APIs. Throws <see cref="StoreUnreadable"/> if the file is corrupt or linked.</summary>
-    internal ViewerProfilesConfig LoadStrict()
+    internal ViewerProfilesConfig LoadStrict() => LoadStrictWithRevision().Config;
+
+    /// <summary>Strict read returning the current configuration along with its optimistic-concurrency revision token.</summary>
+    internal (ViewerProfilesConfig Config, string Revision) LoadStrictWithRevision()
     {
         var root = RequireRoot();
         var path = Path.Combine(root, FileName);
@@ -115,35 +118,46 @@ public sealed class ViewerProfileStore
             if (!PrivateTree.LinkFree(path, root))
                 throw new StoreUnreadable(PluginMarkingStore.LinkInStore);
             if (!File.Exists(path))
-                return ViewerProfileResolver.DefaultConfig();
+                return (ViewerProfileResolver.DefaultConfig(), DefaultRevision);
 
             var info = new FileInfo(path);
             if (info.Length is <= 0 or > MaxConfigBytes)
                 throw new StoreUnreadable("ViewerProfilesInvalid");
+
+            if (_cachedConfig is not null
+                && _cachedRevision is not null
+                && string.Equals(_cachedPath, path, StringComparison.Ordinal)
+                && _cachedMtimeUtc == info.LastWriteTimeUtc
+                && _cachedLength == info.Length)
+            {
+                return (_cachedConfig, _cachedRevision);
+            }
 
             var bytes = ReadBounded(path);
             var (parsed, _) = ViewerProfileResolver.ParseJson(bytes);
             if (parsed is null)
                 throw new StoreUnreadable("ViewerProfilesInvalid");
 
-            _cachedPath = path;
-            _cachedMtimeUtc = info.LastWriteTimeUtc;
-            _cachedLength = info.Length;
-            _cachedConfig = parsed;
-            return parsed;
+            var rev = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            SetCacheLocked(path, info, parsed, rev);
+            return (parsed, rev);
         }
     }
 
-    /// <summary>Validates, atomically saves, and returns the saved config plus its SHA-256 hex digest.</summary>
-    internal (ViewerProfilesConfig? Config, string? Digest, string? Error) Save(ViewerProfilesConfig candidate)
+    /// <summary>
+    /// Validates and stages a new configuration to a flushed temp file without making it active yet, so callers can
+    /// record the audit event first and then call <see cref="StagedProfileWrite.Commit"/> to atomically rename and
+    /// update the in-memory cache. Disposing without committing removes the temp file cleanly.
+    /// </summary>
+    internal (StagedProfileWrite? Staged, string? Error) StageSave(ViewerProfilesConfig candidate)
     {
         var (normalized, error) = ViewerProfileResolver.ValidateAndNormalize(candidate);
         if (normalized is null)
-            return (null, null, error);
+            return (null, error);
 
         var bytes = ViewerProfileResolver.Serialize(normalized);
         if (bytes.Length > MaxConfigBytes)
-            return (null, null, "LimitExceeded");
+            return (null, "LimitExceeded");
 
         var root = RequireRoot();
         var path = Path.Combine(root, FileName);
@@ -154,14 +168,84 @@ public sealed class ViewerProfileStore
             Directory.CreateDirectory(root);
             if (!PrivateTree.LinkFree(path, root))
                 throw new StoreUnreadable(PluginMarkingStore.LinkInStore);
+        }
 
-            PluginMarkingStore.WriteAtomic(path, bytes);
+        var tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var created = false;
+        try
+        {
+            using (var f = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                created = true;
+                f.Write(bytes);
+                f.Flush(true);
+            }
+
+            var digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            return (new StagedProfileWrite(this, root, path, tmp, normalized, digest), null);
+        }
+        catch
+        {
+            if (created && File.Exists(tmp))
+                File.Delete(tmp);
+            throw;
+        }
+    }
+
+    /// <summary>Validates, atomically saves, and returns the saved config plus its SHA-256 hex digest.</summary>
+    internal (ViewerProfilesConfig? Config, string? Digest, string? Error) Save(ViewerProfilesConfig candidate)
+    {
+        var (staged, error) = StageSave(candidate);
+        if (staged is null)
+            return (null, null, error);
+
+        using (staged)
+        {
+            staged.Commit();
+            return (staged.Config, staged.Digest, null);
+        }
+    }
+
+    internal void CommitStaged(string root, string path, string tmp, ViewerProfilesConfig config, string digest)
+    {
+        lock (_lock)
+        {
+            if (!PrivateTree.LinkFree(path, root))
+                throw new StoreUnreadable(PluginMarkingStore.LinkInStore);
+            File.Move(tmp, path, overwrite: true);
             var info = new FileInfo(path);
-            _cachedPath = path;
-            _cachedMtimeUtc = info.LastWriteTimeUtc;
-            _cachedLength = info.Length;
-            _cachedConfig = normalized;
-            return (normalized, Convert.ToHexStringLower(SHA256.HashData(bytes)), null);
+            SetCacheLocked(path, info, config, digest);
+        }
+    }
+
+    internal sealed class StagedProfileWrite(
+        ViewerProfileStore owner,
+        string root,
+        string path,
+        string tmpPath,
+        ViewerProfilesConfig config,
+        string digest) : IDisposable
+    {
+        private bool _committed;
+
+        internal ViewerProfilesConfig Config { get; } = config;
+        internal string Digest { get; } = digest;
+
+        internal void Commit()
+        {
+            if (_committed)
+                return;
+            owner.CommitStaged(root, path, tmpPath, Config, Digest);
+            _committed = true;
+        }
+
+        public void Dispose()
+        {
+            if (!_committed && File.Exists(tmpPath))
+            {
+                try { File.Delete(tmpPath); }
+                catch { /* best-effort temp cleanup */ }
+            }
         }
     }
 
@@ -183,11 +267,21 @@ public sealed class ViewerProfileStore
         return bytes;
     }
 
+    private void SetCacheLocked(string path, FileInfo info, ViewerProfilesConfig config, string revision)
+    {
+        _cachedPath = path;
+        _cachedMtimeUtc = info.LastWriteTimeUtc;
+        _cachedLength = info.Length;
+        _cachedConfig = config;
+        _cachedRevision = revision;
+    }
+
     private void ClearCacheLocked()
     {
         _cachedPath = null;
         _cachedMtimeUtc = default;
         _cachedLength = -1;
         _cachedConfig = null;
+        _cachedRevision = null;
     }
 }

@@ -17,6 +17,9 @@ let serverState = null;
 let draftConfig = null;
 let selectedPresetId = null;
 let dirty = false;
+let busy = false;
+let resetArmed = false;
+let resetArmTimer = null;
 
 function setStatus(text, isError = false) {
   const el = $('pageStatus');
@@ -24,10 +27,28 @@ function setStatus(text, isError = false) {
   el.dataset.state = isError ? 'error' : '';
 }
 
+function disarmReset() {
+  resetArmed = false;
+  if (resetArmTimer !== null) {
+    clearTimeout(resetArmTimer);
+    resetArmTimer = null;
+  }
+  const btn = document.getElementById('resetPresetsBtn');
+  if (btn) btn.textContent = 'Reset built-in presets';
+}
+
+function setBusy(flag) {
+  busy = flag;
+  const fs = document.getElementById('adminFieldset');
+  if (fs) fs.disabled = busy;
+  $('saveProfilesBtn').disabled = busy || !dirty;
+}
+
 function markDirty(flag = true) {
   dirty = flag;
+  if (flag) disarmReset();
   $('dirtyBadge').hidden = !dirty;
-  $('saveProfilesBtn').disabled = !dirty;
+  $('saveProfilesBtn').disabled = busy || !dirty;
 }
 
 function buildRuleGrid(container, rules, onChange) {
@@ -256,25 +277,29 @@ function renderAdminWorkspace() {
 
 async function loadState() {
   setStatus('Loading filter profiles…');
-  const res = await marking('profiles/state');
-  if (res.status === 401) {
-    location.reload();
-    return;
+  try {
+    const res = await marking('profiles/state');
+    if (res.status === 401) {
+      location.reload();
+      return;
+    }
+    if (res.status !== 200 || !res.body) {
+      setStatus(`Could not load profiles (${res.refusal ?? `HTTP ${res.status}`}).`, true);
+      return;
+    }
+    serverState = res.body;
+    setStatus('');
+    if (!serverState.isAdmin) {
+      renderViewerSelf(serverState.me);
+      return;
+    }
+    draftConfig = cloneConfig(serverState.config);
+    draftConfig.users = draftConfig.users ?? {};
+    if (!selectedPresetId) selectedPresetId = 'kids';
+    renderAdminWorkspace();
+  } catch (err) {
+    setStatus(err instanceof TypeError ? 'Cannot reach the server. Check your connection and reload.' : `Could not load profiles: ${err.message}`, true);
   }
-  if (res.status !== 200 || !res.body) {
-    setStatus(`Could not load profiles (${res.refusal ?? `HTTP ${res.status}`}).`, true);
-    return;
-  }
-  serverState = res.body;
-  setStatus('');
-  if (!serverState.isAdmin) {
-    renderViewerSelf(serverState.me);
-    return;
-  }
-  draftConfig = cloneConfig(serverState.config);
-  draftConfig.users = draftConfig.users ?? {};
-  if (!selectedPresetId) selectedPresetId = 'kids';
-  renderAdminWorkspace();
 }
 
 function wireAdminControls() {
@@ -409,20 +434,51 @@ function wireAdminControls() {
   });
 
   $('resetPresetsBtn').addEventListener('click', async () => {
-    setStatus('Resetting built-in presets…');
-    const res = await marking('profiles/reset-presets', { method: 'POST' });
-    if (res.status !== 200 || !res.body) {
-      setStatus(`Could not reset built-in presets (${res.refusal ?? `HTTP ${res.status}`}).`, true);
+    if (busy) return;
+    if (!resetArmed) {
+      resetArmed = true;
+      $('resetPresetsBtn').textContent = 'Click again to confirm reset';
+      setStatus(dirty
+        ? 'Resetting built-in presets will discard unsaved edits and immediately update live presets. Click again to confirm.'
+        : 'Click again to reset the four built-in presets back to defaults.');
+      resetArmTimer = setTimeout(() => {
+        disarmReset();
+        setStatus('');
+      }, 6000);
       return;
     }
-    serverState = res.body;
-    draftConfig = cloneConfig(serverState.config);
-    draftConfig.users = draftConfig.users ?? {};
-    renderAdminWorkspace();
-    setStatus('Built-in presets reset to defaults.');
+    disarmReset();
+    setBusy(true);
+    setStatus('Resetting built-in presets…');
+    try {
+      const headers = serverState?.revision ? { 'X-Cleanyfin-Profiles-Rev': serverState.revision } : {};
+      const res = await marking('profiles/reset-presets', { method: 'POST', headers });
+      if (res.status === 401) {
+        location.reload();
+        return;
+      }
+      if (res.status === 409 && res.refusal === 'StaleRevision') {
+        setStatus('Another administrator saved changes since this page loaded. Reload the page before resetting.', true);
+        return;
+      }
+      if (res.status !== 200 || !res.body) {
+        setStatus(`Could not reset built-in presets (${res.refusal ?? `HTTP ${res.status}`}).`, true);
+        return;
+      }
+      serverState = res.body;
+      draftConfig = cloneConfig(serverState.config);
+      draftConfig.users = draftConfig.users ?? {};
+      renderAdminWorkspace();
+      setStatus('Built-in presets reset to defaults.');
+    } catch (err) {
+      setStatus(err instanceof TypeError ? 'Cannot reach the server. Check your connection and try again.' : `Could not reset built-in presets: ${err.message}`, true);
+    } finally {
+      setBusy(false);
+    }
   });
 
   $('saveProfilesBtn').addEventListener('click', async () => {
+    if (busy) return;
     for (const p of draftConfig.profiles) {
       p.name = String(p.name ?? '').trim();
       if (!p.name) {
@@ -430,21 +486,41 @@ function wireAdminControls() {
         return;
       }
     }
-    $('saveProfilesBtn').disabled = true;
+    setBusy(true);
     setStatus('Saving profile settings…');
-    const res = await marking('profiles/config', { method: 'PUT', body: draftConfig });
-    if (res.status !== 200 || !res.body) {
-      $('saveProfilesBtn').disabled = false;
-      setStatus(`Could not save profile settings (${res.refusal ?? `HTTP ${res.status}`}).`, true);
-      return;
+    try {
+      const headers = serverState?.revision ? { 'X-Cleanyfin-Profiles-Rev': serverState.revision } : {};
+      const res = await marking('profiles/config', { method: 'PUT', body: draftConfig, headers });
+      if (res.status === 401) {
+        location.reload();
+        return;
+      }
+      if (res.status === 409 && res.refusal === 'StaleRevision') {
+        setStatus('Another administrator saved changes since this page loaded. Reload the page so you do not overwrite their updates.', true);
+        return;
+      }
+      if (res.status !== 200 || !res.body) {
+        setStatus(`Could not save profile settings (${res.refusal ?? `HTTP ${res.status}`}).`, true);
+        return;
+      }
+      serverState = res.body;
+      draftConfig = cloneConfig(serverState.config);
+      draftConfig.users = draftConfig.users ?? {};
+      renderAdminWorkspace();
+      setStatus('Profile settings saved. New rules apply the next time each viewer starts playback.');
+    } catch (err) {
+      setStatus(err instanceof TypeError ? 'Cannot reach the server. Check your connection and try again.' : `Could not save profile settings: ${err.message}`, true);
+    } finally {
+      setBusy(false);
     }
-    serverState = res.body;
-    draftConfig = cloneConfig(serverState.config);
-    draftConfig.users = draftConfig.users ?? {};
-    renderAdminWorkspace();
-    setStatus('Profile settings saved. New rules apply the next time each viewer starts playback.');
   });
 }
+
+window.addEventListener('beforeunload', (e) => {
+  if (!dirty) return;
+  e.preventDefault();
+  e.returnValue = '';
+});
 
 $('signOutBtn').addEventListener('click', async () => {
   await signOut();

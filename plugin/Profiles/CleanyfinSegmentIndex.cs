@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -28,9 +27,10 @@ internal sealed record ClassifiedSegment(
 
 /// <summary>
 /// Per-item index of segments emitted by <see cref="CleanyfinSegmentProvider"/>. Stored atomically under
-/// <c>{MarkingRoot}/segment-index/{itemId}.json</c> with a bounded in-memory cache. When an item has no index file yet
-/// (for example immediately after upgrading the plugin before rescanning), household published snapshots are read
-/// lazily so household marks filter per viewer right away.
+/// <c>{MarkingRoot}/segment-index/{itemId}.json</c> with a bounded in-memory cache serialized under one lock so
+/// concurrent playback reads can never overwrite a newer save or restore a removed entry. When an item has no index
+/// file yet (for example immediately after upgrading the plugin before rescanning), household published snapshots are
+/// read lazily so household marks filter per viewer right away.
 /// </summary>
 public sealed class CleanyfinSegmentIndex
 {
@@ -47,7 +47,8 @@ public sealed class CleanyfinSegmentIndex
     private readonly Func<string?> _rootProvider;
     private readonly HouseholdSnapshots _household;
     private readonly ILogger<CleanyfinSegmentIndex>? _logger;
-    private readonly ConcurrentDictionary<Guid, IReadOnlyList<ClassifiedSegment>> _cache = new();
+    private readonly object _lock = new();
+    private readonly Dictionary<Guid, IReadOnlyList<ClassifiedSegment>> _cache = new();
 
     public CleanyfinSegmentIndex(ILogger<CleanyfinSegmentIndex>? logger = null)
         : this(() => Plugin.Instance is null ? null : HouseholdMarking.Root, HouseholdSnapshots.ForPlugin(), logger)
@@ -71,30 +72,52 @@ public sealed class CleanyfinSegmentIndex
             return;
 
         var copy = segments.Count == 0 ? Array.Empty<ClassifiedSegment>() : segments.ToArray();
-        CachePut(itemId, copy);
-
         var root = _rootProvider();
-        if (string.IsNullOrEmpty(root))
-            return;
 
-        try
+        lock (_lock)
         {
+            if (string.IsNullOrEmpty(root))
+            {
+                CachePutLocked(itemId, copy);
+                return;
+            }
+
             var dir = Path.Combine(root, DirectoryName);
-            if (!PrivateTree.LinkFree(dir, root))
-                return;
-            Directory.CreateDirectory(dir);
             var path = Path.Combine(dir, itemId.ToString("N") + ".json");
-            if (!PrivateTree.LinkFree(path, root))
-                return;
-            var payload = new IndexDocument(1, copy);
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions);
-            if (bytes.Length > MaxIndexFileBytes)
-                return;
-            PluginMarkingStore.WriteAtomic(path, bytes);
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogWarning(ex, "cleanyfin: failed to persist segment classification index for {ItemId}", itemId);
+            try
+            {
+                if (!PrivateTree.LinkFree(dir, root))
+                {
+                    CachePutLocked(itemId, copy);
+                    return;
+                }
+
+                Directory.CreateDirectory(dir);
+                if (!PrivateTree.LinkFree(path, root))
+                {
+                    CachePutLocked(itemId, copy);
+                    return;
+                }
+
+                var payload = new IndexDocument(1, copy);
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions);
+                if (bytes.Length > MaxIndexFileBytes)
+                {
+                    _logger?.LogWarning("cleanyfin: segment classification index for {ItemId} exceeded {Limit} bytes; dropping stale disk file", itemId, MaxIndexFileBytes);
+                    TryDeleteStaleDiskFileLocked(root, path);
+                    CachePutLocked(itemId, copy);
+                    return;
+                }
+
+                PluginMarkingStore.WriteAtomic(path, bytes);
+                CachePutLocked(itemId, copy);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "cleanyfin: failed to persist segment classification index for {ItemId}", itemId);
+                TryDeleteStaleDiskFileLocked(root, path);
+                CachePutLocked(itemId, copy);
+            }
         }
     }
 
@@ -104,20 +127,23 @@ public sealed class CleanyfinSegmentIndex
         if (itemId == Guid.Empty)
             return;
 
-        _cache.TryRemove(itemId, out _);
         var root = _rootProvider();
-        if (string.IsNullOrEmpty(root))
-            return;
+        lock (_lock)
+        {
+            _cache.Remove(itemId);
+            if (string.IsNullOrEmpty(root))
+                return;
 
-        try
-        {
             var path = Path.Combine(root, DirectoryName, itemId.ToString("N") + ".json");
-            if (PrivateTree.LinkFree(path, root) && File.Exists(path))
-                File.Delete(path);
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogWarning(ex, "cleanyfin: failed to remove segment classification index for {ItemId}", itemId);
+            try
+            {
+                if (PrivateTree.LinkFree(path, root) && File.Exists(path))
+                    File.Delete(path);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "cleanyfin: failed to remove segment classification index for {ItemId}", itemId);
+            }
         }
     }
 
@@ -130,25 +156,24 @@ public sealed class CleanyfinSegmentIndex
         if (itemId == Guid.Empty)
             return null;
 
-        if (_cache.TryGetValue(itemId, out var cached))
-            return cached;
-
-        var fromDisk = TryLoadFromDisk(itemId);
-        if (fromDisk is not null)
+        lock (_lock)
         {
-            CachePut(itemId, fromDisk);
-            return fromDisk;
+            if (_cache.TryGetValue(itemId, out var cached))
+                return cached;
+
+            var fromDisk = TryLoadFromDiskLocked(itemId);
+            if (fromDisk is not null)
+            {
+                CachePutLocked(itemId, fromDisk);
+                return fromDisk;
+            }
         }
 
-        // Pre-upgrade fallback: reconstruct household snapshot metadata lazily so household-marked movies filter per viewer immediately.
-        var fromHousehold = TryReadHouseholdFallback(itemId, item, config);
-        if (fromHousehold is not null)
-            return fromHousehold;
-
-        return null;
+        // Pre-upgrade fallback: reconstruct household snapshot metadata lazily outside _lock (acquires HouseholdMarking.Lock).
+        return TryReadHouseholdFallback(itemId, item, config);
     }
 
-    private IReadOnlyList<ClassifiedSegment>? TryLoadFromDisk(Guid itemId)
+    private IReadOnlyList<ClassifiedSegment>? TryLoadFromDiskLocked(Guid itemId)
     {
         var root = _rootProvider();
         if (string.IsNullOrEmpty(root))
@@ -207,7 +232,20 @@ public sealed class CleanyfinSegmentIndex
         return accepted.Count == 0 ? null : accepted.Select(x => x.Classified).ToArray();
     }
 
-    private void CachePut(Guid itemId, IReadOnlyList<ClassifiedSegment> value)
+    private void TryDeleteStaleDiskFileLocked(string root, string path)
+    {
+        try
+        {
+            if (PrivateTree.LinkFree(path, root) && File.Exists(path))
+                File.Delete(path);
+        }
+        catch
+        {
+            // Best-effort stale file cleanup.
+        }
+    }
+
+    private void CachePutLocked(Guid itemId, IReadOnlyList<ClassifiedSegment> value)
     {
         if (_cache.Count >= MaxMemoryEntries && !_cache.ContainsKey(itemId))
             _cache.Clear();

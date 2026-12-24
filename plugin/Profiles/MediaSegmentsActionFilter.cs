@@ -118,6 +118,9 @@ internal sealed class MediaSegmentsActionFilter : IAsyncActionFilter
     /// Filters Jellyfin's returned segments for one viewer. Segments that do not match any Cleanyfin-indexed
     /// <c>(StartTicks, EndTicks, Type)</c> belong to other providers (for example Intro Skipper) and are always kept.
     /// Cleanyfin segments are kept if at least one matching classified entry satisfies <paramref name="profile"/>.
+    /// Note: Jellyfin's <c>MediaSegmentDto</c> carries no provider identifier, so if another provider emitted a segment
+    /// with the exact same tick start, tick end, and <see cref="MediaSegmentType"/> as a Cleanyfin segment, both share
+    /// that key and follow the viewer's Cleanyfin rule.
     /// </summary>
     internal static List<MediaSegmentDto> FilterSegments(
         IReadOnlyList<MediaSegmentDto> items,

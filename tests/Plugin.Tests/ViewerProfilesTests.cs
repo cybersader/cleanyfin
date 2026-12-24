@@ -509,13 +509,147 @@ public sealed class ViewerProfilesTests : IDisposable
         Assert.Equal(422, badPutRes.Status);
     }
 
+    [Fact]
+    public async Task CancelledSegmentRefreshPreservesExistingSegmentIndex()
+    {
+        var itemId = Guid.NewGuid();
+        var movie = new Movie { Id = itemId, Name = "CancelTest", RunTimeTicks = TimeSpan.FromMinutes(100).Ticks };
+        var (library, libState) = FakeLibrary.Create();
+        libState.Items[itemId] = movie;
+
+        var index = new CleanyfinSegmentIndex(() => _tempDir);
+        var original = new ClassifiedSegment(60_000L * TimeSpan.TicksPerMillisecond, 70_000L * TimeSpan.TicksPerMillisecond, MediaSegmentType.Commercial, "gore", 3, "hub");
+        index.Save(itemId, [original]);
+
+        var handler = new RecordingHandler(_ => throw new InvalidOperationException("should not reach hub when cancelled"));
+        var config = new PluginConfiguration { ApiBaseUrl = "https://hub.example.test", SegmentType = "Commercial" };
+        var provider = new CleanyfinSegmentProvider(
+            new FakeHttpClientFactory(handler),
+            library,
+            NullLogger<CleanyfinSegmentProvider>.Instance,
+            () => config,
+            segmentIndex: index);
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => provider.GetMediaSegments(
+            new MediaSegmentGenerationRequest { ItemId = itemId, ExistingSegments = [] },
+            cts.Token));
+
+        var preserved = index.GetForItem(itemId, movie, config);
+        Assert.NotNull(preserved);
+        var entry = Assert.Single(preserved!);
+        Assert.Equal("gore", entry.Category);
+    }
+
+    [Fact]
+    public async Task ProfilesApiEnforcesOptimisticConcurrencyAndAuditBeforeCommit()
+    {
+        var store = new ViewerProfileStore(() => _tempDir);
+        var adminUser = Results.NewUser("Parent");
+        IReadOnlyList<MarkingController.ProfileUserInfo> allUsers = [new(adminUser.Id, adminUser.Username, true, null)];
+
+        // Initial state returns revision = "default".
+        var getCtrl = NewProfileController(FakeAuth.Person(adminUser), store, _ => (true, allUsers));
+        var getRes = await Results.Run(await getCtrl.GetProfilesState(), getCtrl.HttpContext);
+        Assert.Equal(200, getRes.Status);
+        string rev0;
+        using (var doc = JsonDocument.Parse(getRes.Body))
+        {
+            rev0 = doc.RootElement.GetProperty("revision").GetString()!;
+            Assert.Equal(ViewerProfileStore.DefaultRevision, rev0);
+        }
+
+        // 1. Audit failure aborts BEFORE commit: live config stays untouched and no .tmp files remain.
+        var cfgA = ViewerProfileResolver.DefaultConfig() with { DefaultProfileId = "adults" };
+        var failingAuditCtrl = NewProfileController(
+            FakeAuth.Person(adminUser),
+            store,
+            _ => (true, allUsers),
+            ViewerProfileResolver.Serialize(cfgA),
+            expectedRev: rev0,
+            auditOverride: (_, _, _, _, _) => throw new IOException("disk full"));
+        var failRes = await Results.Run(await failingAuditCtrl.PutProfilesConfig(), failingAuditCtrl.HttpContext);
+        Assert.Equal(503, failRes.Status);
+        Assert.Equal("household-default", store.LoadStrict().DefaultProfileId);
+        Assert.Empty(Directory.GetFiles(_tempDir, "*.tmp"));
+
+        // 2. Successful audited save advances revision.
+        var auditedDigests = new List<string>();
+        var saveCtrl = NewProfileController(
+            FakeAuth.Person(adminUser),
+            store,
+            _ => (true, allUsers),
+            ViewerProfileResolver.Serialize(cfgA),
+            expectedRev: rev0,
+            auditOverride: (_, _, type, subject, digest) =>
+            {
+                Assert.Equal(AuditTypes.GovernanceChange, type);
+                Assert.Equal("viewer-profiles-v1", subject);
+                auditedDigests.Add(digest);
+            });
+        var saveRes = await Results.Run(await saveCtrl.PutProfilesConfig(), saveCtrl.HttpContext);
+        Assert.Equal(200, saveRes.Status);
+        string rev1;
+        using (var doc = JsonDocument.Parse(saveRes.Body))
+        {
+            rev1 = doc.RootElement.GetProperty("revision").GetString()!;
+        }
+        Assert.Single(auditedDigests);
+        Assert.Equal(auditedDigests[0], rev1);
+
+        // 3. Stale browser tab sending rev0 gets 409 StaleRevision on both PUT and POST reset-presets.
+        var stalePut = NewProfileController(
+            FakeAuth.Person(adminUser),
+            store,
+            _ => (true, allUsers),
+            ViewerProfileResolver.Serialize(ViewerProfileResolver.DefaultConfig()),
+            expectedRev: rev0);
+        var stalePutRes = await Results.Run(await stalePut.PutProfilesConfig(), stalePut.HttpContext);
+        Assert.Equal(409, stalePutRes.Status);
+        Assert.Equal("StaleRevision", stalePutRes.Headers["X-Cleanyfin-Refusal"].ToString());
+        Assert.Equal("adults", store.LoadStrict().DefaultProfileId);
+
+        var staleReset = NewProfileController(FakeAuth.Person(adminUser), store, _ => (true, allUsers), expectedRev: rev0);
+        var staleResetRes = await Results.Run(await staleReset.ResetProfilePresets(), staleReset.HttpContext);
+        Assert.Equal(409, staleResetRes.Status);
+        Assert.Equal("StaleRevision", staleResetRes.Headers["X-Cleanyfin-Refusal"].ToString());
+
+        // 4. Current revision rev1 succeeds on reset-presets.
+        var okReset = NewProfileController(FakeAuth.Person(adminUser), store, _ => (true, allUsers), expectedRev: rev1);
+        var okResetRes = await Results.Run(await okReset.ResetProfilePresets(), okReset.HttpContext);
+        Assert.Equal(200, okResetRes.Status);
+    }
+
+    [Fact]
+    public void MaxFiveHundredCustomUsersFitWithinStoreSizeLimit()
+    {
+        var store = new ViewerProfileStore(() => _tempDir);
+        var users = new Dictionary<string, UserProfileAssignment>(StringComparer.Ordinal);
+        var customRules = CoreCategories.All.Select(c => new ViewerProfileRule(c, Filter: true, MinimumSeverity: 2)).ToArray();
+        for (int i = 0; i < ViewerProfileResolver.MaxUsers; i++)
+        {
+            users[Guid.NewGuid().ToString("N")] = new UserProfileAssignment(ViewerProfileResolver.ModeCustom, null, customRules);
+        }
+
+        var cfg = ViewerProfileResolver.DefaultConfig() with { Users = users };
+        var (saved, _, err) = store.Save(cfg);
+        Assert.Null(err);
+        Assert.NotNull(saved);
+        Assert.Equal(ViewerProfileResolver.MaxUsers, saved!.Users.Count);
+        Assert.Equal(ViewerProfileResolver.MaxUsers, new ViewerProfileStore(() => _tempDir).LoadStrict().Users.Count);
+    }
+
     // ---------------- helpers ----------------
 
     private static MarkingController NewProfileController(
         IAuthorizationContext auth,
         ViewerProfileStore store,
         Func<Guid, (bool IsAdmin, IReadOnlyList<MarkingController.ProfileUserInfo> Users)> access,
-        byte[]? body = null)
+        byte[]? body = null,
+        string? expectedRev = null,
+        Action<DateTimeOffset, string, string, string, string>? auditOverride = null)
     {
         var ctx = Results.NewContext();
         if (body is not null)
@@ -523,10 +657,15 @@ public sealed class ViewerProfilesTests : IDisposable
             ctx.Request.Body = new MemoryStream(body);
             ctx.Request.ContentType = "application/json";
         }
+        if (!string.IsNullOrEmpty(expectedRev))
+        {
+            ctx.Request.Headers[MarkingController.ProfileRevisionHeader] = expectedRev;
+        }
         return new MarkingController(auth, profileStore: store)
         {
             ControllerContext = new ControllerContext { HttpContext = ctx },
             ProfileAccessOverride = access,
+            ProfileAuditOverride = auditOverride,
         };
     }
 
