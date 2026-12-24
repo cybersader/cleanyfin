@@ -1,5 +1,7 @@
 # Tech Stack & DevOps for super-easy setup + resilience
 
+> **Source snapshot, researched 2026-07-21; qualified 2026-12-24.** The historical stack recommendations below are preserved unchanged. They predate household plugin marking, dual Jellyfin release targets, and the TV companion, and do not establish deployment or recovery support. Use [the maintained architecture](../../docs/src/content/docs/design/architecture.md), [the contributor checks](../../CONTRIBUTING.md), current code, and verified artifacts for implementation status. [Public product decisions](../../docs/src/content/docs/project/decisions.md) control intent. A live SQLite database is not safely backed up by blindly copying its main file; use a completed consistent backup or verified quiescence, preserve required WAL state, and verify restoration.
+
 > Deep-dive from the 2026-07-21 research fan-out (workflow `cleanyfin-research`, opus, web-sourced). Lightly formatted raw findings — promote/condense into `.claude/` stubs as decisions lock. Confidence + sources preserved.
 
 ## TL;DR

@@ -1,42 +1,45 @@
-# cleanyfin Knowledge Base — Index
+# Cleanyfin agent orientation index
 
-> **How this KB works (layers):** the current **canonical depth** is `knowledge-base/01-working/` — six cited research deep-dives from the 2026-07-21 fan-out. This `.claude/` layer is the **orientation + pointer layer** for humans and agents: read `PROJECT_CONTEXT.md` then `FOCUS.md` for direction, then follow the numbered stubs into the deep-dives. The `docs/` (Astro + Starlight) source exists; this continuation did not validate its build or deployment (see `20-ROADMAP`). **Locked a decision? Update this layer + `FOCUS.md` + `41-QUESTIONS-RESOLVED.md` in the same session.**
+Start with [the project entry point](../docs/src/content/docs/start-here.md), then use [PROJECT_CONTEXT](PROJECT_CONTEXT.md) and [FOCUS](FOCUS.md) for agent orientation.
 
-## Meta (read first, in order)
+## Which source controls which claim
 
-| File | What it's for |
+1. Owner decisions in [the public product decision record](../docs/src/content/docs/project/decisions.md) control intent.
+2. Code and verified artifacts establish implementation status. Check them against the newest branch and open work before relying on a status note.
+3. [The docs source](../docs/src/content/docs/) holds maintained project explanations and decisions.
+4. **Active Focus** in [the roadmap](../docs/src/content/docs/project/roadmap.md) is the sole unfinished-work list.
+5. [The working research corpus](../knowledge-base/01-working/) contains dated research, proposals, and evidence with their own scopes and limits. A proposal or historical measurement does not establish current approval or compatibility.
+6. `.claude/` supplies agent orientation, preserved delivery-pattern guidance, and historical decision records. It does not override owner intent or maintain a second release inventory.
+
+## Agent guidance
+
+| File | Purpose |
 |---|---|
-| [PROJECT_CONTEXT.md](./PROJECT_CONTEXT.md) | Locked identity, hard constraints, knowledge-ops map, siblings |
-| [FOCUS.md](./FOCUS.md) | Current state, what's locked, what's next (dated snapshot) |
-| [KNOWLEDGE_BASE_PHILOSOPHY.md](./KNOWLEDGE_BASE_PHILOSOPHY.md) | The living-KB pattern shared across Cybersader projects |
-| [DOCUMENTATION_STYLE.md](./DOCUMENTATION_STYLE.md) | Naming, structure, tone conventions |
-| [RESEARCH_SOURCES.md](./RESEARCH_SOURCES.md) | Curated primary sources (real content, not a stub) |
+| [PROJECT_CONTEXT](PROJECT_CONTEXT.md) | Project identity, boundaries, and source authority |
+| [FOCUS](FOCUS.md) | Pointer to the sole unfinished-work list |
+| [KNOWLEDGE_BASE_PHILOSOPHY](KNOWLEDGE_BASE_PHILOSOPHY.md) | How to preserve research and reconcile maintained explanations |
+| [DOCUMENTATION_STYLE](DOCUMENTATION_STYLE.md) | Plain prose, concise orientation, and traceable evidence |
+| [RESEARCH_SOURCES](RESEARCH_SOURCES.md) | Dated July 2026 bibliography |
 
-## Numbered stubs
+## Topic pointers and preserved records
 
-| Stub | Covers | Backing deep-dive(s) in `knowledge-base/01-working/` |
-|---|---|---|
-| [01-PROBLEM](./01-PROBLEM.md) | Why cleanyfin exists; the legal line it must stay behind | `legal-and-ip-landscape.md` |
-| [02-ECOSYSTEM](./02-ECOSYSTEM.md) | Jellyfin, SponsorBlock, ClearPlay/VidAngel, the players around us | `prior-art-*`, `jellyfin-*` |
-| [03-CONCEPTS](./03-CONCEPTS.md) | The primitives: segment, release, fingerprint, profile, curator, action | `tagging-taxonomy-*`, `federation-*` |
-| [04-PRIOR-ART](./04-PRIOR-ART.md) | What's been tried (SponsorBlock, Intro Skipper, MCF, cleanvid, EDL…) | `prior-art-and-oss-competitors.md` |
-| [05-EXISTING-WORK](./05-EXISTING-WORK.md) | The direct competitor(s) and cleanyfin's opening | `prior-art-and-oss-competitors.md` |
-| [10-VISION-SHORT](./10-VISION-SHORT.md) / [11-VISION-LONG](./11-VISION-LONG.md) | Where this goes, short + long | all |
-| [12-PRINCIPLES](./12-PRINCIPLES.md) | The rules every design decision is checked against | all |
-| [13-DELIVERY-PATTERN](./13-DELIVERY-PATTERN.md) | ADOPTED: source-bound plan, measured adapter, no silent fallback | `delivery-design-2026-11-21/01-plan-and-mpv-adapter-design.md` |
-| [20-ROADMAP](./20-ROADMAP.md) | Phases, the two feasibility spikes, exit criteria | all |
-| [21-ARCHITECTURE](./21-ARCHITECTURE.md) | Plugin + server + PWA; how the pieces fit | `jellyfin-*`, `tech-stack-*`, `federation-*` |
-| [22-DATA-MODEL](./22-DATA-MODEL.md) | The keystone: segment/release schema + version calibration | `tagging-taxonomy-*`, `federation-*` |
-| [23-CONTRIBUTION-WORKFLOWS](./23-CONTRIBUTION-WORKFLOWS.md) | Marking, voting, moderation, curators, automation gate | `federation-*`, `tagging-taxonomy-*` |
-| [31-TRADEOFFS](./31-TRADEOFFS.md) | Honest tensions (skip-vs-mute, granularity, federation cost, matching) | all |
-| [32-UPKEEP-LEDGER](./32-UPKEEP-LEDGER.md) | What Cleanyfin rides on, what breaks when it moves, and the ongoing work that creates | `13-DELIVERY-PATTERN`, `delivery-design-2026-11-21/` |
-| [40-QUESTIONS-OPEN](./40-QUESTIONS-OPEN.md) | Unresolved decisions a maintainer must make | all |
-| [41-QUESTIONS-RESOLVED](./41-QUESTIONS-RESOLVED.md) | **Live here** — the decision log (R01…) with rationale | — |
+| Note | Maintained page or preserved scope |
+|---|---|
+| [01-PROBLEM](01-PROBLEM.md) | [The problem](../docs/src/content/docs/vision/problem.md) |
+| [02-ECOSYSTEM](02-ECOSYSTEM.md) | [The ecosystem](../docs/src/content/docs/vision/ecosystem.md) |
+| [03-CONCEPTS](03-CONCEPTS.md) | [Concepts](../docs/src/content/docs/design/concepts.md) |
+| [04-PRIOR-ART](04-PRIOR-ART.md) | [Prior art](../docs/src/content/docs/project/prior-art.md) |
+| [05-EXISTING-WORK](05-EXISTING-WORK.md) | [Existing work](../docs/src/content/docs/project/existing-work.md) |
+| [10-VISION-SHORT](10-VISION-SHORT.md), [11-VISION-LONG](11-VISION-LONG.md) | [Vision](../docs/src/content/docs/vision/vision.md) |
+| [12-PRINCIPLES](12-PRINCIPLES.md) | [Principles](../docs/src/content/docs/vision/principles.md) |
+| [13-DELIVERY-PATTERN](13-DELIVERY-PATTERN.md) | Canonical source-bound plan and measured-adapter guidance; admission rules have later refinements in the historical register |
+| [20-ROADMAP](20-ROADMAP.md) | [Roadmap and Active Focus](../docs/src/content/docs/project/roadmap.md) |
+| [21-ARCHITECTURE](21-ARCHITECTURE.md) | [Architecture](../docs/src/content/docs/design/architecture.md), with a preserved refresh/recovery qualification |
+| [22-DATA-MODEL](22-DATA-MODEL.md) | [Data model](../docs/src/content/docs/design/data-model.md) |
+| [23-CONTRIBUTION-WORKFLOWS](23-CONTRIBUTION-WORKFLOWS.md) | [Contribution workflows](../docs/src/content/docs/design/contribution-workflows.md) |
+| [31-TRADEOFFS](31-TRADEOFFS.md) | [Trade-offs](../docs/src/content/docs/project/tradeoffs.md) |
+| [32-UPKEEP-LEDGER](32-UPKEEP-LEDGER.md) | [The maintained upkeep ledger](../docs/src/content/docs/project/upkeep-ledger.md) |
+| [40-QUESTIONS-OPEN](40-QUESTIONS-OPEN.md) | [Open questions](../docs/src/content/docs/project/open-questions.md) |
+| [41-QUESTIONS-RESOLVED](41-QUESTIONS-RESOLVED.md) | Preserved historical delivery and marking-governance register; public product decisions R01–R17 live in the docs decision record |
 
-## Status Legend
-- 🌳 **Live here** — real content in this layer (PROJECT_CONTEXT, FOCUS, 20-ROADMAP, 40/41, RESEARCH_SOURCES).
-- 📎 **Pointer stub** — summary + link into the canonical `knowledge-base/01-working/` deep-dive.
-
-**Feasibility spikes** (2026-07-21, in `knowledge-base/01-working/`): `spike-a-enforcement.md` (→ R13), `spike-b-segment-write-api.md` (→ R14), `spike-c-client-support.md` (→ R07). Docs site is live under `docs/` (Astro + Starlight).
-
-Current correction (2026-10-08): API/plugin/PWA components exist, but live filtering, complete installation and recovery remain UNVERIFIED. R15 records the license choice, not legal/import clearance. See [FOCUS](./FOCUS.md) and the [research workstream](../knowledge-base/01-working/long-term-architecture-2026-10-07/README.md). Recovered studies remain unreviewed evidence; the reviewed architecture and E1–E12 roadmap remain PROPOSED, not owner-approved. Workflow approval is not a product decision.
+The [research corpus index](../knowledge-base/README.md) distinguishes source snapshots, proposals, measured evidence, and living guides. Preserve cited paths and dated history; correct wrong guidance rather than deleting files for their age.

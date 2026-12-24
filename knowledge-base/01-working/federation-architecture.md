@@ -1,5 +1,7 @@
 # Federated, crowdsourced-database architecture (subsidiarity as a core value)
 
+> **Source snapshot, researched 2026-07-21; qualified 2026-12-24.** The historical study below is preserved unchanged. Its architecture, identity, and matching recommendations are dated research rather than a current implementation inventory. Use [the maintained federation explanation](../../docs/src/content/docs/research/federation.md) and [architecture](../../docs/src/content/docs/design/architecture.md); [public product decisions](../../docs/src/content/docs/project/decisions.md) control intent, while code and verified artifacts establish status. Prefix lookup reduces disclosure but guarantees neither an anonymity set nor title secrecy, and a fingerprint alone does not prove timeline equivalence.
+
 > Deep-dive from the 2026-07-21 research fan-out (workflow `cleanyfin-research`, opus, web-sourced). Lightly formatted raw findings — promote/condense into `.claude/` stubs as decisions lock. Confidence + sources preserved.
 
 ## TL;DR

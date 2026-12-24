@@ -1,5 +1,7 @@
 # Spike B — The Segment Create/Delete Write API
 
+> **Source snapshot, researched 2026-07-21; qualified 2026-12-24.** The historical body below is preserved unchanged. Its proposed Go-API-first write path predates household plugin storage and is not the current household marking contract. Use [the maintained contribution workflows](../../docs/src/content/docs/design/contribution-workflows.md), current code, and verified artifacts for that path. [The historical delivery and marking-governance register](../../.claude/41-QUESTIONS-RESOLVED.md) preserves the household-storage decision under its separate historical R16; [public product decisions](../../docs/src/content/docs/project/decisions.md) control intent. The DTO correction remains important: shipped `MediaSegmentDto` has no `StreamIndex`, `Action`, or `Comment`.
+
 > Feasibility spike for the cleanyfin marking PWA write path. Researched 2026-07-21 against current Jellyfin `master` and the Intro Skipper `10.11` branch (source-read, not just docs). Confidence tags: 🟢 verified from source/OpenAPI · 🟡 inferred, needs runtime test · 🔴 unverified/assumption.
 
 ## TL;DR

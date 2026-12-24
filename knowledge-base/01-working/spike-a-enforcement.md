@@ -1,5 +1,7 @@
 # Spike A — Per-Profile Server-Side Enforcement
 
+> **Source snapshot, researched 2026-07-21; qualified 2026-12-24.** The historical study below is preserved unchanged. Its metadata-response proxy recommendation does not establish unbypassable enforcement: metadata-response filtering is cooperative per-viewer filtering because it cannot force client actions or prevent original-media access. Provider generation is user-blind; authenticated item lookup can be user-aware. [Public product R13](../../docs/src/content/docs/project/decisions.md) supersedes the enforcement claim and sets cooperative-first sequencing with server-side enforcement retained longer term. Use [the maintained architecture](../../docs/src/content/docs/design/architecture.md), current code, and verified artifacts for implementation status; a source study does not prove runtime protection.
+
 > Feasibility spike from the 2026-07-21 research fan-out. Investigates whether Jellyfin 10.10/10.11 offers ANY trustworthy server-side seam to enforce per-profile content filtering, and — if not — whether cleanyfin can "do it itself" safely without violating the metadata-only / super-easy / build-on-upstream constraints. Sourced from Jellyfin `master`/10.11.x source, official docs, and 10.11 breakage reports. Confidence tags: 🟢 verified from source/docs · 🟡 inferred, needs runtime test.
 
 ## TL;DR

@@ -12,7 +12,7 @@ So, to see what a real box shows, you need a way that either records **before** 
 
 ## Approaches
 
-**The family box is closed to playback testing.** Use the private emulator until recording/cleanup and preservation of a signed-in profile across the 1.0.9 → 1.1.2 update both pass. The [TV runbook](common-formats-2026-11-24/04-tv-test-runbook.md) records those interlocks.
+Follow the [current TV runbook gates](common-formats-2026-11-24/04-tv-test-runbook.md) before any household playback test. The exact operation must have matching safety and neutral-key qualification, stock consent, and verified restoration; older emulator results neither close the device indefinitely nor authorize a new run. The dated observations below remain intact and do not establish current eligibility.
 
 | Approach | Proves | Doesn't prove | Cost | Notes |
 |---|---|---|---|---|

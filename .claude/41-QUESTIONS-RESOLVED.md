@@ -1,6 +1,14 @@
 # Resolved Questions — Decision Log
 
-> The agent-side decision log. Each entry: the decision, the rationale, and the source. When a decision locks in a session, add it here (and propagate to `PROJECT_CONTEXT`/`FOCUS`). "Resolved" means *provisionally locked pending new evidence* — most of these are research-backed leans, not battle-tested facts. The two things gating real code (enforcement spike, data-license) are deliberately still in `40-QUESTIONS-OPEN`.
+> **Historical register and numbering notice, reconciled 2026-12-24:** [the public product decision record](../docs/src/content/docs/project/decisions.md) controls owner intent. This file preserves historical records and receipts so existing code and documentation citations remain unambiguous. Its dated implementation statements, including the October correction below, describe their stated baselines; code and verified artifacts establish current status. Do not treat those baselines as a current release inventory or unfinished-work list.
+
+| Record | Scope and identifier meaning |
+|---|---|
+| [Public product decisions R01–R17](../docs/src/content/docs/project/decisions.md) | This is the maintained owner-intent record. Public product R16 is the provisional local-only review audio preview, limited to 15 seconds and subject to evaluation. Public product R17 deprioritizes routine per-movie temporary unlock requests. |
+| Historical R01–R15 below | These preserve July research decisions and dated October corrections. Consult the maintained product record for intent and current code and artifacts for implementation status. |
+| Historical delivery and marking-governance R16 onward below | These preserve household plugin storage (historical R16), the single-reviewer workflow (historical R17), non-pausing capture (historical R18), and playback-lab measurement gates (historical R19–R24 and later refinements R26/R27), with their related receipts. These identifiers belong to this historical register and must be qualified when cited; they are distinct from public product R16 and R17. |
+
+[The docs source](../docs/src/content/docs/) holds maintained project explanations and decisions. **Active Focus** in [the roadmap](../docs/src/content/docs/project/roadmap.md) is the sole unfinished-work list. [The working research corpus](../knowledge-base/01-working/) contains dated research, proposals, and evidence with their own scopes and limits. `.claude/` supplies agent orientation, [preserved delivery-pattern guidance](13-DELIVERY-PATTERN.md), and historical decision records. Keep the entries below intact; a later refinement supersedes only the clauses it explicitly names.
 
 ## Dated factual correction and supersession — 2026-10-08
 

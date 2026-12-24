@@ -1,5 +1,7 @@
 # Jellyfin Integration Mechanics (technical feasibility)
 
+> **Source snapshot, researched 2026-07-21; qualified 2026-12-24.** The historical body below is preserved unchanged, including claims later corrected by [Spike B](spike-b-segment-write-api.md): shipped `MediaSegmentDto` has `Id`, `ItemId`, `Type`, `StartTicks`, and `EndTicks`, with no `StreamIndex`, `Action`, or `Comment`. Proposal fields and a community plugin write route are not core Jellyfin API capabilities. Use [the maintained Jellyfin explanation](../../docs/src/content/docs/research/jellyfin.md) and [architecture](../../docs/src/content/docs/design/architecture.md). [Public product decisions](../../docs/src/content/docs/project/decisions.md) control intent; code and verified artifacts establish current status and client behavior.
+
 > Deep-dive from the 2026-07-21 research fan-out (workflow `cleanyfin-research`, opus, web-sourced). Lightly formatted raw findings — promote/condense into `.claude/` stubs as decisions lock. Confidence + sources preserved.
 
 ## TL;DR
