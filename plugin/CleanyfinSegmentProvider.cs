@@ -16,6 +16,7 @@ using Cleanyfin.Delivery;
 using Cleanyfin.Marking;
 using Jellyfin.Plugin.Cleanyfin.Configuration;
 using Jellyfin.Plugin.Cleanyfin.Marking;
+using Jellyfin.Plugin.Cleanyfin.Profiles;
 using MediaBrowser.Common.Net;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
@@ -101,6 +102,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
     private readonly ILogger<CleanyfinSegmentProvider> _logger;
     private readonly Func<PluginConfiguration?> _configuration;
     private readonly HouseholdSnapshots _household;
+    private readonly CleanyfinSegmentIndex _segmentIndex;
 
     /// <summary>Per-mirror HTTP timeout (overridable in tests to verify timeout failover promptly).</summary>
     internal TimeSpan PerMirrorTimeout { get; set; } = TimeSpan.FromSeconds(10);
@@ -108,8 +110,9 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
     public CleanyfinSegmentProvider(
         IHttpClientFactory httpClientFactory,
         ILibraryManager libraryManager,
-        ILogger<CleanyfinSegmentProvider> logger)
-        : this(httpClientFactory, libraryManager, logger, () => Plugin.Instance?.Configuration, HouseholdSnapshots.ForPlugin())
+        ILogger<CleanyfinSegmentProvider> logger,
+        CleanyfinSegmentIndex? segmentIndex = null)
+        : this(httpClientFactory, libraryManager, logger, () => Plugin.Instance?.Configuration, HouseholdSnapshots.ForPlugin(), segmentIndex)
     {
     }
 
@@ -119,13 +122,15 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         ILibraryManager libraryManager,
         ILogger<CleanyfinSegmentProvider> logger,
         Func<PluginConfiguration?> configuration,
-        HouseholdSnapshots? household = null)
+        HouseholdSnapshots? household = null,
+        CleanyfinSegmentIndex? segmentIndex = null)
     {
         _httpClientFactory = httpClientFactory;
         _libraryManager = libraryManager;
         _logger = logger;
         _configuration = configuration;
         _household = household ?? new HouseholdSnapshots(() => null, () => null, TimeProvider.System);
+        _segmentIndex = segmentIndex ?? new CleanyfinSegmentIndex(() => null, _household);
     }
 
     /// <inheritdoc />
@@ -151,7 +156,18 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
 
         var type = EffectiveSegmentType(config?.SegmentType);
         var categories = ParseCategories(config?.SegmentCategories);
-        var result = new List<MediaSegmentDto>(LocalSegments(request.ItemId, item, type, categories));
+        var local = LocalSegments(request.ItemId, item, type, categories);
+        var result = new List<MediaSegmentDto>(local.Count);
+        var classified = new List<ClassifiedSegment>(local.Count);
+        var localSpans = new HashSet<(long StartTicks, long EndTicks)>();
+        foreach (var entry in local)
+        {
+            if (localSpans.Add((entry.Dto.StartTicks, entry.Dto.EndTicks)))
+            {
+                result.Add(entry.Dto);
+            }
+            classified.Add(entry.Classified);
+        }
 
         var rawApiBase = config is null ? "http://localhost:8080" : config.ApiBaseUrl;
         var apiBases = PluginConfiguration.ParseHubUrls(rawApiBase);
@@ -162,6 +178,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                 _logger.LogWarning("cleanyfin: ApiBaseUrl contains no valid http(s) hub URLs; skipping hub segments");
             }
 
+            _segmentIndex.Save(request.ItemId, classified);
             return result;
         }
 
@@ -170,27 +187,39 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         if (!TryParseCurators(config?.SubscribedCurators, out var subscribedCurators, out var curatorConfigError))
         {
             _logger.LogWarning("cleanyfin: invalid SubscribedCurators setting ({Error}); skipping hub segments to fail safe", curatorConfigError);
+            _segmentIndex.Save(request.ItemId, classified);
             return result;
         }
 
         if (curatorsOnly && subscribedCurators.Count == 0)
         {
             _logger.LogWarning("cleanyfin: CuratorsOnly is enabled without any SubscribedCurators; skipping hub segments to fail safe");
+            _segmentIndex.Save(request.ItemId, classified);
             return result;
         }
 
+        var hubSpans = new HashSet<(long StartTicks, long EndTicks)>();
         foreach (var s in await HubSegments(request.ItemId, item, apiBases, type, categories, useCalibration, subscribedCurators, curatorsOnly, cancellationToken).ConfigureAwait(false))
         {
-            if (!result.Exists(r => r.StartTicks == s.StartTicks && r.EndTicks == s.EndTicks))
+            var span = (s.Dto.StartTicks, s.Dto.EndTicks);
+            // Household published marks always take precedence over community hub segments at the exact same span.
+            if (localSpans.Contains(span))
             {
-                result.Add(s);
+                continue;
             }
+
+            if (hubSpans.Add(span))
+            {
+                result.Add(s.Dto);
+            }
+            classified.Add(s.Classified);
         }
 
+        _segmentIndex.Save(request.ItemId, classified);
         return result;
     }
 
-    private IReadOnlyList<MediaSegmentDto> LocalSegments(Guid itemId, BaseItem item, MediaSegmentType type, IReadOnlySet<string>? categories)
+    private IReadOnlyList<(MediaSegmentDto Dto, ClassifiedSegment Classified)> LocalSegments(Guid itemId, BaseItem item, MediaSegmentType type, IReadOnlySet<string>? categories)
     {
         var read = _household.Read(itemId);
         if (read.Snapshot is not { } snapshot)
@@ -204,7 +233,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                 _logger.LogInformation("cleanyfin: household snapshot for {ItemId} not used ({Refusal})", itemId, read.Refusal);
             }
 
-            return Array.Empty<MediaSegmentDto>();
+            return Array.Empty<(MediaSegmentDto, ClassifiedSegment)>();
         }
 
         // Marks belong to the exact file they were made on. A cheap size check catches a replaced file; the full
@@ -212,25 +241,26 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         if (!string.IsNullOrEmpty(item.Path) && File.Exists(item.Path) && new FileInfo(item.Path).Length != snapshot.Binding.SizeBytes)
         {
             _logger.LogInformation("cleanyfin: household snapshot for {ItemId} not used (FileChanged)", itemId);
-            return Array.Empty<MediaSegmentDto>();
+            return Array.Empty<(MediaSegmentDto, ClassifiedSegment)>();
         }
 
-        return Accept(
+        return AcceptClassified(
             itemId,
-            snapshot.Annotations.Select(a => new ApiSegment { StartMs = a.StartMs, EndMs = a.EndMs, Category = a.Category, Action = a.Action }),
+            snapshot.Annotations.Select(a => new ApiSegment { StartMs = a.StartMs, EndMs = a.EndMs, Category = a.Category, Severity = a.Severity, Action = a.Action }),
             item.RunTimeTicks,
             categories,
             type,
-            LocalSkipActions);
+            source: "household",
+            actions: LocalSkipActions);
     }
 
-    private readonly record struct MirrorAttempt(bool Done, IReadOnlyList<MediaSegmentDto> Segments, string? FailureReason, Exception? Error)
+    private readonly record struct MirrorAttempt(bool Done, IReadOnlyList<(MediaSegmentDto Dto, ClassifiedSegment Classified)> Segments, string? FailureReason, Exception? Error)
     {
-        public static MirrorAttempt Terminal(IReadOnlyList<MediaSegmentDto> segments) => new(true, segments, null, null);
-        public static MirrorAttempt RetryNext(string reason, Exception? error = null) => new(false, Array.Empty<MediaSegmentDto>(), reason, error);
+        public static MirrorAttempt Terminal(IReadOnlyList<(MediaSegmentDto Dto, ClassifiedSegment Classified)> segments) => new(true, segments, null, null);
+        public static MirrorAttempt RetryNext(string reason, Exception? error = null) => new(false, Array.Empty<(MediaSegmentDto, ClassifiedSegment)>(), reason, error);
     }
 
-    private async Task<IReadOnlyList<MediaSegmentDto>> HubSegments(
+    private async Task<IReadOnlyList<(MediaSegmentDto Dto, ClassifiedSegment Classified)>> HubSegments(
         Guid itemId,
         BaseItem item,
         IReadOnlyList<string> apiBases,
@@ -253,7 +283,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         {
             if (cancellationToken.IsCancellationRequested)
             {
-                return Array.Empty<MediaSegmentDto>();
+                return Array.Empty<(MediaSegmentDto, ClassifiedSegment)>();
             }
 
             var apiBase = apiBases[i];
@@ -290,7 +320,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             }
         }
 
-        return Array.Empty<MediaSegmentDto>();
+        return Array.Empty<(MediaSegmentDto, ClassifiedSegment)>();
     }
 
     /// <summary>
@@ -334,7 +364,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                     _logger.LogWarning("cleanyfin: hub {Hub} refused segment lookup for {ItemId} with HTTP {Status}; not failing over", apiBase, itemId, status);
                 }
 
-                return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
+                return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
             }
 
             if (!resp.IsSuccessStatusCode)
@@ -351,12 +381,12 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             if (mine is { Count: > 0 })
             {
                 var resolved = ResolveCuratorPrecedence(mine, item.RunTimeTicks, subscribedCurators, curatorsOnly, requireDurationMatch: true);
-                return MirrorAttempt.Terminal(Accept(itemId, resolved, item.RunTimeTicks, categories, type, requireDurationMatch: true));
+                return MirrorAttempt.Terminal(AcceptClassified(itemId, resolved, item.RunTimeTicks, categories, type, source: "hub", requireDurationMatch: true));
             }
 
             if (!useCalibration)
             {
-                return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
+                return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
             }
 
             // Fail-safe R04 calibration fallback: requires a known local runtime and an unambiguous
@@ -364,7 +394,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             long? localRuntimeMs = item.RunTimeTicks is > 0 ? item.RunTimeTicks.Value / TimeSpan.TicksPerMillisecond : null;
             if (localRuntimeMs is null)
             {
-                return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
+                return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
             }
 
             var targetBuckets = new Dictionary<string, Dictionary<string, List<ApiSegment>>>(StringComparer.Ordinal);
@@ -388,7 +418,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                 else if (calV2Status >= 400 && calV2Status < 500)
                 {
                     _logger.LogWarning("cleanyfin: hub {Hub} refused v2 calibration lookup for {ItemId} with HTTP {Status}; not failing over", apiBase, itemId, calV2Status);
-                    return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
+                    return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
                 }
                 else if (!calV2Resp.IsSuccessStatusCode)
                 {
@@ -413,7 +443,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                 else if (calStatus >= 400 && calStatus < 500)
                 {
                     _logger.LogWarning("cleanyfin: hub {Hub} refused calibration lookup for {ItemId} with HTTP {Status}; not failing over", apiBase, itemId, calStatus);
-                    return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
+                    return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
                 }
                 else if (!calResp.IsSuccessStatusCode)
                 {
@@ -442,7 +472,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             if (v2FanoutExceeded || v1FanoutExceeded || combinedPrefixes.Count > MaxCalibrationBucketTargetPrefixes)
             {
                 _logger.LogWarning("cleanyfin: calibration bucket {Prefix} exceeded {Cap} target prefixes; failing safe", fpPrefix, MaxCalibrationBucketTargetPrefixes);
-                return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
+                return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
             }
 
             var fetchFailure = await FetchTargetBucketsAsync(
@@ -459,7 +489,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             if (conflictV2)
             {
                 _logger.LogWarning("cleanyfin: conflicting v2 hub calibrations for {ItemId}; failing safe with no calibrated segments", itemId);
-                return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
+                return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
             }
 
             if (chosenV2 is not null)
@@ -475,7 +505,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                 var validV2TargetSegs = FilterTargetSegmentsByDuration(v2TargetSegs, chosenV2.TargetDurationMs);
                 var mapped = MapSegments(validV2TargetSegs, chosenV2.Map, localRuntimeMs.Value);
                 var resolvedMapped = ResolveCuratorPrecedence(mapped, item.RunTimeTicks, subscribedCurators, curatorsOnly);
-                return MirrorAttempt.Terminal(Accept(itemId, resolvedMapped, item.RunTimeTicks, categories, type));
+                return MirrorAttempt.Terminal(AcceptClassified(itemId, resolvedMapped, item.RunTimeTicks, categories, type, source: "hub"));
             }
 
             List<ApiCalibration>? candidates = null;
@@ -485,12 +515,12 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             if (conflict)
             {
                 _logger.LogWarning("cleanyfin: conflicting hub calibrations for {ItemId}; failing safe with no calibrated segments", itemId);
-                return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
+                return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
             }
 
             if (chosen is null)
             {
-                return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
+                return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
             }
 
             var targetFp = chosen.TargetFingerprint!;
@@ -504,12 +534,12 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             var validTargetSegs = FilterTargetSegmentsByDuration(targetSegs, chosen.TargetDurationMs);
             var shifted = ShiftSegments(validTargetSegs, chosen.OffsetMs);
             var resolvedShifted = ResolveCuratorPrecedence(shifted, item.RunTimeTicks, subscribedCurators, curatorsOnly);
-            return MirrorAttempt.Terminal(Accept(itemId, resolvedShifted, item.RunTimeTicks, categories, type));
+            return MirrorAttempt.Terminal(AcceptClassified(itemId, resolvedShifted, item.RunTimeTicks, categories, type, source: "hub"));
         }
         catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
         {
             _logger.LogDebug(ex, "cleanyfin: segment lookup cancelled for {ItemId}", itemId);
-            return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
+            return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
         }
         catch (OperationCanceledException ex)
         {
@@ -552,7 +582,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                     _logger.LogWarning("cleanyfin: hub {Hub} refused calibrated target bucket for {ItemId} with HTTP {Status}; not failing over", apiBase, itemId, targetStatus);
                 }
 
-                return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
+                return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
             }
 
             if (!targetResp.IsSuccessStatusCode)
@@ -733,6 +763,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                 StartMs = mappedStart,
                 EndMs = mappedEnd,
                 Category = s.Category,
+                Severity = s.Severity,
                 Action = s.Action,
                 EndorsedBy = s.EndorsedBy,
                 EndorsedByIds = s.EndorsedByIds,
@@ -885,6 +916,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                 StartMs = start,
                 EndMs = end,
                 Category = s.Category,
+                Severity = s.Severity,
                 Action = s.Action,
                 EndorsedBy = s.EndorsedBy,
                 EndorsedByIds = s.EndorsedByIds,
@@ -1167,10 +1199,13 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
 
     /// <summary>
     /// Required by <see cref="IMediaSegmentProvider"/> from Jellyfin 12.x: discard anything this
-    /// provider extracted for the item. Cleanyfin extracts and stores nothing per item (segments are
-    /// fetched on demand), so there is nothing to clean up. On 10.11 this is an unused public method.
+    /// provider extracted for the item. Cleans up the per-item segment classification index used for per-viewer filtering.
     /// </summary>
-    public Task CleanupExtractedData(Guid itemId, CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task CleanupExtractedData(Guid itemId, CancellationToken cancellationToken)
+    {
+        _segmentIndex.Remove(itemId);
+        return Task.CompletedTask;
+    }
 
     /// <summary>Lowercase hex SHA-256 of the fingerprint, identical to the hub's <c>HashFingerprint</c>.</summary>
     internal static string HashFingerprint(string fingerprint) =>
@@ -1208,7 +1243,26 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         IReadOnlySet<string>? actions = null,
         bool requireDurationMatch = false)
     {
-        var result = new List<MediaSegmentDto>();
+        var accepted = AcceptClassified(itemId, segments, runTimeTicks, categories, type, source: "hub", actions, requireDurationMatch);
+        var result = new List<MediaSegmentDto>(accepted.Count);
+        foreach (var entry in accepted)
+        {
+            result.Add(entry.Dto);
+        }
+        return result;
+    }
+
+    internal static IReadOnlyList<(MediaSegmentDto Dto, ClassifiedSegment Classified)> AcceptClassified(
+        Guid itemId,
+        IEnumerable<ApiSegment>? segments,
+        long? runTimeTicks,
+        IReadOnlySet<string>? categories,
+        MediaSegmentType type = DefaultSegmentType,
+        string source = "hub",
+        IReadOnlySet<string>? actions = null,
+        bool requireDurationMatch = false)
+    {
+        var result = new List<(MediaSegmentDto, ClassifiedSegment)>();
         if (segments is null)
         {
             return result;
@@ -1258,15 +1312,25 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                 continue;
             }
 
-            result.Add(new MediaSegmentDto
+            var startTicks = s.StartMs * TimeSpan.TicksPerMillisecond;
+            var endTicks = s.EndMs * TimeSpan.TicksPerMillisecond;
+            var dto = new MediaSegmentDto
             {
                 ItemId = itemId,
                 // No content-filter segment type exists; borrow the configured one (default Commercial, which
                 // Wholphin can skip; it ignores Unknown) and keep the real category in cleanyfin's own record (R14).
                 Type = type,
-                StartTicks = s.StartMs * TimeSpan.TicksPerMillisecond,
-                EndTicks = s.EndMs * TimeSpan.TicksPerMillisecond,
-            });
+                StartTicks = startTicks,
+                EndTicks = endTicks,
+            };
+            var classified = new ClassifiedSegment(
+                startTicks,
+                endTicks,
+                type,
+                s.Category?.Trim().ToLowerInvariant() ?? string.Empty,
+                s.Severity is >= 0 and <= 3 ? s.Severity : null,
+                source);
+            result.Add((dto, classified));
         }
 
         return result;
@@ -1385,6 +1449,9 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
 
         [JsonPropertyName("category")]
         public string? Category { get; set; }
+
+        [JsonPropertyName("severity")]
+        public int? Severity { get; set; }
 
         [JsonPropertyName("action")]
         public string? Action { get; set; }

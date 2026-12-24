@@ -67,6 +67,11 @@ internal sealed class HouseholdMarking(IUserManager users, ILibraryManager libra
     internal string ServerRef => host.SystemId;
     internal string ServerVersion => host.ApplicationVersionString;
 
+    internal IReadOnlyList<Jellyfin.Database.Implementations.Entities.User> AllUsers() =>
+        users.GetUsers().OrderBy(u => u.Username, StringComparer.OrdinalIgnoreCase).ThenBy(u => u.Id).ToArray();
+
+    internal Jellyfin.Database.Implementations.Entities.User? FindUser(Guid id) => users.GetUserById(id);
+
     internal static string UserRef(Guid id) => "jf:user:" + id.ToString("N");
 
     internal T Use<T>(Guid user, Func<MarkingSession, T> body)

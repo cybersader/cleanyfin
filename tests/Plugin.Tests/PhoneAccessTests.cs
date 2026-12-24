@@ -22,9 +22,9 @@ public class PhoneAccessTests
     }
 
     [Theory]
-    [InlineData("", "/Cleanyfin/marking/capture", "/Cleanyfin/marking/review")]
-    [InlineData("/jellyfin", "/jellyfin/Cleanyfin/marking/capture", "/jellyfin/Cleanyfin/marking/review")]
-    public async Task ShortAddressesRedirectAndKeepTheProxyBase(string pathBase, string capture, string review)
+    [InlineData("", "/Cleanyfin/marking/capture", "/Cleanyfin/marking/review", "/Cleanyfin/marking/profiles")]
+    [InlineData("/jellyfin", "/jellyfin/Cleanyfin/marking/capture", "/jellyfin/Cleanyfin/marking/review", "/jellyfin/Cleanyfin/marking/profiles")]
+    public async Task ShortAddressesRedirectAndKeepTheProxyBase(string pathBase, string capture, string review, string profiles)
     {
         var c = Controller(pathBase);
         var toCapture = await Results.Run(c.ShortCapture(), c.HttpContext);
@@ -35,6 +35,11 @@ public class PhoneAccessTests
         var toReview = await Results.Run(c.ShortReview(), c.HttpContext);
         Assert.Equal(302, toReview.Status);
         Assert.Equal(review, toReview.Headers.Location.ToString());
+
+        c = Controller(pathBase);
+        var toProfiles = await Results.Run(c.ShortProfiles(), c.HttpContext);
+        Assert.Equal(302, toProfiles.Status);
+        Assert.Equal(profiles, toProfiles.Headers.Location.ToString());
     }
 
     /// <summary>Real ASP.NET Core routing (loopback Kestrel), the way Jellyfin mounts plugin controllers, with an optional base path.</summary>
@@ -63,6 +68,7 @@ public class PhoneAccessTests
             {
                 ("/cleanyfin", "/Cleanyfin/marking/capture"),
                 ("/cleanyfin/review", "/Cleanyfin/marking/review"),
+                ("/cleanyfin/profiles", "/Cleanyfin/marking/profiles"),
                 ("/Cleanyfin", "/Cleanyfin/marking/capture"),
             })
             {
@@ -90,6 +96,7 @@ public class PhoneAccessTests
     [Theory]
     [InlineData(nameof(MarkingController.ShortCapture), "~/cleanyfin")]
     [InlineData(nameof(MarkingController.ShortReview), "~/cleanyfin/review")]
+    [InlineData(nameof(MarkingController.ShortProfiles), "~/cleanyfin/profiles")]
     [InlineData(nameof(MarkingController.Manifest), "manifest.webmanifest")]
     public void ShortAddressesAreRootedAndNeedNoLogin(string action, string template)
     {
@@ -172,6 +179,19 @@ public class PhoneAccessTests
         Assert.Equal(200, capJs.Status);
         Assert.Matches(@"from '\./common\.js\?v=[0-9a-f]{12}';", capJs.Body);
         Assert.Matches(@"from '\./capture-core\.js\?v=[0-9a-f]{12}';", capJs.Body);
+
+        var c5 = Controller();
+        var prof = await Results.Run(c5.ProfilesPage(), c5.HttpContext);
+        Assert.Equal(200, prof.Status);
+        Assert.Equal("no-store", prof.Headers.CacheControl.ToString());
+        Assert.Matches(@"href=""assets/marking\.css\?v=[0-9a-f]{12}""", prof.Body);
+        Assert.Matches(@"src=""assets/profiles\.js\?v=[0-9a-f]{12}""", prof.Body);
+
+        var c6 = Controller();
+        var profJs = await Results.Run(c6.Asset("profiles.js"), c6.HttpContext);
+        Assert.Equal(200, profJs.Status);
+        Assert.Matches(@"from '\./common\.js\?v=[0-9a-f]{12}';", profJs.Body);
+        Assert.Matches(@"from '\./profiles-core\.js\?v=[0-9a-f]{12}';", profJs.Body);
     }
 
     [Theory]
@@ -183,6 +203,7 @@ public class PhoneAccessTests
     [Theory]
     [InlineData("capture.html")]
     [InlineData("review.html")]
+    [InlineData("profiles.html")]
     public void BothPagesLinkTheManifestAndIcons(string page)
     {
         using var s = typeof(MarkingController).Assembly.GetManifestResourceStream("Cleanyfin.Marking.Web." + page)!;

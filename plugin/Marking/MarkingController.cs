@@ -15,8 +15,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using Cleanyfin.Delivery;
 using Cleanyfin.Marking;
+using Jellyfin.Data;
 using Jellyfin.Plugin.Cleanyfin.AuthRange;
 using Jellyfin.Plugin.Cleanyfin.Configuration;
+using Jellyfin.Plugin.Cleanyfin.Profiles;
 using Jellyfin.Plugin.Cleanyfin.Signing;
 using MediaBrowser.Common.Net;
 using MediaBrowser.Controller.Entities;
@@ -46,17 +48,21 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     IMediaSegmentManager? segments = null, ILogger<MarkingController>? logger = null,
     ISubtitleEncoder? subtitleEncoder = null, IHttpClientFactory? httpClientFactory = null,
     HubSigningKeys? signingKeys = null, ISessionManager? sessionManager = null,
-    TvHandoffStore? handoffStore = null, IMediaEncoder? mediaEncoder = null) : ControllerBase
+    TvHandoffStore? handoffStore = null, IMediaEncoder? mediaEncoder = null,
+    ViewerProfileStore? profileStore = null) : ControllerBase
 {
     internal const long MaxAudioPreviewMs = 15_000;
     private const int MaxAudioPreviewBytes = 2 * 1024 * 1024;
     private static readonly SemaphoreSlim AudioPreviewSlots = new(2);
+
+    internal sealed record ProfileUserInfo(Guid UserId, string Name, bool IsAdmin, int? MaxParentalRatingScore);
 
     internal Func<PluginConfiguration?>? ConfigurationOverride { get; init; }
     internal Func<DateTimeOffset>? ClockOverride { get; init; }
     internal Func<string>? NonceOverride { get; init; }
     internal Func<string, long, long, CancellationToken, Task<Stream?>>? AudioPreviewProviderOverride { get; init; }
     internal Func<string, Guid, (Video? Video, Governance Governance)>? AudioPreviewAccessOverride { get; init; }
+    internal Func<Guid, (bool IsAdmin, IReadOnlyList<ProfileUserInfo> Users)>? ProfileAccessOverride { get; init; }
     private const int MaxBody = 64 * 1024;
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(Guid UserId, string HubUrl, string Fingerprint), HashSet<HubShare.SegmentKey>> ConfirmedHubShares = new();
     private static readonly string[] VersionedAssetResources =
@@ -67,6 +73,8 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         "capture-core.js",
         "review.js",
         "review-core.js",
+        "profiles.js",
+        "profiles-core.js",
     ];
     private static readonly Lazy<string> MarkingAssetVersion = new(ComputeMarkingAssetVersion);
     private static readonly Dictionary<string, string> Assets = new(StringComparer.Ordinal)
@@ -76,6 +84,8 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         ["capture-core.js"] = "text/javascript; charset=utf-8",
         ["review.js"] = "text/javascript; charset=utf-8",
         ["review-core.js"] = "text/javascript; charset=utf-8",
+        ["profiles.js"] = "text/javascript; charset=utf-8",
+        ["profiles-core.js"] = "text/javascript; charset=utf-8",
         ["marking.css"] = "text/css; charset=utf-8",
         ["osd.js"] = "text/javascript; charset=utf-8",
         ["osd.css"] = "text/css; charset=utf-8",
@@ -85,6 +95,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     };
 
     private HouseholdMarking Household => (HouseholdMarking)HttpContext.RequestServices?.GetService(typeof(HouseholdMarking))!;
+    private ViewerProfileStore Profiles => profileStore ?? (ViewerProfileStore)HttpContext.RequestServices?.GetService(typeof(ViewerProfileStore))!;
 
     // ---------------- pages (static, no data; everything else needs a login) ----------------
 
@@ -93,6 +104,9 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
 
     [AllowAnonymous, HttpGet("review")]
     public IActionResult ReviewPage() => Page("review.html", "text/html; charset=utf-8");
+
+    [AllowAnonymous, HttpGet("profiles")]
+    public IActionResult ProfilesPage() => Page("profiles.html", "text/html; charset=utf-8");
 
     [AllowAnonymous, HttpGet("assets/{name}")]
     public IActionResult Asset(string name) => Assets.TryGetValue(name, out var type) ? Page(name, type) : NotFound();
@@ -109,6 +123,9 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     [AllowAnonymous, HttpGet("~/cleanyfin/review")]
     public IActionResult ShortReview() => Redirect(Request.PathBase.Add("/Cleanyfin/marking/review").Value!);
 
+    [AllowAnonymous, HttpGet("~/cleanyfin/profiles")]
+    public IActionResult ShortProfiles() => Redirect(Request.PathBase.Add("/Cleanyfin/marking/profiles").Value!);
+
     private IActionResult Page(string name, string type)
     {
         using var s = typeof(MarkingController).Assembly.GetManifestResourceStream("Cleanyfin.Marking.Web." + name);
@@ -118,24 +135,26 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         s.CopyTo(m);
         var bytes = m.ToArray();
         var v = MarkingAssetVersion.Value;
-        if (name is "capture.html" or "review.html")
+        if (name is "capture.html" or "review.html" or "profiles.html")
         {
             var html = Encoding.UTF8.GetString(bytes)
                 .Replace("href=\"assets/marking.css\"", $"href=\"assets/marking.css?v={v}\"", StringComparison.Ordinal)
                 .Replace("src=\"assets/capture.js\"", $"src=\"assets/capture.js?v={v}\"", StringComparison.Ordinal)
-                .Replace("src=\"assets/review.js\"", $"src=\"assets/review.js?v={v}\"", StringComparison.Ordinal);
+                .Replace("src=\"assets/review.js\"", $"src=\"assets/review.js?v={v}\"", StringComparison.Ordinal)
+                .Replace("src=\"assets/profiles.js\"", $"src=\"assets/profiles.js?v={v}\"", StringComparison.Ordinal);
             bytes = Encoding.UTF8.GetBytes(html);
         }
-        else if (name is "capture.js" or "review.js")
+        else if (name is "capture.js" or "review.js" or "profiles.js")
         {
             var js = Encoding.UTF8.GetString(bytes)
                 .Replace("from './common.js';", $"from './common.js?v={v}';", StringComparison.Ordinal)
                 .Replace("from './capture-core.js';", $"from './capture-core.js?v={v}';", StringComparison.Ordinal)
-                .Replace("from './review-core.js';", $"from './review-core.js?v={v}';", StringComparison.Ordinal);
+                .Replace("from './review-core.js';", $"from './review-core.js?v={v}';", StringComparison.Ordinal)
+                .Replace("from './profiles-core.js';", $"from './profiles-core.js?v={v}';", StringComparison.Ordinal);
             bytes = Encoding.UTF8.GetBytes(js);
         }
         var h = Response.Headers;
-        h.CacheControl = name is "capture.html" or "review.html" ? "no-store" : "no-cache";
+        h.CacheControl = name is "capture.html" or "review.html" or "profiles.html" ? "no-store" : "no-cache";
         h["X-Content-Type-Options"] = "nosniff";
         h["Referrer-Policy"] = "no-referrer";
         h["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
@@ -1768,6 +1787,191 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         GrantPipeline.Private(HttpContext);
         return File(HouseholdMarking.TimingRegister(), "application/json");
     });
+
+    // ---------------- per-viewer profiles ----------------
+
+    /// <summary>
+    /// Returns the caller's own effective filter profile. Household admins also receive the full editable profile
+    /// configuration and Jellyfin user list; non-admin callers never see other household accounts.
+    /// </summary>
+    [HttpGet("profiles/state")]
+    public async Task<IActionResult> GetProfilesState() => await Act(null, (h, user) =>
+    {
+        var (isAdmin, usersList) = ResolveProfileAccess(h, user);
+        var config = Profiles.LoadStrict();
+        return Json(BuildProfilesStateJson(config, user, isAdmin, usersList));
+    });
+
+    /// <summary>Updates per-viewer profiles, presets, and parental-rating fallback settings. Household admins only.</summary>
+    [HttpPut("profiles/config")]
+    public async Task<IActionResult> PutProfilesConfig() => await Act(await Body(ViewerProfileStore.MaxConfigBytes), (h, user, body) =>
+    {
+        var (isAdmin, usersList) = ResolveProfileAccess(h, user);
+        if (!isAdmin)
+            return Refuse(MarkingRefusal.NotPermitted);
+
+        var (parsed, parseErr) = ViewerProfileResolver.ParseJson(body);
+        if (parsed is null)
+            return Refuse(parseErr ?? "InvalidConfig", parseErr == "InvalidJson" ? 400 : 422);
+
+        if (ProfileAccessOverride is not null)
+        {
+            var (saved, _, saveErr) = Profiles.Save(parsed);
+            if (saved is null)
+                return Refuse(saveErr ?? "InvalidConfig", 422);
+            return Json(BuildProfilesStateJson(saved, user, isAdmin: true, usersList));
+        }
+
+        return h.Use(user, s =>
+        {
+            if (!s.Roles.Contains(Roles.Admin))
+                return Refuse(MarkingRefusal.NotPermitted);
+
+            var (saved, digest, saveErr) = Profiles.Save(parsed);
+            if (saved is null)
+                return Refuse(saveErr ?? "InvalidConfig", 422);
+
+            var now = ClockOverride is not null ? ClockOverride() : DateTimeOffset.UtcNow;
+            s.Store.AppendAudit(now, s.Actor, AuditTypes.GovernanceChange, "viewer-profiles-v1", digest);
+            return Json(BuildProfilesStateJson(saved, user, isAdmin: true, usersList));
+        });
+    });
+
+    /// <summary>Resets the four built-in presets back to defaults while preserving custom profiles and user assignments.</summary>
+    [HttpPost("profiles/reset-presets")]
+    public async Task<IActionResult> ResetProfilePresets() => await Act(null, (h, user) =>
+    {
+        var (isAdmin, usersList) = ResolveProfileAccess(h, user);
+        if (!isAdmin)
+            return Refuse(MarkingRefusal.NotPermitted);
+
+        var current = Profiles.LoadStrict();
+        var updated = ViewerProfileResolver.ResetBuiltInPresets(current);
+
+        if (ProfileAccessOverride is not null)
+        {
+            var (saved, _, saveErr) = Profiles.Save(updated);
+            if (saved is null)
+                return Refuse(saveErr ?? "InvalidConfig", 422);
+            return Json(BuildProfilesStateJson(saved, user, isAdmin: true, usersList));
+        }
+
+        return h.Use(user, s =>
+        {
+            if (!s.Roles.Contains(Roles.Admin))
+                return Refuse(MarkingRefusal.NotPermitted);
+
+            var (saved, digest, saveErr) = Profiles.Save(updated);
+            if (saved is null)
+                return Refuse(saveErr ?? "InvalidConfig", 422);
+
+            var now = ClockOverride is not null ? ClockOverride() : DateTimeOffset.UtcNow;
+            s.Store.AppendAudit(now, s.Actor, AuditTypes.GovernanceChange, "viewer-profiles-v1", digest);
+            return Json(BuildProfilesStateJson(saved, user, isAdmin: true, usersList));
+        });
+    });
+
+    private (bool IsAdmin, IReadOnlyList<ProfileUserInfo> Users) ResolveProfileAccess(HouseholdMarking? h, Guid user)
+    {
+        if (ProfileAccessOverride is not null)
+            return ProfileAccessOverride(user);
+
+        var isAdmin = h!.Use(user, s => s.Roles.Contains(Roles.Admin));
+        if (!isAdmin)
+        {
+            var self = h.FindUser(user);
+            var selfInfo = new ProfileUserInfo(
+                user,
+                self?.Username ?? "You",
+                IsAdmin: false,
+                self?.MaxParentalRatingScore);
+            return (false, [selfInfo]);
+        }
+
+        var all = h.AllUsers().Select(u => new ProfileUserInfo(
+            u.Id,
+            u.Username,
+            u.HasPermission(Jellyfin.Database.Implementations.Enums.PermissionKind.IsAdministrator),
+            u.MaxParentalRatingScore)).ToArray();
+        return (true, all);
+    }
+
+    private static JsonObject BuildProfilesStateJson(
+        ViewerProfilesConfig config,
+        Guid callerId,
+        bool isAdmin,
+        IReadOnlyList<ProfileUserInfo> usersList)
+    {
+        var caller = usersList.FirstOrDefault(u => u.UserId == callerId)
+            ?? new ProfileUserInfo(callerId, "You", isAdmin, null);
+        var callerResolved = ViewerProfileResolver.Resolve(config, caller.UserId, caller.MaxParentalRatingScore);
+
+        var root = new JsonObject
+        {
+            ["isAdmin"] = isAdmin,
+            ["categories"] = new JsonArray(CoreCategories.All.Select(c => (JsonNode)c).ToArray()),
+            ["me"] = BuildUserProfileSummaryJson(caller, callerResolved, assignment: null, includeAssignment: false),
+        };
+
+        if (!isAdmin)
+            return root;
+
+        root["config"] = JsonNode.Parse(ViewerProfileResolver.Serialize(config));
+        var usersArray = new JsonArray();
+        foreach (var u in usersList)
+        {
+            var key = ViewerProfileResolver.UserKey(u.UserId);
+            config.Users.TryGetValue(key, out var assignment);
+            var resolved = ViewerProfileResolver.Resolve(config, u.UserId, u.MaxParentalRatingScore);
+            usersArray.Add(BuildUserProfileSummaryJson(u, resolved, assignment, includeAssignment: true));
+        }
+        root["users"] = usersArray;
+        return root;
+    }
+
+    private static JsonObject BuildUserProfileSummaryJson(
+        ProfileUserInfo user,
+        ResolvedViewerProfile resolved,
+        UserProfileAssignment? assignment,
+        bool includeAssignment)
+    {
+        var rulesArr = new JsonArray();
+        foreach (var cat in CoreCategories.All)
+        {
+            var r = resolved.Rules.TryGetValue(cat, out var found) ? found : new ViewerProfileRule(cat, false, 3);
+            rulesArr.Add(new JsonObject
+            {
+                ["category"] = r.Category,
+                ["filter"] = r.Filter,
+                ["minimumSeverity"] = r.MinimumSeverity,
+            });
+        }
+
+        var obj = new JsonObject
+        {
+            ["userId"] = ViewerProfileResolver.UserKey(user.UserId),
+            ["name"] = user.Name,
+            ["isAdmin"] = user.IsAdmin,
+            ["maxParentalRatingScore"] = user.MaxParentalRatingScore is int score ? score : null,
+            ["effective"] = new JsonObject
+            {
+                ["profileId"] = resolved.EffectiveProfileId,
+                ["profileName"] = resolved.EffectiveProfileName,
+                ["source"] = resolved.Source,
+                ["sourceDetail"] = resolved.SourceDetail,
+                ["isUnfiltered"] = resolved.IsUnfiltered,
+                ["rules"] = rulesArr,
+            },
+        };
+
+        if (includeAssignment)
+        {
+            var effectiveAssignment = assignment ?? new UserProfileAssignment(ViewerProfileResolver.ModeAuto);
+            obj["assignment"] = JsonNode.Parse(JsonSerializer.SerializeToUtf8Bytes(effectiveAssignment, ViewerProfileResolver.JsonOptions));
+        }
+
+        return obj;
+    }
 
     // ---------------- plumbing ----------------
 
