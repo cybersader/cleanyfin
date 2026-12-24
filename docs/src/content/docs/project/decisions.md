@@ -1,6 +1,6 @@
 ---
 title: Decisions (resolved)
-description: The decision log (R01 through R15), each with its rationale and source.
+description: The decision log (R01 through R16), each with its rationale and source.
 sidebar:
   order: 6
 ---
@@ -53,3 +53,6 @@ Marking surfaces write to the Go Hub either directly or through the Jellyfin plu
 
 **R15 — Code and dataset licensing (locked 2026-07-21).**
 Code (server, plugin, delivery libraries, TV companion, PWA, and tooling) is licensed **AGPL-3.0-or-later** (`LICENSE`). Community segment and calibration datasets are dedicated under **CC0-1.0** (`DATA-LICENSE`). Because CC BY-NC-SA sources (such as SponsorBlock and MovieContentFilter datasets) conflict with CC0, they are never ingested into the CC0 corpus without independent compatible rights. *Source:* [Legal & IP landscape](/cleanyfin/research/legal/) and [Open Questions](/cleanyfin/project/open-questions/).
+
+**R16 — Provisional local-only review audio preview (owner decision 2026-12-23, to be tested).**
+Clarifies R01 without relaxing its external or fixed-copy boundary: Cleanyfin still never uploads, hosts, caches, proxies, decrypts, or exports audio, video, thumbnails, or subtitle text to any Hub, and never creates a fixed edited copy of any film. For local household review only, the existing bounded 15-second unstored FFmpeg audio preview (`GET /Cleanyfin/marking/items/{itemId}/audio-preview`, `Cache-Control: no-store`, zero files written to disk, strictly inside the household Jellyfin server) is provisionally allowed while under real-world testing. Any broader local audio decoding (such as word-boundary tightening or local acoustic alignment) remains gated on testing and explicit owner confirmation. *Replaces:* ambiguity between literal R01 wording and the local review audio preview added in PR #65. *Source:* owner decision (2026-12-23).

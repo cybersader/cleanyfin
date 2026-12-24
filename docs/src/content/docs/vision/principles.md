@@ -7,7 +7,7 @@ sidebar:
 
 Use these as a checklist. If a proposed feature fails one, it is the wrong direction — reconcile against the project context (which wins) before proceeding.
 
-1. **Metadata only, never media.** Ship only timestamps + category enums + edit-decisions (EDL / Media Segments), applied to media the user already owns in the user's own player. Never host, cache, transcode, proxy, decrypt, or export a frame of A/V — not even "for reference" thumbnails or clips. *Why:* the exact line between ClearPlay (survived 20+ years) and VidAngel (~$62M verdict); the single legal keystone. (R01; [legal research](/cleanyfin/research/legal/))
+1. **Metadata only, never media.** Ship only timestamps + category enums + edit-decisions (EDL / Media Segments), applied to media the user already owns in the user's own player. Never host, cache, transcode, proxy, decrypt, or export a frame of A/V — not even "for reference" thumbnails or clips. *Why:* the exact line between ClearPlay (survived 20+ years) and VidAngel (~$62M verdict); the single legal keystone. (R01; see [R16](/cleanyfin/project/decisions/) for the provisional local-only 15-second review preview under test; [legal research](/cleanyfin/research/legal/))
 
 2. **Super-easy setup is a feature, not an afterthought.** The headline install is one `docker compose up` (or one static binary + systemd); backup is copying a file; a non-expert is running in ~5 minutes and it doesn't fall over. *Why:* the maintainer's north star — "super easy, and I mean super easy" — and adoption depends on it. (Hard Constraint #2; [tech-stack research](/cleanyfin/research/tech-stack/))
 
