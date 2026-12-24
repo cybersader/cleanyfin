@@ -45,7 +45,8 @@ func loadQuota(ctx context.Context, tx *sql.Tx, key string, verifiedOnly bool) (
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT fingerprint FROM segment WHERE submitter_id=? AND status='pending'
         UNION ALL SELECT source_fingerprint FROM calibration WHERE submitter_id=? AND status='pending'
-        UNION ALL SELECT fingerprint FROM release_title WHERE submitter_id=? AND status='pending' LIMIT 600`, key, key, key)
+        UNION ALL SELECT source_fingerprint FROM calibration_v2 WHERE submitter_id=? AND status='pending'
+        UNION ALL SELECT fingerprint FROM release_title WHERE submitter_id=? AND status='pending' LIMIT 600`, key, key, key, key)
 	if err != nil {
 		return nil, err
 	}

@@ -156,6 +156,18 @@ func (s *Store) Takedown(ctx context.Context, fp string, ids []string, actor, ca
 		if remaining {
 			continue
 		}
+		// A mapping becomes unusable when either release disappears. Log the
+		// old status before deletion so mirrors can confirm a final withdrawal.
+		const affected = ` WHERE source_fingerprint=? OR target_fingerprint=?`
+		if _, err := tx.ExecContext(ctx, `INSERT INTO moderation_log
+			(target_kind,target_id,actor_id,from_value,to_value,reason,created_at)
+			SELECT 'calibration_v2',id,?,status,'removed',?,? FROM calibration_v2`+affected,
+			actor, reason, now, tfp, tfp); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM calibration_v2`+affected, tfp, tfp); err != nil {
+			return 0, err
+		}
 		rows, err := tx.QueryContext(ctx, `SELECT `+releaseTitleColumns+` FROM release_title WHERE fingerprint=? ORDER BY id`, tfp)
 		if err != nil {
 			return 0, err
