@@ -28,6 +28,8 @@ const state = {
   importFormat: null, importEntries: [], importChecked: new Set(), importItemId: null,
   // Hub share in-flight lock so edition polls or selection changes cannot re-enable double submits.
   hubSharing: false,
+  // Local Hub catalog candidate discovery and opt-in title linking state.
+  hubCandidates: null, hubCandidatesLoading: false, hubCandidatesGen: 0, hubLinkTitleTouched: false, hubPublishingTitle: false,
   // Active TV-to-phone handoff banner state and race-guard generation counter.
   handoff: null, handoffGen: 0,
 };
@@ -645,6 +647,7 @@ async function loadItem(itemId, keepMark) {
   if (!feedback && state.me?.mayReview && state.me.hubConfigured) {
     feedback = { itemId, offsetMs: null, submitting: false, loading: false };
     $('hubFeedbackDetails').hidden = false;
+    void loadHubCandidates(itemId);
   }
   state.fps = res.body.item.frameRate;
   state.clock = res.body.binding?.tracks.find((t) => t.kind === 'video') ?? null;
@@ -798,12 +801,27 @@ function updateHubShareActions() {
   const info = $('hubShareInfo');
   const cc0Wrap = $('hubCc0Wrap');
   const cc0Box = $('hubCc0Confirm');
+  const linkWrap = $('hubLinkTitleWrap');
+  const linkBox = $('hubLinkTitle');
   const excludedNote = $('hubExcludedNote');
   if (!btn || !info) return;
   const isReviewer = Boolean(state.me?.mayReview);
   btn.hidden = !isReviewer;
   info.hidden = !isReviewer;
   if (cc0Wrap) cc0Wrap.hidden = !isReviewer || !state.me?.hubConfigured;
+  const showLinkTitle = Boolean(
+    isReviewer &&
+    state.me?.hubConfigured &&
+    state.hubCandidates?.itemId === state.itemId &&
+    state.hubCandidates?.loaded &&
+    state.hubCandidates?.catalogSupported &&
+    state.hubCandidates?.canPublishTitle
+  );
+  if (linkWrap) linkWrap.hidden = !showLinkTitle;
+  if (linkBox) {
+    if (!showLinkTitle) linkBox.checked = false;
+    linkBox.disabled = state.hubSharing;
+  }
   if (!isReviewer) {
     if (excludedNote) excludedNote.hidden = true;
     return;
@@ -834,11 +852,17 @@ async function shareToHub() {
   const itemId = state.itemId;
   const { shareable } = acceptedMarksSplit();
   if (state.hubSharing || !itemId || !state.me?.hubConfigured || shareable.length === 0 || !$('hubCc0Confirm').checked) return;
+  // Snapshot the reviewer's opt-in choice before confirmation and network I/O so late catalog responses cannot toggle it.
+  const wantsLinkTitle = Boolean(!$('hubLinkTitleWrap')?.hidden && $('hubLinkTitle')?.checked);
   const keyNote = state.me.hubKeyId ? ` under ${state.me.hubKeyId}` : '';
   const title = state.detail?.item?.name ?? 'this title';
+  const linkConfirmNote = wantsLinkTitle
+    ? ' This will also link this copy\'s public TMDB or IMDb ID under your Hub contributor key ID (visible in public Hub dumps) so other households with a different rip can find these marks.'
+    : '';
   if (!window.confirm(
     `Permanently dedicate ${shareable.length} accepted metadata-only mark(s) for "${title}" to the public domain under CC0-1.0 and share them to the configured Cleanyfin hub${keyNote}? ` +
-    'Marks already on the hub are skipped automatically; new marks land pending until a hub moderator approves them. Household custom labels and external imports are never sent.')) return;
+    'Marks already on the hub are skipped automatically; new marks land pending until a hub moderator approves them. Household custom labels and external imports are never sent.' +
+    linkConfirmNote)) return;
   state.hubSharing = true;
   updateHubShareActions();
   status(`Signing and sharing ${shareable.length} mark(s) to hub…`, 'proposed');
@@ -869,8 +893,34 @@ async function shareToHub() {
     if (skipped > 0) parts.push(`${skipped} skipped (outside hub bounds)`);
     if (failed > 0) parts.push(rejectionSummary ? `${failed} failed (${rejectionSummary})` : `${failed} failed`);
     if (reasonText) parts.push(`stopped: ${reasonText}`);
-    if (!failed && !stoppedReason) $('hubCc0Confirm').checked = false;
-    status(`${parts.join('; ')}.`, failed > 0 || stoppedReason ? 'refused' : 'published');
+    let titleNote = '';
+    if (wantsLinkTitle && (submitted + alreadyShared) > 0) {
+      try {
+        const linked = await marking(`items/${itemId}/publish-title`, { method: 'POST', body: {} });
+        if (state.itemId !== itemId) return;
+        if (linked.status === 200) {
+          const { submitted: lSub = 0, deduplicated: lDedup = 0, failed: lFail = 0, failedReason } = linked.body ?? {};
+          if (lFail > 0) {
+            titleNote = ` Linked ${lSub + lDedup} public movie ID(s), though ${lFail} failed (${hubReason({ refusal: failedReason })}).`;
+          } else {
+            titleNote = lSub > 0
+              ? ' Linked public movie ID on the Hub.'
+              : ' Public movie ID was already linked on the Hub.';
+          }
+          $('hubPublishTitleStatus').textContent = titleNote.trim();
+        } else {
+          titleNote = ` Marks were saved, though linking the public movie ID failed (${hubReason(linked)}).`;
+        }
+      } catch {
+        if (state.itemId !== itemId) return;
+        titleNote = ' Marks were saved, though linking the public movie ID could not be completed.';
+      }
+    }
+    if (!failed && !stoppedReason) {
+      $('hubCc0Confirm').checked = false;
+      if ($('hubLinkTitle')) $('hubLinkTitle').checked = false;
+    }
+    status(`${parts.join('; ')}.${titleNote}`, failed > 0 || stoppedReason ? 'refused' : 'published');
   } finally {
     state.hubSharing = false;
     updateHubShareActions();
@@ -883,9 +933,21 @@ async function shareToHub() {
 let feedback = null;
 function resetHubFeedback() {
   feedback = null;
+  state.hubCandidates = null;
+  state.hubCandidatesLoading = false;
+  state.hubCandidatesGen++;
+  state.hubLinkTitleTouched = false;
+  state.hubPublishingTitle = false;
   $('hubFeedbackDetails').open = false;
   $('hubFeedbackDetails').hidden = true;
   $('hubSegmentsList').replaceChildren();
+  $('hubCandidatesList').replaceChildren();
+  $('hubCandidatesStatus').textContent = '';
+  $('hubPublishTitleBox').hidden = true;
+  $('hubPublishTitleStatus').textContent = '';
+  $('hubPublishTitleBtn').disabled = false;
+  $('hubLinkTitleWrap').hidden = true;
+  $('hubLinkTitle').checked = false;
   $('hubLocalTrack').replaceChildren();
   $('hubReferenceFile').value = $('hubTargetFingerprint').value = '';
   $('hubLocalTrack').disabled = $('hubTargetFingerprint').disabled = false;
@@ -902,11 +964,181 @@ function hubReason(res) {
     PreviewRequired: 'Compare the subtitles again before submitting.',
     TargetDurationUnknown: 'The Hub needs approved segments with one consistent runtime for the reference fingerprint.',
     MoviehashUnavailable: 'Jellyfin could not read a fingerprint for this copy.',
+    MissingExternalId: 'This title does not have a TMDB or IMDb ID in Jellyfin yet.',
+    UnknownDuration: 'Jellyfin does not know this copy’s runtime yet.',
     InvalidCalibration: 'Use a different copy’s fingerprint in the format osh:0123456789abcdef.',
     LimitExceeded: 'Choose a smaller subtitle file. The upload limit is 2 MiB.',
+    HubDoesNotSupportCatalog: 'This Hub does not support release catalog title links yet.',
+    TakedownBlocked: 'The Hub permanently removed this release and blocked resubmitting links for it.',
     HubRateLimited: 'The Hub is limiting requests. Try again later.',
     HubReadOnly: 'This Hub does not accept changes.',
+    HubForbidden: 'Your Hub key is not permitted to perform this action.',
+    HubUnauthorized: 'The Hub rejected the request signature or clock skew.',
+    UpstreamUnavailable: 'The Hub could not be reached right now.',
   })[res.refusal] ?? `The request failed (${res.refusal ?? res.status}).`;
+}
+
+function formatDurationDelta(deltaMs) {
+  if (deltaMs == null || !Number.isFinite(deltaMs)) return '';
+  if (Math.abs(deltaMs) < 1000) return 'same runtime';
+  const dir = deltaMs < 0 ? 'shorter' : 'longer';
+  const totalSec = Math.round(Math.abs(deltaMs) / 1000);
+  if (totalSec < 60) return `${totalSec} second${totalSec === 1 ? '' : 's'} ${dir}`;
+  const mins = Math.floor(totalSec / 60);
+  const remSec = totalSec % 60;
+  if (remSec === 0) return `${mins} minute${mins === 1 ? '' : 's'} ${dir}`;
+  return `${mins} min ${remSec} s ${dir}`;
+}
+
+function formatCandidateSummary(candidate) {
+  const parts = [];
+  const delta = formatDurationDelta(candidate.durationDeltaMs);
+  if (delta) parts.push(delta);
+  const segLabel = `${candidate.segmentCount} segment${candidate.segmentCount === 1 ? '' : 's'}`;
+  const catEntries = Object.entries(candidate.categories ?? {})
+    .filter(([, n]) => Number.isFinite(n) && n > 0)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([cat, count]) => `${count} ${cat.replaceAll('_', ' ')}`);
+  parts.push(catEntries.length ? `${segLabel} (${catEntries.join(', ')})` : segLabel);
+  return parts.join(', ');
+}
+
+function renderHubCandidates() {
+  const data = state.hubCandidates;
+  const list = $('hubCandidatesList');
+  const message = $('hubCandidatesStatus');
+  const publishBox = $('hubPublishTitleBox');
+  const publishBtn = $('hubPublishTitleBtn');
+  if (!data || data.itemId !== state.itemId) {
+    list.replaceChildren();
+    publishBox.hidden = true;
+    return;
+  }
+  const activeTarget = $('hubTargetFingerprint').value.trim();
+  const candidates = data.candidates ?? [];
+  list.replaceChildren(...candidates.map((c) => {
+    const row = document.createElement('li');
+    row.dataset.fingerprint = c.fingerprint;
+    if (activeTarget === c.fingerprint) row.classList.add('selected');
+    const meta = document.createElement('div');
+    meta.className = 'hub-candidate-meta';
+    meta.append(
+      piece('span', 'mono', c.fingerprint),
+      piece('span', 'what', formatCandidateSummary(c)),
+    );
+    const useBtn = document.createElement('button');
+    useBtn.type = 'button';
+    useBtn.className = 'small';
+    useBtn.textContent = 'Use this copy';
+    useBtn.addEventListener('click', () => {
+      const targetInput = $('hubTargetFingerprint');
+      const prev = targetInput.value.trim();
+      const switchingCopy = prev !== '' && prev !== c.fingerprint;
+      targetInput.value = c.fingerprint;
+      if (switchingCopy && feedback) {
+        feedback.offsetMs = null;
+        $('hubReferenceFile').value = '';
+        $('hubPreviewStatus').textContent = '';
+      }
+      updateCalibration();
+      for (const el of list.querySelectorAll('li')) {
+        el.classList.toggle('selected', el.dataset.fingerprint === c.fingerprint);
+      }
+      $('hubCalibrationStatus').textContent = feedback?.offsetMs != null
+        ? `Selected ${c.fingerprint} as the reference copy. You can submit this calibration to the Hub now.`
+        : `Selected ${c.fingerprint} as the reference copy. Upload its subtitle file above to measure the timing offset.`;
+    });
+    row.append(meta, useBtn);
+    return row;
+  }));
+
+  if (!data.catalogSupported) {
+    message.textContent = 'This Hub does not serve a release catalog yet, so other copies cannot be discovered automatically.';
+  } else if (candidates.length > 0) {
+    message.textContent = `Found ${candidates.length} other ${candidates.length === 1 ? 'copy' : 'copies'} of this movie on the Hub.`;
+  } else if (!(data.localExternalIds?.length)) {
+    message.textContent = 'This title does not have a TMDB or IMDb ID in Jellyfin yet. Add one in Jellyfin metadata so Jellyfin can look for other copies locally.';
+  } else {
+    message.textContent = 'No other copies of this movie are listed on the Hub yet.';
+  }
+
+  const canLink = Boolean(state.me?.mayReview && state.me?.hubConfigured && data.catalogSupported && data.canPublishTitle);
+  publishBox.hidden = !canLink;
+  publishBtn.disabled = state.hubPublishingTitle;
+  updateHubShareActions();
+}
+
+async function loadHubCandidates(itemId) {
+  if (!itemId || !state.me?.hubConfigured || state.hubCandidatesLoading) return;
+  const gen = ++state.hubCandidatesGen;
+  state.hubCandidatesLoading = true;
+  $('hubCandidatesStatus').textContent = 'Checking the local Hub catalog for other copies…';
+  try {
+    const res = await marking(`items/${itemId}/hub-candidates`);
+    if (gen !== state.hubCandidatesGen || state.itemId !== itemId) return;
+    if (res.status !== 200) {
+      state.hubCandidates = { itemId, loaded: false, catalogSupported: false, canPublishTitle: false, localExternalIds: [], candidates: [] };
+      $('hubCandidatesList').replaceChildren();
+      $('hubPublishTitleBox').hidden = true;
+      $('hubCandidatesStatus').textContent = hubReason(res);
+      updateHubShareActions();
+      return;
+    }
+    state.hubCandidates = {
+      itemId,
+      loaded: true,
+      catalogSupported: Boolean(res.body?.catalogSupported),
+      fingerprint: res.body?.fingerprint ?? '',
+      canPublishTitle: Boolean(res.body?.canPublishTitle),
+      localExternalIds: Array.isArray(res.body?.localExternalIds) ? res.body.localExternalIds : [],
+      candidates: Array.isArray(res.body?.candidates) ? res.body.candidates : [],
+    };
+    renderHubCandidates();
+  } catch {
+    if (gen !== state.hubCandidatesGen || state.itemId !== itemId) return;
+    state.hubCandidates = { itemId, loaded: false, catalogSupported: false, canPublishTitle: false, localExternalIds: [], candidates: [] };
+    $('hubCandidatesList').replaceChildren();
+    $('hubPublishTitleBox').hidden = true;
+    $('hubCandidatesStatus').textContent = 'Could not check the Hub catalog right now. Reopen this section to try again.';
+    updateHubShareActions();
+  } finally {
+    if (gen === state.hubCandidatesGen) state.hubCandidatesLoading = false;
+  }
+}
+
+async function publishTitleStandalone() {
+  const itemId = state.itemId;
+  if (!itemId || state.hubPublishingTitle || !state.hubCandidates?.canPublishTitle) return;
+  state.hubPublishingTitle = true;
+  const btn = $('hubPublishTitleBtn');
+  const message = $('hubPublishTitleStatus');
+  btn.disabled = true;
+  message.textContent = 'Linking public TMDB or IMDb ID on the Hub…';
+  try {
+    const res = await marking(`items/${itemId}/publish-title`, { method: 'POST', body: {} });
+    if (state.itemId !== itemId) return;
+    if (res.status !== 200) {
+      message.textContent = hubReason(res);
+      return;
+    }
+    const { submitted = 0, deduplicated = 0, failed = 0, failedReason } = res.body ?? {};
+    if (failed > 0) {
+      message.textContent = `Linked ${submitted + deduplicated} public movie ID(s), though ${failed} failed (${hubReason({ refusal: failedReason })}).`;
+    } else if (submitted > 0 && deduplicated > 0) {
+      message.textContent = `Linked ${submitted} new public movie ID on the Hub (${deduplicated} already linked).`;
+    } else if (submitted > 0) {
+      message.textContent = submitted === 1
+        ? 'Linked this movie’s public ID on the Hub.'
+        : `Linked ${submitted} public movie IDs on the Hub.`;
+    } else {
+      message.textContent = 'This copy’s public movie ID is already linked on the Hub.';
+    }
+  } catch {
+    if (state.itemId === itemId) message.textContent = 'Could not link the public movie ID on the Hub right now.';
+  } finally {
+    state.hubPublishingTitle = false;
+    if (state.itemId === itemId) btn.disabled = false;
+  }
 }
 
 async function loadHubSegments(view, vote = null) {
@@ -1004,10 +1236,24 @@ async function submitCalibration() {
   }
 }
 
-$('hubFeedbackDetails').addEventListener('toggle', (e) => { if (e.target.open) void loadHubSegments(feedback); });
+$('hubFeedbackDetails').addEventListener('toggle', (e) => {
+  if (!e.target.open) return;
+  void loadHubSegments(feedback);
+  if (feedback && (!state.hubCandidates?.loaded || state.hubCandidates.itemId !== feedback.itemId)) {
+    void loadHubCandidates(feedback.itemId);
+  }
+});
+$('hubPublishTitleBtn').addEventListener('click', () => void publishTitleStandalone());
+$('hubLinkTitle').addEventListener('change', () => { state.hubLinkTitleTouched = true; });
 $('hubReferenceFile').addEventListener('change', previewCalibration);
 $('hubLocalTrack').addEventListener('change', previewCalibration);
-$('hubTargetFingerprint').addEventListener('input', updateCalibration);
+$('hubTargetFingerprint').addEventListener('input', () => {
+  updateCalibration();
+  const active = $('hubTargetFingerprint').value.trim();
+  for (const el of $('hubCandidatesList').querySelectorAll('li')) {
+    el.classList.toggle('selected', el.dataset.fingerprint === active);
+  }
+});
 $('hubSubmitCalibration').addEventListener('click', submitCalibration);
 
 // ---------------- library search, subtitle profanity scan & batch accept ----------------

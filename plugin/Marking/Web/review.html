@@ -180,6 +180,17 @@
           <p class="hint">These approved Hub segments match this copy. Votes are signed with your Hub key.</p>
           <p id="hubSegmentsStatus" class="status" role="status"></p>
           <ol id="hubSegmentsList" class="sub-list"></ol>
+          <div id="hubCandidatesSection" class="sub-results">
+            <h3>Other copies of this movie on the Hub</h3>
+            <p class="hint">Jellyfin checks this movie against a local copy of the Hub catalog, so your movie title is never sent to the Hub.</p>
+            <p id="hubCandidatesStatus" class="status" role="status"></p>
+            <ol id="hubCandidatesList" class="sub-list"></ol>
+            <div id="hubPublishTitleBox" class="hub-publish-title" hidden>
+              <p class="hint">Linking sends this copy's file hash, runtime, public TMDB or IMDb ID, and your Hub contributor key ID so other households can find these marks. Your contributor key ID is visible in public Hub dumps.</p>
+              <button id="hubPublishTitleBtn" type="button" class="small">Link TMDB/IMDb ID on Hub</button>
+              <p id="hubPublishTitleStatus" class="status" role="status"></p>
+            </div>
+          </div>
           <div class="sub-results">
             <h3>Match timing across copies</h3>
             <p class="hint">Choose subtitles in the same language. Jellyfin compares them locally. Neither subtitle file goes to the Hub.</p>
@@ -282,6 +293,10 @@
         <label id="hubCc0Wrap" class="cc0-check" hidden>
           <input type="checkbox" id="hubCc0Confirm" />
           <span>I created these marks myself (or derived them from my own copy) and permanently dedicate them to the public domain under CC0-1.0.</span>
+        </label>
+        <label id="hubLinkTitleWrap" class="cc0-check" hidden>
+          <input type="checkbox" id="hubLinkTitle" />
+          <span>Also link this copy's public TMDB or IMDb ID on the Hub under my contributor key ID so other households with a different rip can find these marks (my key ID is public in Hub dumps).</span>
         </label>
         <button id="shareHubBtn" class="small">Share accepted marks to hub</button>
         <p id="hubShareInfo" class="hint mono"></p>

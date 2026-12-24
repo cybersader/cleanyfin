@@ -19,9 +19,28 @@ internal static class HubFeedback
     internal sealed record VoteRequest(string SegmentId, int Vote);
     internal sealed record Preview(string ReferenceSubtitleText, int? StreamIndex = null);
     internal sealed record Calibration(string TargetFingerprint, long OffsetMs, string? Note = null);
+    internal sealed record PublishTitleResult(string Scheme, string Id, string Status, int HubStatus);
     internal sealed record Segment(string Id, long StartMs, long EndMs, string Category, string Action,
         int Votes, string[]? EndorsedBy, bool CuratorLocked, long DurationMs, string Status, string Fingerprint);
     private sealed record Bucket(Dictionary<string, Segment?[]>? ByFingerprint);
+
+    private sealed class PublishTitlePayload
+    {
+        [JsonPropertyName("fingerprint")]
+        public string Fingerprint { get; set; } = string.Empty;
+
+        [JsonPropertyName("scheme")]
+        public string Scheme { get; set; } = string.Empty;
+
+        [JsonPropertyName("externalId")]
+        public string ExternalId { get; set; } = string.Empty;
+
+        [JsonPropertyName("durationMs")]
+        public long DurationMs { get; set; }
+
+        [JsonPropertyName("submitterId")]
+        public string SubmitterId { get; set; } = string.Empty;
+    }
 
     private static readonly JsonSerializerOptions Wire = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private static readonly JsonSerializerOptions Input = new(Wire)
@@ -99,6 +118,43 @@ internal static class HubFeedback
         return (int)response.StatusCode;
     }
 
+    internal static async Task<PublishTitleResult> PublishTitleAsync(
+        HttpClient client,
+        string apiBase,
+        HubSigningKey key,
+        string fingerprint,
+        string scheme,
+        string externalId,
+        long durationMs,
+        DateTimeOffset now,
+        string nonce,
+        CancellationToken ct)
+    {
+        var baseUrl = apiBase.TrimEnd('/');
+        var payload = new PublishTitlePayload
+        {
+            Fingerprint = fingerprint,
+            Scheme = scheme,
+            ExternalId = externalId,
+            DurationMs = durationMs,
+            SubmitterId = key.KeyId,
+        };
+
+        int status;
+        try
+        {
+            status = await PostAsync(client, baseUrl, key, HubRequestSigning.ReleasesTitlePath, payload, now, nonce, ct)
+                .ConfigureAwait(false);
+        }
+        catch (Failure f) when (f.Message == "HubNotFound")
+        {
+            throw new Failure("HubDoesNotSupportCatalog", 404);
+        }
+
+        var linkStatus = status == 200 ? "deduplicated" : "submitted";
+        return new PublishTitleResult(scheme, externalId, linkStatus, status);
+    }
+
     // Never relay upstream bodies or turn an upstream 401 into a Jellyfin sign-out.
     private static void CheckStatus(HttpResponseMessage response)
     {
@@ -112,6 +168,7 @@ internal static class HubFeedback
             405 => new Failure("HubReadOnly", 409),
             409 => new Failure("HubConflict", 409),
             429 => new Failure("HubRateLimited", 429),
+            451 => new Failure("TakedownBlocked", 451),
             507 => new Failure("HubStorageFull", 503),
             _ => new Failure("UpstreamUnavailable"),
         };
