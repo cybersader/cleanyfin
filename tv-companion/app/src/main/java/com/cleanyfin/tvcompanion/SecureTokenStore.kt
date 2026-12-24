@@ -40,8 +40,11 @@ class SecureTokenStore(context: Context) {
         private const val KEY_TRIGGER_KEY_CODE = "trigger_key_code"
         private const val KEY_TRIGGER_SCAN_CODE = "trigger_scan_code"
         private const val KEY_TRIGGER_MODE = "trigger_mode"
+        private const val KEY_LIVE_MUTE_ENABLED = "live_mute_enabled"
+        private const val KEY_LIVE_MUTE_PAD_MS = "live_mute_pad_ms"
         const val MODE_MODAL = "modal"
         const val MODE_INSTANT = "instant"
+        const val DEFAULT_LIVE_MUTE_PAD_MS = 250L
     }
 
     private val securePrefs = context.applicationContext.getSharedPreferences(SECURE_PREFS, Context.MODE_PRIVATE)
@@ -144,6 +147,20 @@ class SecureTokenStore(context: Context) {
         set(value) {
             val normalized = if (value == MODE_INSTANT) MODE_INSTANT else MODE_MODAL
             configPrefs.edit().putString(KEY_TRIGGER_MODE, normalized).apply()
+        }
+
+    /** Opt-in experimental live profanity muting via Android AudioManager STREAM_MUSIC. Default false. */
+    var liveMuteEnabled: Boolean
+        get() = configPrefs.getBoolean(KEY_LIVE_MUTE_ENABLED, false)
+        set(value) = configPrefs.edit().putBoolean(KEY_LIVE_MUTE_ENABLED, value).apply()
+
+    /** Symmetric timing cushion (ms) added before/after each mute span on TV (0..1500, default 250). */
+    var liveMutePadMs: Long
+        get() = configPrefs.getLong(KEY_LIVE_MUTE_PAD_MS, DEFAULT_LIVE_MUTE_PAD_MS)
+            .coerceIn(LiveMuteEngine.MIN_PAD_MS, LiveMuteEngine.MAX_PAD_MS)
+        set(value) {
+            val clamped = value.coerceIn(LiveMuteEngine.MIN_PAD_MS, LiveMuteEngine.MAX_PAD_MS)
+            configPrefs.edit().putLong(KEY_LIVE_MUTE_PAD_MS, clamped).apply()
         }
 
     fun hasTriggerButton(): Boolean =

@@ -51,6 +51,7 @@ class QuickMarkAccessibilityService : AccessibilityService() {
     private lateinit var store: SecureTokenStore
     private lateinit var overlay: CornerOverlay
     private lateinit var modal: QuickMarkModalOverlay
+    private lateinit var liveMuteController: TvLiveMuteController
     private val client = JellyfinClient()
     private val tracker = KeyPressTracker()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -67,6 +68,9 @@ class QuickMarkAccessibilityService : AccessibilityService() {
         store = SecureTokenStore(this)
         overlay = CornerOverlay(this)
         modal = QuickMarkModalOverlay(this)
+        liveMuteController = TvLiveMuteController(this, store, client)
+        LiveMuteBridge.onConfigChanged = { liveMuteController.syncWithConfig() }
+        liveMuteController.syncWithConfig()
         BindingCaptureState.isServiceConnected.set(true)
     }
 
@@ -79,13 +83,16 @@ class QuickMarkAccessibilityService : AccessibilityService() {
         tracker.reset()
         dismissOnNextTriggerUp = false
         if (::modal.isInitialized) modal.dismiss()
+        if (::liveMuteController.isInitialized) liveMuteController.stopAndRestoreAudio()
     }
 
     override fun onDestroy() {
         BindingCaptureState.isServiceConnected.set(false)
+        LiveMuteBridge.onConfigChanged = null
         cancelLongPressTimer()
         tracker.reset()
         dismissOnNextTriggerUp = false
+        if (::liveMuteController.isInitialized) liveMuteController.stopAndRestoreAudio()
         if (::modal.isInitialized) modal.dismiss()
         if (::overlay.isInitialized) overlay.dismiss()
         executor.shutdownNow()

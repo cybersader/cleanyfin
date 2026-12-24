@@ -225,6 +225,57 @@ class JellyfinClient(
                     reportedAtIso = DateTimeFormatter.ISO_INSTANT.format(Instant.ofEpochMilli(reportedAtMs)),
                     paused = paused,
                     serverNowMs = serverNowMs,
+                    runtimeMs = runtimeMs,
+                ),
+            )
+        }
+
+        internal fun parseItemMutesResponse(statusCode: Int, body: String): ItemMutesOutcome {
+            if (statusCode == 401) return ItemMutesOutcome.AuthExpired
+            if (statusCode == 403) {
+                val refusal = try {
+                    JSONObject(body).optString("refusal", "")
+                } catch (_: Exception) {
+                    ""
+                }
+                return if (refusal == "NotAPerson") {
+                    ItemMutesOutcome.AuthExpired
+                } else {
+                    ItemMutesOutcome.Unavailable("Not permitted")
+                }
+            }
+            if (statusCode == 404) {
+                return ItemMutesOutcome.Unavailable("Item not available")
+            }
+            if (statusCode !in 200..299) {
+                return ItemMutesOutcome.TransientError("Server error ($statusCode)")
+            }
+            val json = try {
+                JSONObject(body)
+            } catch (_: Exception) {
+                return ItemMutesOutcome.TransientError("Invalid mutes response")
+            }
+            val itemId = json.optString("itemId", "")
+            val profile = json.optString("profile", "")
+            val isUnfiltered = json.optBoolean("isUnfiltered", false)
+            val arr = json.optJSONArray("mutes")
+            val spans = ArrayList<LiveMuteEngine.MuteSpan>(arr?.length() ?: 0)
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val startMs = obj.optLong("startMs", -1L)
+                    val endMs = obj.optLong("endMs", -1L)
+                    if (startMs >= 0L && endMs > startMs) {
+                        spans.add(LiveMuteEngine.MuteSpan(startMs, endMs))
+                    }
+                }
+            }
+            return ItemMutesOutcome.Ok(
+                ItemMutes(
+                    itemId = itemId,
+                    profile = profile,
+                    isUnfiltered = isUnfiltered,
+                    mutes = spans,
                 ),
             )
         }
@@ -294,7 +345,22 @@ class JellyfinClient(
         val reportedAtIso: String,
         val paused: Boolean,
         val serverNowMs: Long,
+        val runtimeMs: Long = 0L,
     )
+
+    data class ItemMutes(
+        val itemId: String,
+        val profile: String,
+        val isUnfiltered: Boolean,
+        val mutes: List<LiveMuteEngine.MuteSpan>,
+    )
+
+    sealed class ItemMutesOutcome {
+        data class Ok(val result: ItemMutes) : ItemMutesOutcome()
+        data object AuthExpired : ItemMutesOutcome()
+        data class Unavailable(val message: String) : ItemMutesOutcome()
+        data class TransientError(val message: String) : ItemMutesOutcome()
+    }
 
     sealed class MarkingIdentityOutcome {
         data class Ok(val identity: MarkingIdentity) : MarkingIdentityOutcome()
@@ -510,6 +576,31 @@ class JellyfinClient(
         if (resp.code !in 200..299) return ActivePlaybackOutcome.Error("Could not read sessions (HTTP ${resp.code})")
         val serverNow = if (resp.serverDateMs > 0L) resp.serverDateMs else System.currentTimeMillis()
         return selectActivePlayback(resp.body, userId, targetDeviceName, serverNow)
+    }
+
+    fun fetchItemMutes(
+        serverUrl: String,
+        token: String,
+        itemId: String,
+        clientDeviceName: String,
+        clientDeviceId: String,
+    ): ItemMutesOutcome {
+        val cleanId = itemId.replace("-", "").trim()
+        if (cleanId.isEmpty()) return ItemMutesOutcome.Unavailable("Missing item id")
+        val encodedId = URLEncoder.encode(cleanId, StandardCharsets.UTF_8.name())
+        val resp = try {
+            request(
+                method = "GET",
+                urlStr = "$serverUrl/Cleanyfin/marking/items/$encodedId/mutes",
+                deviceName = clientDeviceName,
+                deviceId = clientDeviceId,
+                token = token,
+                jsonBody = null,
+            )
+        } catch (_: Exception) {
+            return ItemMutesOutcome.TransientError("Could not reach Jellyfin")
+        }
+        return parseItemMutesResponse(resp.code, resp.body)
     }
 
     fun submitSpanCapture(

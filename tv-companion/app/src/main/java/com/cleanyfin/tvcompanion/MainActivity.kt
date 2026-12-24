@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
@@ -81,6 +82,22 @@ class MainActivity : Activity() {
     private lateinit var modeCaptionText: TextView
     private lateinit var keyNoteText: TextView
 
+    private lateinit var liveMuteStatusValue: TextView
+    private lateinit var liveMuteOffButton: TvButton
+    private lateinit var liveMuteOnButton: TvButton
+    private lateinit var testMuteButton: TvButton
+    private lateinit var pad0Button: TvButton
+    private lateinit var pad250Button: TvButton
+    private lateinit var pad500Button: TvButton
+    private lateinit var liveMuteCaptionText: TextView
+    private lateinit var liveMuteNoteText: TextView
+
+    @Volatile
+    private var testMuteFuture: ScheduledFuture<*>? = null
+    @Volatile
+    private var testMuteActive: Boolean = false
+    private var testMuteRestoreUnmute: Boolean = false
+
     private var initialFocusApplied: Boolean = false
 
     @Volatile
@@ -112,6 +129,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         stopButtonCapture()
         cancelQuickConnectPoll()
+        restoreTestMuteIfNeeded()
         ioExecutor.shutdownNow()
         super.onDestroy()
     }
@@ -454,6 +472,101 @@ class MainActivity : Activity() {
         keySec.addView(keyNoteText)
         root.addView(keySec)
 
+        // Optional section: Live Profanity Muting (Experimental)
+        root.addView(makeDivider())
+        val muteSec = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(16), 0, dp(18))
+        }
+        val muteHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(12)
+            }
+        }
+        muteHeader.addView(
+            TextView(this).apply {
+                text = "Live Profanity Muting (Experimental)"
+                setTextColor(Color.parseColor("#F5F5F7"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+                setTypeface(typeface, Typeface.BOLD)
+            },
+        )
+        liveMuteStatusValue = TextView(this).apply {
+            setTextColor(Color.parseColor("#8E8E96"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        muteHeader.addView(liveMuteStatusValue)
+        muteSec.addView(muteHeader)
+
+        val muteToggleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(10)
+            }
+        }
+        liveMuteOffButton = makeTvButton("Off") {
+            store.liveMuteEnabled = false
+            LiveMuteBridge.notifyConfigChanged()
+            setNote(liveMuteNoteText, "", isError = false)
+            refreshUi()
+        }
+        liveMuteOnButton = makeTvButton("On") {
+            store.liveMuteEnabled = true
+            LiveMuteBridge.notifyConfigChanged()
+            setNote(liveMuteNoteText, "Live muting enabled. Start a movie in Wholphin or Jellyfin TV to test.", isError = false)
+            refreshUi()
+        }
+        testMuteButton = makeTvButton("Test TV Mute (2s)") { runTestTvMute() }
+        muteToggleRow.addView(liveMuteOffButton.root)
+        muteToggleRow.addView(spaceX(10))
+        muteToggleRow.addView(liveMuteOnButton.root)
+        muteToggleRow.addView(spaceX(10))
+        muteToggleRow.addView(testMuteButton.root)
+        muteSec.addView(muteToggleRow)
+
+        val padRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        padRow.addView(
+            TextView(this).apply {
+                text = "Timing cushion"
+                setTextColor(Color.parseColor("#8E8E96"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setPadding(0, 0, dp(12), 0)
+            },
+        )
+        pad0Button = makeTvButton("0 ms") { setLiveMutePad(0L) }
+        pad250Button = makeTvButton("250 ms") { setLiveMutePad(250L) }
+        pad500Button = makeTvButton("500 ms") { setLiveMutePad(500L) }
+        padRow.addView(pad0Button.root)
+        padRow.addView(spaceX(10))
+        padRow.addView(pad250Button.root)
+        padRow.addView(spaceX(10))
+        padRow.addView(pad500Button.root)
+        muteSec.addView(padRow)
+
+        liveMuteCaptionText = TextView(this).apply {
+            setTextColor(Color.parseColor("#8E8E96"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setPadding(0, dp(8), 0, 0)
+        }
+        muteSec.addView(liveMuteCaptionText)
+
+        liveMuteNoteText = makeNoteText()
+        muteSec.addView(liveMuteNoteText)
+        root.addView(muteSec)
+
         return scroll
     }
 
@@ -695,6 +808,22 @@ class MainActivity : Activity() {
             readySection.visibility = View.GONE
             headerSummaryText.text = "$doneCount of 4 steps ready"
         }
+
+        val liveMuteOn = store.liveMuteEnabled
+        val padMs = store.liveMutePadMs
+        setTvButtonSelected(liveMuteOffButton, !liveMuteOn)
+        setTvButtonSelected(liveMuteOnButton, liveMuteOn)
+        setTvButtonEnabled(liveMuteOnButton, signedIn && hasServer && svcActive)
+        setTvButtonSelected(pad0Button, padMs == 0L)
+        setTvButtonSelected(pad250Button, padMs == 250L)
+        setTvButtonSelected(pad500Button, padMs == 500L)
+        val liveText = LiveMuteBridge.liveStatus.ifBlank { if (liveMuteOn) "On" else "Off" }
+        liveMuteStatusValue.text = if (liveMuteOn) "$liveText (${padMs} ms)" else "Off"
+        liveMuteCaptionText.text = if (!svcActive) {
+            "Enable the Accessibility service above and sign in to use live TV muting."
+        } else {
+            "Mutes Android TV media audio over marked mute spans for the signed-in account's /cleanyfin/profiles rules across Wholphin and Jellyfin TV. Raw HDMI Dolby/DTS passthrough cannot be muted by Android; switch TV audio output to PCM if sound does not mute."
+        }
     }
 
     private fun populateLaunchButtons() {
@@ -810,6 +939,7 @@ class MainActivity : Activity() {
                     }
                 }
                 setNote(serverErrorText, "Saved.", isError = false)
+                LiveMuteBridge.notifyConfigChanged()
                 refreshUi()
                 true
             }
@@ -906,6 +1036,7 @@ class MainActivity : Activity() {
                     store.saveToken(serverUrl, auth.accessToken)
                     store.userName = auth.userName
                     cancelQuickConnectPoll()
+                    LiveMuteBridge.notifyConfigChanged()
                     runOnUiThread {
                         quickConnectCodeText.visibility = View.GONE
                         setNote(authNoteText, "", isError = false)
@@ -931,6 +1062,7 @@ class MainActivity : Activity() {
         val deviceName = store.clientDeviceName()
         val deviceId = store.getOrCreateDeviceId()
         store.clearToken()
+        LiveMuteBridge.notifyConfigChanged()
         setNote(authNoteText, "", isError = false)
         refreshUi()
         if (serverUrl.isNotBlank() && !token.isNullOrBlank()) {
@@ -950,6 +1082,84 @@ class MainActivity : Activity() {
         BindingCaptureState.isCapturing.set(true)
         bindKeyButton.labelView.text = "Press Remote Button..."
         setNote(keyNoteText, "Press an unused remote key (Back cancels).", isError = false)
+    }
+
+    private fun setLiveMutePad(padMs: Long) {
+        store.liveMutePadMs = padMs
+        LiveMuteBridge.notifyConfigChanged()
+        refreshUi()
+    }
+
+    private fun runTestTvMute() {
+        if (testMuteActive) return
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (am == null) {
+            setNote(liveMuteNoteText, "AudioManager is unavailable on this device.", isError = true)
+            return
+        }
+        val fixedVolume = try {
+            am.isVolumeFixed
+        } catch (_: Exception) {
+            false
+        }
+        val wasMuted = try {
+            am.isStreamMute(AudioManager.STREAM_MUSIC)
+        } catch (_: Exception) {
+            false
+        }
+        testMuteActive = true
+        testMuteRestoreUnmute = !wasMuted
+        setTvButtonEnabled(testMuteButton, false)
+        try {
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+        } catch (_: Exception) {
+            testMuteActive = false
+            setTvButtonEnabled(testMuteButton, true)
+            setNote(liveMuteNoteText, "Android refused to mute media audio on this device.", isError = true)
+            return
+        }
+        val mutedNow = try {
+            am.isStreamMute(AudioManager.STREAM_MUSIC)
+        } catch (_: Exception) {
+            false
+        }
+        val msg = when {
+            fixedVolume -> "TV reports fixed volume (likely HDMI-CEC or bitstream passthrough). Testing mute for 2 seconds..."
+            !mutedNow -> "Android reported media audio is still unmuted (likely fixed volume or passthrough). Restoring in 2 seconds..."
+            else -> "TV media audio muted for 2 seconds. If you still hear sound, switch TV audio output to PCM."
+        }
+        setNote(liveMuteNoteText, msg, isError = fixedVolume || !mutedNow)
+
+        testMuteFuture?.cancel(false)
+        testMuteFuture = ioExecutor.schedule({
+            restoreTestMuteIfNeeded()
+            runOnUiThread {
+                setTvButtonEnabled(testMuteButton, true)
+                val finalMsg = if (fixedVolume || !mutedNow) {
+                    "Mute test finished. This TV reports fixed/passthrough volume, so switch TV audio output to PCM for live muting."
+                } else {
+                    "Mute test finished and audio restored. Ready to test live on a movie."
+                }
+                setNote(liveMuteNoteText, finalMsg, isError = fixedVolume || !mutedNow)
+            }
+        }, 2_000L, TimeUnit.MILLISECONDS)
+    }
+
+    private fun restoreTestMuteIfNeeded() {
+        testMuteFuture?.cancel(false)
+        testMuteFuture = null
+        if (!testMuteActive) return
+        val shouldUnmute = testMuteRestoreUnmute
+        testMuteActive = false
+        testMuteRestoreUnmute = false
+        if (shouldUnmute) {
+            try {
+                val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                am?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+            } catch (_: Exception) {
+                // Best-effort restore.
+            }
+        }
     }
 
     private fun openAccessibilitySettings() {
