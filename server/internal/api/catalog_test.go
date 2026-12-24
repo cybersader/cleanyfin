@@ -221,3 +221,39 @@ func TestReleaseTitleDumpPagination(t *testing.T) {
 		t.Fatalf("unexpected pages: %+v %+v", a, b)
 	}
 }
+
+func TestTakedownRemovesReleaseTitlesAndBlocksRelisting(t *testing.T) {
+	e := newEnv(t, envConfig{})
+	k := newKey(t)
+	fp := "osh:abcdef0123456789"
+	seg := e.submit(k, fp)
+	e.approve(seg.ID)
+	link := e.submitTitle(k, fp, "550")
+	e.setTitle(link.ID, "approved")
+
+	before := e.do("GET", catalogPath, "")
+	expect(t, before, 200, "catalog before takedown")
+	if !strings.Contains(before.Body.String(), fp) {
+		t.Fatalf("expected %s in catalog before takedown: %s", fp, before.Body.String())
+	}
+
+	// Full-release takedown removes segments AND release_title rows, bumps catalog ETag, and blocks resubmission.
+	td := e.signed(e.mod, "POST", "/api/v1/takedowns", fmt.Sprintf(`{"fingerprint":%q,"caseRef":"DMCA-1","reason":"removed"}`, fp))
+	expect(t, td, 200, "takedown")
+
+	after := e.do("GET", catalogPath, "", header("If-None-Match", before.Header().Get("ETag")))
+	expect(t, after, 200, "catalog cache must invalidate after takedown")
+	if strings.Contains(after.Body.String(), fp) {
+		t.Fatalf("taken-down release remained in catalog: %s", after.Body.String())
+	}
+
+	dump := e.do("GET", titlePath+"/dump?publishedOnly=true", "")
+	expect(t, dump, 200, "title dump after takedown")
+	if strings.Contains(dump.Body.String(), fp) || !strings.Contains(dump.Body.String(), `"emptyConfirmed":true`) {
+		t.Fatalf("expected scrubbed title dump with emptyConfirmed=true: %s", dump.Body.String())
+	}
+
+	// Resubmitting a title link for the taken-down release is blocked with 451.
+	resub := e.signed(k, "POST", titlePath, fmt.Sprintf(`{"fingerprint":%q,"scheme":"tmdb_movie","externalId":"550","durationMs":100000}`, fp))
+	expect(t, resub, 451, "blocked title resubmission after takedown")
+}

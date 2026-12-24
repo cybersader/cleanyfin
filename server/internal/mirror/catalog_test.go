@@ -160,6 +160,26 @@ func TestTitleDumpFallbackAndSnapshotGuards(t *testing.T) {
 				if confirmed, err := st.EmptyReleaseTitlesConfirmed(ctx); err != nil || confirmed {
 					t.Fatalf("404 confirmed a deletion: %v, %v", confirmed, err)
 				}
+				seg := store.Segment{
+					ID: strings.Repeat("2", 32), Fingerprint: rt.Fingerprint, DurationMs: 100000,
+					StartMs: 10, EndMs: 20, Category: "profanity", Severity: 1, Action: "mute",
+					Status: store.StatusApproved, SubmitterID: rt.SubmitterID,
+				}
+				if err := st.ReplaceMirrorData(ctx, srv.URL, store.MirrorData{
+					Segments: []store.Segment{seg}, ReleaseTitles: []store.ReleaseTitle{rt},
+				}, store.MirrorReplaceOptions{}); err != nil {
+					t.Fatal(err)
+				}
+				// Rolling upstream back (404 on title dump) must preserve existing titles while still syncing segment takedowns.
+				res, err := Sync(ctx, st, opts)
+				if err != nil || res.Segments != 0 {
+					t.Fatalf("legacy rollback sync should still apply segment removal: %+v, %v", res, err)
+				}
+				links, _, err := st.DumpReleaseTitlesPage(ctx, "", 10, true)
+				if err != nil || len(links) != 1 || links[0] != rt {
+					t.Fatalf("legacy rollback should preserve existing titles: %+v, %v", links, err)
+				}
+				return
 			}
 			if err := st.ReplaceMirrorData(ctx, srv.URL, store.MirrorData{ReleaseTitles: []store.ReleaseTitle{rt}}, store.MirrorReplaceOptions{}); err != nil {
 				t.Fatal(err)
@@ -168,7 +188,7 @@ func TestTitleDumpFallbackAndSnapshotGuards(t *testing.T) {
 			if err == nil {
 				t.Fatal("unexpectedly accepted incomplete or invalid snapshot")
 			}
-			if (mode == "legacy" || mode == "empty") && !errors.Is(err, store.ErrEmptyMirrorSync) {
+			if mode == "empty" && !errors.Is(err, store.ErrEmptyMirrorSync) {
 				t.Fatalf("missing empty snapshot guard: %v", err)
 			}
 			if mode == "local-id" && !errors.Is(err, store.ErrInvalidReleaseTitle) {

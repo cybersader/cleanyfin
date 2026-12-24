@@ -64,6 +64,7 @@ type MirrorReplaceOptions struct {
 	TakedownsApplied     bool // the upstream explicitly reports removals on an empty published dump
 	EmptyConfirmed       bool // the upstream explicitly confirms an empty published dump (takedown, hide, or unapprove)
 	TitlesEmptyConfirmed bool // confirmation applies only to the published title dump
+	PreserveTitles       bool // upstream omitted /api/v1/releases/title/dump (404); keep existing titles while syncing other tables
 	Force                bool // allow overwriting an existing non-mirror database
 	AllowEmpty           bool // allow replacing a non-empty mirror with 0 segments
 }
@@ -257,7 +258,7 @@ func (s *Store) ReplaceMirrorData(ctx context.Context, sourceURL string, data Mi
 	// Guard 2: only the same upstream may confirm removal of the last row,
 	// and a confirmation for one dump must never clear another.
 	emptySegments := len(segs) == 0 && existingSegs > 0
-	emptyTitles := len(titles) == 0 && existingTitles
+	emptyTitles := !opts.PreserveTitles && len(titles) == 0 && existingTitles
 	upstreamEmpty := opts.TakedownsApplied || opts.EmptyConfirmed
 	if hasMirrorMeta != 0 && ((emptySegments && upstreamEmpty) || (emptyTitles && opts.TitlesEmptyConfirmed)) {
 		var previous string
@@ -283,19 +284,21 @@ func (s *Store) ReplaceMirrorData(ctx context.Context, sourceURL string, data Mi
 	if _, err := tx.ExecContext(ctx, `DELETE FROM segment`); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM release_title`); err != nil {
-		return err
-	}
-	if len(titles) > 0 {
-		tstmt, err := tx.PrepareContext(ctx, insertReleaseTitle)
-		if err != nil {
+	if !opts.PreserveTitles {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM release_title`); err != nil {
 			return err
 		}
-		defer tstmt.Close()
-		for _, rt := range titles {
-			if _, err := tstmt.ExecContext(ctx, rt.ID, rt.Fingerprint, rt.Scheme, rt.ExternalID,
-				rt.DurationMs, rt.SubmitterID, rt.Status, rt.CreatedAt); err != nil {
+		if len(titles) > 0 {
+			tstmt, err := tx.PrepareContext(ctx, insertReleaseTitle)
+			if err != nil {
 				return err
+			}
+			defer tstmt.Close()
+			for _, rt := range titles {
+				if _, err := tstmt.ExecContext(ctx, rt.ID, rt.Fingerprint, rt.Scheme, rt.ExternalID,
+					rt.DurationMs, rt.SubmitterID, rt.Status, rt.CreatedAt); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -391,7 +394,7 @@ func (s *Store) ReplaceMirrorData(ctx context.Context, sourceURL string, data Mi
 		emptyFlag = "1"
 	}
 	titlesEmptyFlag := "0"
-	if len(titles) == 0 && (opts.AllowEmpty || opts.TitlesEmptyConfirmed) {
+	if !opts.PreserveTitles && len(titles) == 0 && (opts.AllowEmpty || opts.TitlesEmptyConfirmed) {
 		titlesEmptyFlag = "1"
 	}
 	meta := [][2]string{
@@ -408,7 +411,11 @@ func (s *Store) ReplaceMirrorData(ctx context.Context, sourceURL string, data Mi
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.bumpCatalog()
+	return nil
 }
 
 // CheckMirrorTarget verifies that the database is safe to use as a mirror

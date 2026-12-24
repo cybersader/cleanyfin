@@ -21,6 +21,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -91,6 +92,14 @@ func DefaultOptions() Options {
 	}
 }
 
+type catalogCacheEntry struct {
+	gen   uint64
+	valid bool
+	count int
+	etag  string
+	raw   []byte
+}
+
 // API holds the handler state.
 type API struct {
 	st                  *store.Store
@@ -102,6 +111,8 @@ type API struct {
 	newKeyIPRowLimit    *ratelimit.Limiter
 	newKeyAllocRowLimit *ratelimit.Limiter
 	replay              *signing.ReplayCache
+	catalogMu           sync.RWMutex
+	catalogCache        catalogCacheEntry
 }
 
 // New returns the HTTP handler for the cleanyfin API.

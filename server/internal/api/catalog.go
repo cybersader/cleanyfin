@@ -96,20 +96,41 @@ func (a *API) getCatalog(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "the catalog takes no query parameters")
 		return
 	}
-	releases, err := a.st.Catalog(r.Context())
-	if err != nil {
-		a.writeStoreErr(w, "query catalog", err)
-		return
+	gen := a.st.CatalogGeneration()
+	a.catalogMu.RLock()
+	cached := a.catalogCache
+	a.catalogMu.RUnlock()
+
+	var (
+		count int
+		etag  string
+		data  []byte
+	)
+	if cached.valid && cached.gen == gen {
+		count, etag, data = cached.count, cached.etag, cached.raw
+	} else {
+		releases, err := a.st.Catalog(r.Context())
+		if err != nil {
+			a.writeStoreErr(w, "query catalog", err)
+			return
+		}
+		// Hash the ordered releases alone. The response clock changes on each fetch.
+		encoded, err := json.Marshal(releases)
+		if err != nil {
+			a.log.Error("encode catalog", "err", err)
+			writeErr(w, http.StatusInternalServerError, "encode catalog failed")
+			return
+		}
+		sum := sha256.Sum256(encoded)
+		etag = fmt.Sprintf(`"%x"`, sum[:16])
+		count = len(releases)
+		data = encoded
+		a.catalogMu.Lock()
+		if a.st.CatalogGeneration() == gen {
+			a.catalogCache = catalogCacheEntry{gen: gen, valid: true, count: count, etag: etag, raw: data}
+		}
+		a.catalogMu.Unlock()
 	}
-	// Hash the ordered releases alone. The response clock changes on each fetch.
-	data, err := json.Marshal(releases)
-	if err != nil {
-		a.log.Error("encode catalog", "err", err)
-		writeErr(w, http.StatusInternalServerError, "encode catalog failed")
-		return
-	}
-	sum := sha256.Sum256(data)
-	etag := fmt.Sprintf(`"%x"`, sum[:16])
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	if matchesCatalogETag(r.Header.Values("If-None-Match"), etag) {
@@ -117,7 +138,7 @@ func (a *API) getCatalog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"generatedAtUnix": a.opts.Now().Unix(), "count": len(releases), "releases": json.RawMessage(data),
+		"generatedAtUnix": a.opts.Now().Unix(), "count": count, "releases": json.RawMessage(data),
 	})
 }
 

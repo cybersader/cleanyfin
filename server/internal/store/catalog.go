@@ -111,6 +111,15 @@ func (s *Store) SubmitReleaseTitle(ctx context.Context, rt ReleaseTitle, verifie
 	if err != nil {
 		return ReleaseTitle{}, false, err
 	}
+	var takenDown bool
+	if err := tx.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM takedown WHERE natural_key_hash IN (?, ?))`,
+		titleHash(rt.Fingerprint, rt.Scheme, rt.ExternalID), releaseTitleBlockHash(rt.Fingerprint)).Scan(&takenDown); err != nil {
+		return ReleaseTitle{}, false, err
+	}
+	if takenDown {
+		return ReleaseTitle{}, false, ErrTakenDown
+	}
 	existing, err := scanReleaseTitle(tx.QueryRowContext(ctx, `SELECT `+releaseTitleColumns+` FROM release_title
 		WHERE fingerprint=? AND scheme=? AND external_id=? AND duration_ms=? AND submitter_id=?
 		ORDER BY created_at, id LIMIT 1`, rt.Fingerprint, rt.Scheme, rt.ExternalID, rt.DurationMs, rt.SubmitterID))
@@ -162,6 +171,7 @@ func (s *Store) SetReleaseTitleStatus(ctx context.Context, id, actorID, status, 
 	if err := tx.Commit(); err != nil {
 		return ReleaseTitle{}, err
 	}
+	s.bumpCatalog()
 	rt.Status = status
 	return rt, nil
 }
