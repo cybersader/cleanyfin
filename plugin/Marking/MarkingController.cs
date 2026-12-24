@@ -965,6 +965,12 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             return response;
         // Outside the marking lock: the providers (this plugin's included) read the record while they run.
         var refreshed = await SegmentRefresh.RunAsync(segments, library, published, logger, HttpContext.RequestAborted);
+        if (!refreshed)
+        {
+            // Drop any stale cached index when segment providers did not re-run so per-viewer skips and live Web mutes
+            // immediately reflect the freshly published household snapshot.
+            (segmentIndex ?? (CleanyfinSegmentIndex?)HttpContext.RequestServices?.GetService(typeof(CleanyfinSegmentIndex)))?.Remove(published.Id);
+        }
         SegmentRefresh.Describe(result, snapshot, published.RunTimeTicks, Plugin.Instance?.Configuration, refreshed);
         return Json(result);
     }

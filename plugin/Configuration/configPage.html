@@ -109,9 +109,9 @@
                         <div class="fieldDescription">Segments are signed with each Jellyfin user's own key; the hub records that key's id (<code>ed25519:…</code>) as the submitter. A signed-in user can read theirs at <code>/Cleanyfin/SigningIdentity</code>. The keys are derived from a private file in this server's plugin data and are never shown here.</div>
                     </div>
                     <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="SegmentCategories">Categories to skip (optional)</label>
+                        <label class="inputLabel inputLabelUnfocused" for="SegmentCategories">Categories to filter (optional)</label>
                         <input id="SegmentCategories" name="SegmentCategories" type="text" is="emby-input" />
-                        <div class="fieldDescription">Comma-separated server-wide upper bound, e.g. nudity,sex_scene,gore. Leave empty to let each Jellyfin user's profile on /cleanyfin/profiles control which categories and severities skip.</div>
+                        <div class="fieldDescription">Comma-separated server-wide upper bound for both native skips and live Jellyfin Web mutes, e.g. nudity,sex_scene,gore. Leave empty to let each Jellyfin user's profile on /cleanyfin/profiles control both.</div>
                     </div>
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label>

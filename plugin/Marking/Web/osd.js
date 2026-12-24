@@ -29,6 +29,8 @@
     videoSrc: '',
     authKey: '',
     itemId: '',
+    resolvedFromSession: false,
+    lastSessionCheckAt: 0,
     startOffsetMs: 0,
     runtimeMs: 0,
     mutes: [],
@@ -54,8 +56,16 @@
   function computePlaybackPositionMs(video, startOffsetMs, runtimeMs) {
     if (!video || !Number.isFinite(video.currentTime)) return null;
     let posMs = Math.max(0, video.currentTime * 1000);
-    if (startOffsetMs > 0 && runtimeMs > 0 && Number.isFinite(video.duration) && video.duration * 1000 < runtimeMs - 10_000) {
-      posMs += startOffsetMs;
+    if (startOffsetMs > 0) {
+      if (!Number.isFinite(video.duration)) {
+        // Progressive FFmpeg transcodes frequently expose Infinity/NaN duration with a zero-based currentTime.
+        posMs += startOffsetMs;
+      } else if (runtimeMs > 0) {
+        const margin = Math.min(2000, startOffsetMs / 2);
+        if (video.duration * 1000 < runtimeMs - margin) {
+          posMs += startOffsetMs;
+        }
+      }
     }
     return posMs;
   }
@@ -86,8 +96,20 @@
       if (!Number.isFinite(s.startMs) || !Number.isFinite(s.endMs) || s.endMs <= s.startMs || s.startMs < 0) continue;
       cleaned.push({ startMs: s.startMs, endMs: s.endMs });
     }
+    if (cleaned.length <= 1) return cleaned;
     cleaned.sort((a, b) => (a.startMs - b.startMs) || (a.endMs - b.endMs));
-    return cleaned;
+    // Merge overlapping or touching spans so binary search in isPositionInMuteSpan is always exact.
+    const merged = [cleaned[0]];
+    for (let i = 1; i < cleaned.length; i++) {
+      const prev = merged[merged.length - 1];
+      const next = cleaned[i];
+      if (next.startMs <= prev.endMs) {
+        if (next.endMs > prev.endMs) prev.endMs = next.endMs;
+      } else {
+        merged.push(next);
+      }
+    }
+    return merged;
   }
 
   window.__cleanyfinMuteCore = {
@@ -688,6 +710,8 @@
     muteState.video = null;
     muteState.videoSrc = '';
     muteState.itemId = '';
+    muteState.resolvedFromSession = false;
+    muteState.lastSessionCheckAt = 0;
     muteState.startOffsetMs = 0;
     muteState.runtimeMs = 0;
     muteState.mutes = [];
@@ -696,35 +720,76 @@
     muteState.loadSeq += 1;
   }
 
+  async function resolveDeviceSessionForMute(ctx) {
+    if (!ctx.deviceId) return null;
+    const res = await apiFetch(ctx, `Sessions?DeviceId=${encodeURIComponent(ctx.deviceId)}`);
+    if (res.status !== 200 || !Array.isArray(res.body)) return null;
+    // Match strictly on this browser's own DeviceId (never adopt another device such as a TV) and skip STALE_MS
+    // so resuming after a long pause still resolves the item cleanly.
+    const active = res.body.find(
+      (s) => s && s.NowPlayingItem && s.DeviceId === ctx.deviceId && String(s.UserId || '').replace(/-/g, '') === ctx.userId,
+    );
+    if (!active) return null;
+    const itemId = String(active.NowPlayingItem.Id || '').replace(/-/g, '').toLowerCase();
+    if (!itemId) return null;
+    const runtimeTicks = active.NowPlayingItem.RunTimeTicks;
+    const runtimeMs = typeof runtimeTicks === 'number' && runtimeTicks > 0 ? Math.round(runtimeTicks / TICKS_PER_MS) : 0;
+    const sessionPositionMs = Math.max(0, Math.round((active.PlayState?.PositionTicks ?? 0) / TICKS_PER_MS));
+    return { itemId, runtimeMs, sessionPositionMs };
+  }
+
   async function fetchMutesForVideo(ctx, video, seq, attempt = 0) {
     if (muteState.loadSeq !== seq || muteState.video !== video) return;
 
     const currentSrc = video.currentSrc || video.src || '';
+    if (!currentSrc) return;
+
     const parsed = parseVideoMediaInfo(currentSrc);
     let itemId = parsed.itemId;
     let startOffsetMs = parsed.startOffsetMs;
     let runtimeMs = muteState.runtimeMs;
-
-    if (!itemId || startOffsetMs > 0) {
-      const pos = await resolveCurrentSession(ctx);
-      if (muteState.loadSeq !== seq || muteState.video !== video) return;
-      if (!pos.error) {
-        if (!itemId) itemId = pos.itemId;
-        if (pos.runtimeMs) runtimeMs = pos.runtimeMs;
-      } else if (!itemId && attempt < 2) {
-        muteState.retryTimer = window.setTimeout(() => {
-          void fetchMutesForVideo(ctx, video, seq, attempt + 1);
-        }, attempt === 0 ? 750 : 1500);
-        return;
-      }
-    }
-
-    if (!itemId) return;
-    muteState.itemId = itemId;
-    muteState.startOffsetMs = startOffsetMs;
-    muteState.runtimeMs = runtimeMs;
+    let resolvedFromSession = !itemId;
 
     try {
+      if (!itemId || startOffsetMs > 0) {
+        muteState.lastSessionCheckAt = Date.now();
+        const sess = await resolveDeviceSessionForMute(ctx);
+        if (muteState.loadSeq !== seq || muteState.video !== video) return;
+        if (sess) {
+          if (!itemId) {
+            itemId = sess.itemId;
+            // Detect zero-based transcoded HLS/blob timeline offset if the server reports a much later position.
+            if (sess.sessionPositionMs > 10_000 && Number.isFinite(video.currentTime) && video.currentTime < 15) {
+              const shortDuration = !Number.isFinite(video.duration)
+                || (sess.runtimeMs > 0 && video.duration * 1000 < sess.runtimeMs - 2000);
+              if (shortDuration) {
+                startOffsetMs = Math.max(0, Math.round(sess.sessionPositionMs - video.currentTime * 1000));
+              }
+            }
+          }
+          if (sess.runtimeMs) runtimeMs = sess.runtimeMs;
+        } else if ((!itemId || (startOffsetMs > 0 && !runtimeMs)) && attempt < 3) {
+          const delay = attempt === 0 ? 750 : attempt === 1 ? 1500 : 3000;
+          muteState.retryTimer = window.setTimeout(() => {
+            void fetchMutesForVideo(ctx, video, seq, attempt + 1);
+          }, delay);
+          if (!itemId) return;
+        }
+      }
+
+      if (!itemId) return;
+      const itemChanged = itemId !== muteState.itemId;
+      muteState.itemId = itemId;
+      muteState.resolvedFromSession = resolvedFromSession;
+      muteState.startOffsetMs = startOffsetMs;
+      if (runtimeMs) muteState.runtimeMs = runtimeMs;
+
+      if (!itemChanged && muteState.mutes.length > 0) {
+        evaluateLiveMute();
+        updateMutePolling();
+        return;
+      }
+
       const res = await apiFetch(ctx, `Cleanyfin/marking/items/${encodeURIComponent(itemId)}/mutes`);
       if (muteState.loadSeq !== seq || muteState.video !== video) return;
       if (res.status === 200 && res.body) {
@@ -733,7 +798,11 @@
         updateMutePolling();
       }
     } catch {
-      // Never disrupt video playback if the server is momentarily unreachable.
+      if (muteState.loadSeq === seq && muteState.video === video && attempt < 2) {
+        muteState.retryTimer = window.setTimeout(() => {
+          void fetchMutesForVideo(ctx, video, seq, attempt + 1);
+        }, attempt === 0 ? 1000 : 2500);
+      }
     }
   }
 
@@ -743,7 +812,7 @@
       const inOsd = osdPage.querySelector('video');
       if (inOsd) return inOsd;
     }
-    return document.querySelector('video.htmlvideoplayer') || document.querySelector('video');
+    return document.querySelector('video.htmlvideoplayer');
   }
 
   function syncLiveMuting(ctx) {
@@ -780,14 +849,24 @@
         muteState.userWantsMuted = Boolean(video.muted);
       } else if (!video.muted) {
         muteState.userWantsMuted = false;
+        evaluateLiveMute();
       }
     };
-    const onMediaTick = () => {
+    const onMediaTick = (evt) => {
       if (muteState.video !== video) return;
       const latestSrc = video.currentSrc || video.src || '';
       if (latestSrc && latestSrc !== muteState.videoSrc) {
         syncLiveMuting(getApi());
         return;
+      }
+      if (evt && evt.type === 'playing' && latestSrc) {
+        const needsSessionRefresh = muteState.resolvedFromSession
+          || !muteState.itemId
+          || (muteState.startOffsetMs > 0 && !muteState.runtimeMs);
+        if (needsSessionRefresh && Date.now() - muteState.lastSessionCheckAt >= 1500) {
+          const currentCtx = getApi();
+          if (currentCtx) void fetchMutesForVideo(currentCtx, video, muteState.loadSeq, 0);
+        }
       }
       evaluateLiveMute();
       updateMutePolling();
@@ -813,7 +892,9 @@
       video.addEventListener(evt, fn);
     }
 
-    void fetchMutesForVideo(ctx, video, seq, 0);
+    if (src) {
+      void fetchMutesForVideo(ctx, video, seq, 0);
+    }
   }
 
   function unmountControls() {

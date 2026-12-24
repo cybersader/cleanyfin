@@ -814,6 +814,62 @@ public sealed class ViewerProfilesTests : IDisposable
         Assert.Equal(45_900, mutes[0].GetProperty("endMs").GetInt64());
     }
 
+    [Fact]
+    public async Task LegacyV1SegmentIndexMergesHouseholdMuteMarksOnUpgradeAndAcceptsMixedCaseHubMute()
+    {
+        var shelfRoot = Path.Combine(_tempDir, "shelf-v1");
+        var markingRoot = Path.Combine(_tempDir, "marking-v1");
+        Directory.CreateDirectory(Path.Combine(shelfRoot, "snapshots"));
+        Directory.CreateDirectory(Path.Combine(markingRoot, CleanyfinSegmentIndex.DirectoryName));
+
+        var itemId = Guid.NewGuid();
+        var itemHex = itemId.ToString("N");
+        var movieFile = Path.Combine(_tempDir, "movie-v1.mkv");
+        File.WriteAllBytes(movieFile, new byte[128]);
+        var movie = new Movie { Id = itemId, Name = "UpgradeMute", Path = movieFile, RunTimeTicks = TimeSpan.FromMinutes(60).Ticks };
+
+        var adminRef = "jf:user:" + Guid.NewGuid().ToString("N");
+        var gov = new Governance("gov:1", [new Member(adminRef, [Roles.Admin, Roles.Reviewer])], [], new ApprovalSettings(true, 365));
+        var store = new PluginMarkingStore(markingRoot);
+        var svc = new MarkingService(store, gov, Taxonomy.Empty, TimeProvider.System);
+        var binding = new SourceBinding("srv:1", itemHex, itemHex, new string('a', 64), 128, "tl:1", $"bind:{itemHex}:1", 3_600_000, "source-presentation-zero",
+            [new TrackClock(0, "video", 1, 1000, 0, 0), new TrackClock(1, "audio", 1, 1000, 0, 0)]);
+
+        var m1 = svc.ProposeFromSubtitle("m:v1mute", binding.BindingRev, new MarkEdit(55_000, 56_000, "profanity", null, 2, "mute"), adminRef);
+        Assert.True(m1.Accepted);
+        Assert.True(svc.Accept(m1.Value!.Ref, m1.Value.Rev, adminRef).Accepted);
+        Assert.True(svc.Publish(binding, adminRef, "snap:v1", target: new FileSnapshotTarget(Path.Combine(shelfRoot, "snapshots", itemHex + ".json"))).Accepted);
+
+        // Simulate a pre-upgrade v1 segment-index file containing only skips (no mutes).
+        var v1Json = "{\"version\":1,\"segments\":[{\"startTicks\":100000000,\"endTicks\":150000000,\"type\":\"Commercial\",\"category\":\"gore\",\"severity\":3,\"source\":\"hub\"}]}";
+        File.WriteAllText(Path.Combine(markingRoot, CleanyfinSegmentIndex.DirectoryName, itemHex + ".json"), v1Json);
+
+        var household = new HouseholdSnapshots(() => shelfRoot, () => markingRoot, TimeProvider.System);
+        var index = new CleanyfinSegmentIndex(() => markingRoot, household);
+        var profileStore = new ViewerProfileStore(() => markingRoot);
+
+        var teen = Results.NewUser("Teen");
+        var ctrl = NewMutesController(FakeAuth.Person(teen), profileStore, index, (_, _) => (movie, 13), new PluginConfiguration());
+        var res = await Results.Run(await ctrl.GetItemMutes(itemHex), ctrl.HttpContext);
+        Assert.Equal(200, res.Status);
+        using (var doc = JsonDocument.Parse(res.Body))
+        {
+            var mutes = doc.RootElement.GetProperty("mutes");
+            Assert.Equal(1, mutes.GetArrayLength());
+            Assert.Equal(55_000, mutes[0].GetProperty("startMs").GetInt64());
+        }
+
+        // Verify case-insensitive Hub "Mute" action is accepted when curator-endorsed.
+        var mixedCaseAccepted = CleanyfinSegmentProvider.AcceptClassified(
+            itemId,
+            [new CleanyfinSegmentProvider.ApiSegment { StartMs = 10_000, EndMs = 11_000, DurationMs = 3_600_000, Category = "profanity", Severity = 2, Action = "Mute" }],
+            movie.RunTimeTicks,
+            categories: null,
+            actions: CleanyfinSegmentProvider.LocalMuteActions,
+            classifiedAction: CleanyfinSegmentProvider.MuteAction);
+        Assert.Single(mixedCaseAccepted);
+    }
+
     // ---------------- helpers ----------------
 
     private static MarkingController NewMutesController(

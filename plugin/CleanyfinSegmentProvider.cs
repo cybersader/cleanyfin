@@ -88,8 +88,8 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
     /// <summary>Annotation actions a household snapshot turns into native skips. A cut becomes a cooperative skip here.</summary>
     internal static readonly IReadOnlySet<string> LocalSkipActions = new HashSet<string>(StringComparer.Ordinal) { "skip", "cut" };
 
-    /// <summary>Annotation action indexed exclusively for browser live audio muting.</summary>
-    internal static readonly IReadOnlySet<string> LocalMuteActions = new HashSet<string>(StringComparer.Ordinal) { MuteAction };
+    /// <summary>Annotation action indexed exclusively for browser live audio muting (case-insensitive to match Hub precedence).</summary>
+    internal static readonly IReadOnlySet<string> LocalMuteActions = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { MuteAction };
 
     /// <summary>Segment type used when the setting is empty or not one of <see cref="AllowedSegmentTypes"/>.</summary>
     internal const MediaSegmentType DefaultSegmentType = MediaSegmentType.Commercial;

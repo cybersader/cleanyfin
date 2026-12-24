@@ -1,6 +1,6 @@
 ---
 title: Decisions (resolved)
-description: The decision log (R01 through R16), each with its rationale and source.
+description: The decision log (R01 through R17), each with its rationale and source.
 sidebar:
   order: 6
 ---
