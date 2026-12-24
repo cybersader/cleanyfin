@@ -18,7 +18,8 @@ internal sealed record PlayingSessionSnapshot(
     long PositionMs,
     long RuntimeMs,
     bool IsPaused,
-    DateTimeOffset? LastPlaybackCheckIn);
+    DateTimeOffset? LastPlaybackCheckIn,
+    bool PositionAlreadyAdvanced = false);
 
 /// <summary>
 /// Ephemeral per-user TV-to-phone handoff intent. Deliberately omits the title name so <c>GET /handoff</c> always
@@ -129,6 +130,16 @@ internal static class QuickCapture
     internal const long MaxWindowMs = 600_000;
     internal const long DedupeBucketSeconds = 2;
 
+    /// <summary>
+    /// Uses the player's own last report when <paramref name="clock"/> has one. Otherwise the session position stands as
+    /// is: Jellyfin advances <c>PlayState.PositionTicks</c> by +1 s/s without updating <c>LastPlaybackCheckIn</c>, so
+    /// adding the check-in age on top would count the elapsed time twice.
+    /// </summary>
+    internal static PlayingSessionSnapshot WithPlayerReport(PlayingSessionSnapshot session, TvPlaybackClock? clock) =>
+        clock?.TryGetLatestForSession(session.SessionId, session.UserId, Guid.Parse(session.ItemId)) is { } report
+            ? session with { PositionMs = report.PositionMs, LastPlaybackCheckIn = DateTimeOffset.FromUnixTimeMilliseconds(report.ReportedAtMs) }
+            : session with { PositionAlreadyAdvanced = true };
+
     internal static QuickCapturePlan SelectAndBuild(
         IReadOnlyList<PlayingSessionSnapshot> sessions,
         Guid userId,
@@ -168,7 +179,7 @@ internal static class QuickCapture
 
         var ageMs = age.TotalMilliseconds <= 0 ? 0L : (long)Math.Round(age.TotalMilliseconds);
         var posMs = Math.Max(0L, active.PositionMs);
-        var atMs = active.IsPaused ? posMs : posMs + ageMs;
+        var atMs = active.IsPaused || active.PositionAlreadyAdvanced ? posMs : posMs + ageMs;
         if (active.RuntimeMs > 0 && atMs > active.RuntimeMs)
         {
             atMs = active.RuntimeMs;

@@ -112,9 +112,20 @@
     return merged;
   }
 
+  // Position to stamp on a mark. Prefer this page's own <video> clock. Otherwise use the session position as reported:
+  // Jellyfin already advances PlayState.PositionTicks by +1 s/s without updating LastPlaybackCheckIn, so adding the
+  // check-in age on top would count the elapsed time twice.
+  function resolveMarkPosition(session, playerClock) {
+    const fromPlayer = Boolean(playerClock && playerClock.itemId === session.itemId.toLowerCase());
+    let atMs = Math.max(0, Math.round(fromPlayer ? playerClock.posMs : session.sessionPositionMs));
+    if (session.runtimeMs && atMs > session.runtimeMs) atMs = session.runtimeMs;
+    return { atMs, reportAgeMs: fromPlayer ? 0 : session.reportAgeMs };
+  }
+
   window.__cleanyfinMuteCore = {
     parseVideoMediaInfo,
     computePlaybackPositionMs,
+    resolveMarkPosition,
     isPositionInMuteSpan,
     normalizeMuteSpans,
   };
@@ -360,7 +371,19 @@
     return `${ctx.api.getUrl('Cleanyfin/marking/review')}?${qs.toString()}`;
   }
 
+  function readPlayerClock() {
+    const v = muteState.video;
+    if (!v || !muteState.itemId || v !== findActiveVideoElement()) return null;
+    if ((v.currentSrc || v.src || '') !== muteState.videoSrc) return null;
+    // Without a runtime, a finite-duration offset stream cannot be told apart from a full-length one.
+    if (muteState.startOffsetMs > 0 && !muteState.runtimeMs && Number.isFinite(v.duration)) return null;
+    const posMs = computePlaybackPositionMs(v, muteState.startOffsetMs, muteState.runtimeMs);
+    return posMs === null ? null : { itemId: muteState.itemId, posMs };
+  }
+
   async function resolveCurrentSession(ctx) {
+    // Read the player before the network round trip so the mark lands where the viewer pressed.
+    const playerClock = readPlayerClock();
     let sessions = [];
     let serverDateHeader = null;
     if (ctx.deviceId) {
@@ -411,19 +434,17 @@
       ? Math.round(runtimeTicks / TICKS_PER_MS)
       : null;
 
-    let atMs = Math.max(0, Math.round(paused ? sessionPositionMs : sessionPositionMs + reportAgeMs));
-    if (runtimeMs !== null && atMs > runtimeMs) atMs = runtimeMs;
-
     const itemId = String(active.NowPlayingItem.Id || '').replace(/-/g, '');
     if (!itemId) return { error: 'Current item id is unavailable.' };
+    const position = resolveMarkPosition({ itemId, sessionPositionMs, reportAgeMs, runtimeMs }, playerClock);
 
     return {
       nowMs,
       itemId,
       itemName: active.NowPlayingItem.Name || 'current video',
-      atMs,
+      atMs: position.atMs,
       runtimeMs: runtimeMs || 0,
-      reportAgeMs,
+      reportAgeMs: position.reportAgeMs,
       observed: {
         sessionPositionMs,
         reportedAt: new Date(reportedAtMs).toISOString(),

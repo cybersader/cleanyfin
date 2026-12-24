@@ -74,6 +74,7 @@ Shipped and CI-tested across both Jellyfin `10.11` (.NET 9) and `12.4` (.NET 10)
 **Remaining unfinished work:**
 
 - **Real-world household dogfooding:** End-to-end movie-night testing across Jellyfin `12.4`, Jellyfin Web OSD and live Web muting, per-viewer profiles across Kids/Teens/Adults accounts, Wholphin on Google TV, the signed Google TV Quick-Mark APK and its experimental live profanity muting prototype, the embedded Go Hub Web UI, and real-world evaluation of the provisional 15-second local review audio preview (R16), fixing ergonomic rough edges found in daily viewing.
+- **Phone and TV mark timing:** The `/cleanyfin` phone page (`capture-core.js`), the standalone PWA (`capture.ts`) and the Google TV scene-span path (`JellyfinClient.kt`) still add the check-in age to a session position that Jellyfin already advances every second, so marks can land several seconds late. The Web OSD and `quick-capture` are fixed.
 - **Public database and pipeline readiness:** Remaining open items before operating a public community Hub: evaluation of local word-tightening and acoustic alignment after testing the provisional R16 boundary, public hosting with U.S. DMCA §512 agent hygiene, ClearPlay post-2015 patent freedom-to-operate check, and Jellyfin FLOSS naming check (`team@jellyfin.org`).
 - **Catalog and release polish:** Evaluate native Go cross-compilation in `server/Dockerfile` to speed up multi-arch releases and cut `v0.2.1` / `v0.3.0` once household dogfooding checks pass.
 

@@ -58,3 +58,6 @@ jobs:
 
       - name: Test (provider and controller trust boundary)
         run: dotnet test ../tests/Plugin.Tests -c Release -p:JellyfinTarget=${{ matrix.jellyfin }}
+
+      - name: Test (Jellyfin Web player script)
+        run: node --test ../tests/Plugin.Tests/Web/osd.test.mjs
