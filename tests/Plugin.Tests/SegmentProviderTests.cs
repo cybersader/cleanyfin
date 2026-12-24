@@ -254,11 +254,13 @@ public class SegmentProviderTests
             }
             if (path == $"/api/v1/segments/hash/{targetPrefix}")
             {
+                const long targetDur = TwoHoursMs - 2_500;
                 return RecordingHandler.Reply(HttpStatusCode.OK, TargetSegBucket(TargetFp,
-                    Seg(60_000, 90_000, category: "nudity"),           // shifts to [62000, 92000] -> kept
-                    Seg(100_000, 110_000, category: "violence"),       // filtered out by SegmentCategories
-                    Seg(TwoHoursMs - 1_500, TwoHoursMs - 500),         // shifts past runtime -> dropped!
-                    Seg(120_000, 125_000, action: "mute")));           // mute -> dropped by Accept
+                    Seg(60_000, 90_000, category: "nudity", durationMs: targetDur),           // shifts to [62000, 92000] -> kept
+                    Seg(100_000, 110_000, category: "violence", durationMs: targetDur),       // filtered out by SegmentCategories
+                    Seg(TwoHoursMs - 1_500, TwoHoursMs - 500, durationMs: targetDur),         // shifts past runtime -> dropped!
+                    Seg(150_000, 160_000, category: "nudity", durationMs: TwoHoursMs + 60_000), // runtime disagrees with calibration -> dropped!
+                    Seg(120_000, 125_000, action: "mute", durationMs: targetDur)));           // mute -> dropped by Accept
             }
             if (path == $"/api/v1/segments/hash/{neighbourPrefix}")
                 return RecordingHandler.Reply(HttpStatusCode.OK, TargetSegBucket(NeighbourTargetFp, Seg(10_000, 20_000)));
@@ -691,6 +693,7 @@ public class SegmentProviderTests
             {
                 return RecordingHandler.Reply(HttpStatusCode.OK, TargetSegBucket(TargetFp,
                     Seg(60_000, 90_000, category: "nudity", durationMs: refDuration),           // interval 0 -> [60_000, 90_000]
+                    Seg(100_000, 110_000, category: "nudity", durationMs: refDuration + 600_000), // wrong segment duration -> dropped!
                     Seg(1_820_000, 1_840_000, category: "nudity", durationMs: refDuration),     // inside cut gap -> WITHHELD
                     Seg(1_795_000, 1_805_000, category: "nudity", durationMs: refDuration),     // crosses cut gap -> WITHHELD
                     Seg(2_000_000, 2_010_000, category: "nudity", durationMs: refDuration)));   // interval 1 -> [2_060_000, 2_070_000]
@@ -700,13 +703,14 @@ public class SegmentProviderTests
             return RecordingHandler.Reply(HttpStatusCode.NotFound, "{}");
         }, runtimeMs: localDuration);
 
-        // R08 privacy: fetched both targetPrefix and neighbourPrefix in sorted order; never queried v1 because v2 succeeded.
+        // R08 privacy: ALWAYS fetches both v2 and v1 calibration buckets and every target prefix across both in sorted order
+        // so the HTTP request sequence cannot reveal whether this file has a v2 calibration, a v1 calibration, or neither.
         var expectedFollowUps = new[] { targetPrefix, neighbourPrefix }.OrderBy(p => p, StringComparer.Ordinal).ToArray();
-        Assert.Equal(4, handler.Requests.Count);
+        Assert.Equal(5, handler.Requests.Count);
         Assert.Equal($"/api/v1/calibrations/v2/hash/{fpPrefix}", handler.Requests[1].Uri.AbsolutePath);
-        Assert.Equal($"/api/v1/segments/hash/{expectedFollowUps[0]}", handler.Requests[2].Uri.AbsolutePath);
-        Assert.Equal($"/api/v1/segments/hash/{expectedFollowUps[1]}", handler.Requests[3].Uri.AbsolutePath);
-        Assert.DoesNotContain(handler.Requests, r => r.Uri.AbsolutePath.Contains("/api/v1/calibrations/hash/", StringComparison.Ordinal));
+        Assert.Equal($"/api/v1/calibrations/hash/{fpPrefix}", handler.Requests[2].Uri.AbsolutePath);
+        Assert.Equal($"/api/v1/segments/hash/{expectedFollowUps[0]}", handler.Requests[3].Uri.AbsolutePath);
+        Assert.Equal($"/api/v1/segments/hash/{expectedFollowUps[1]}", handler.Requests[4].Uri.AbsolutePath);
 
         var spans = segments.Select(s => (s.StartTicks / TimeSpan.TicksPerMillisecond, s.EndTicks / TimeSpan.TicksPerMillisecond)).ToArray();
         Assert.Equal(new (long, long)[] { (60_000, 90_000), (2_060_000, 2_070_000) }, spans);
@@ -755,7 +759,8 @@ public class SegmentProviderTests
             return RecordingHandler.Reply(HttpStatusCode.OK, CalBucket(new { targetFingerprint = TargetFp, offsetMs = 1_000L, sourceDurationMs = TwoHoursMs, targetDurationMs = TwoHoursMs, anchorCount = 4 }));
         });
         Assert.Empty(conflictSegs);
-        Assert.DoesNotContain(conflictHandler.Requests, r => r.Uri.AbsolutePath == $"/api/v1/calibrations/hash/{fpPrefix}");
+        // R08 privacy: v1 bucket was still fetched before local filtering, yet v2 conflict still failed safe with 0 segments!
+        Assert.Contains(conflictHandler.Requests, r => r.Uri.AbsolutePath == $"/api/v1/calibrations/hash/{fpPrefix}");
 
         // 2. Empty v2 bucket (200 OK, no entry for fp) -> falls back gracefully to v1!
         var emptyV2 = JsonSerializer.Serialize(new { prefix = fpPrefix, byFingerprint = new Dictionary<string, object[]>() });

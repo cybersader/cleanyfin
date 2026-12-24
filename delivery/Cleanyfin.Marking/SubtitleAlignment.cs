@@ -215,6 +215,10 @@ public static partial class SubtitleAlignment
         return new AlignmentResult.Refused(sawReordered ? AlignmentRefusal.SpeedOrCutMismatch : pass1Refusal);
     }
 
+    private const double MinTimestampConfidence = 0.35;
+
+    private readonly record struct TimedEvent(long AnchorMs, long StartMs, long EndMs);
+
     /// <summary>
     /// Text-free alignment using only local profanity cue start times and a target Hub copy's approved profanity
     /// segment start times. Requires no second subtitle file and transmits zero dialogue text.
@@ -230,6 +234,77 @@ public static partial class SubtitleAlignment
             return new AlignmentResult.Refused(AlignmentRefusal.TooFewMatches);
         }
 
+        var local = DeduplicateEvents(localEventStartsMs.Select(t => new TimedEvent(t, t, t)), localDurationMs);
+        var reference = DeduplicateEvents(refEventStartsMs.Select(t => new TimedEvent(t, t, t)), refDurationMs);
+        return EstimateFromTimedEvents(local, reference, localDurationMs, refDurationMs);
+    }
+
+    /// <summary>
+    /// Text-free alignment over profanity spans <c>(StartMs, EndMs)</c>. Matches on span midpoints so symmetric
+    /// review padding (such as 150 ms or 300 ms lead-in/out) cancels to zero offset, while bounding the verified
+    /// output interval strictly to the first and last matched reference spans.
+    /// </summary>
+    public static AlignmentResult EstimateFromSpans(
+        IReadOnlyList<(long StartMs, long EndMs)> localSpans,
+        IReadOnlyList<(long StartMs, long EndMs)> refSpans,
+        long localDurationMs,
+        long refDurationMs)
+    {
+        if (localSpans is null || refSpans is null)
+        {
+            return new AlignmentResult.Refused(AlignmentRefusal.TooFewMatches);
+        }
+
+        var local = DeduplicateEvents(
+            localSpans.Where(s => s.StartMs >= 0 && s.EndMs > s.StartMs)
+                .Select(s => new TimedEvent(s.StartMs + (s.EndMs - s.StartMs) / 2, s.StartMs, s.EndMs)),
+            localDurationMs);
+        var reference = DeduplicateEvents(
+            refSpans.Where(s => s.StartMs >= 0 && s.EndMs > s.StartMs)
+                .Select(s => new TimedEvent(s.StartMs + (s.EndMs - s.StartMs) / 2, s.StartMs, s.EndMs)),
+            refDurationMs);
+        return EstimateFromTimedEvents(local, reference, localDurationMs, refDurationMs);
+    }
+
+    private static TimedEvent[] DeduplicateEvents(IEnumerable<TimedEvent> events, long durationMs)
+    {
+        var valid = events
+            .Where(e => e.StartMs >= 0 && e.AnchorMs >= 0 && e.EndMs <= durationMs)
+            .OrderBy(e => e.AnchorMs)
+            .ThenBy(e => e.StartMs)
+            .ToArray();
+        if (valid.Length == 0)
+        {
+            return [];
+        }
+
+        var deduped = new List<TimedEvent>(valid.Length) { valid[0] };
+        for (int i = 1; i < valid.Length; i++)
+        {
+            var prev = deduped[^1];
+            var cur = valid[i];
+            if (cur.AnchorMs - prev.AnchorMs <= RadiusMs)
+            {
+                deduped[^1] = new TimedEvent(
+                    prev.AnchorMs,
+                    Math.Min(prev.StartMs, cur.StartMs),
+                    Math.Max(prev.EndMs, cur.EndMs));
+            }
+            else
+            {
+                deduped.Add(cur);
+            }
+        }
+
+        return deduped.ToArray();
+    }
+
+    private static AlignmentResult EstimateFromTimedEvents(
+        TimedEvent[] localEvents,
+        TimedEvent[] refEvents,
+        long localDurationMs,
+        long refDurationMs)
+    {
         if (localDurationMs <= 0 || localDurationMs > TimelineMap.MaxDurationMs
             || refDurationMs <= 0 || refDurationMs > TimelineMap.MaxDurationMs)
         {
@@ -241,13 +316,13 @@ public static partial class SubtitleAlignment
             return new AlignmentResult.Refused(AlignmentRefusal.SpeedOrCutMismatch);
         }
 
-        var local = DeduplicateTimestamps(localEventStartsMs, localDurationMs);
-        var reference = DeduplicateTimestamps(refEventStartsMs, refDurationMs);
-        if (local.Length < MinTimestampEvents || reference.Length < MinTimestampEvents)
+        if (localEvents.Length < MinTimestampEvents || refEvents.Length < MinTimestampEvents)
         {
             return new AlignmentResult.Refused(AlignmentRefusal.TooFewMatches);
         }
 
+        var local = localEvents.Select(e => e.AnchorMs).ToArray();
+        var reference = refEvents.Select(e => e.AnchorMs).ToArray();
         long totalRefSpan = reference[^1] - reference[0];
         if (totalRefSpan <= 0)
         {
@@ -263,6 +338,7 @@ public static partial class SubtitleAlignment
         }
 
         bool sawAmbiguous = false;
+        bool sawCutOrSpeed = false;
         AlignmentResult.Matched? bestMatch = null;
         long bestMaxResidual = long.MaxValue;
         int bestMatchedCount = -1;
@@ -319,11 +395,21 @@ public static partial class SubtitleAlignment
                 continue;
             }
 
+            // Require at least half of the smaller event set to match so unrelated films cannot align by chance.
+            if (matchedPairs.Count * 2 < Math.Min(local.Length, reference.Length))
+            {
+                continue;
+            }
+
             long maxResidual = 0;
             long minDelta = long.MaxValue;
             long maxDelta = long.MinValue;
             long minMatchedRef = long.MaxValue;
             long maxMatchedRef = long.MinValue;
+            int firstMatchedRefIdx = int.MaxValue;
+            int lastMatchedRefIdx = -1;
+            long minMatchedStart = long.MaxValue;
+            long maxMatchedEnd = long.MinValue;
 
             foreach (var p in matchedPairs)
             {
@@ -336,6 +422,10 @@ public static partial class SubtitleAlignment
                 if (d > maxDelta) maxDelta = d;
                 if (refTs < minMatchedRef) minMatchedRef = refTs;
                 if (refTs > maxMatchedRef) maxMatchedRef = refTs;
+                if (p.RefIdx < firstMatchedRefIdx) firstMatchedRefIdx = p.RefIdx;
+                if (p.RefIdx > lastMatchedRefIdx) lastMatchedRefIdx = p.RefIdx;
+                if (refEvents[p.RefIdx].StartMs < minMatchedStart) minMatchedStart = refEvents[p.RefIdx].StartMs;
+                if (refEvents[p.RefIdx].EndMs > maxMatchedEnd) maxMatchedEnd = refEvents[p.RefIdx].EndMs;
             }
 
             if (maxResidual > TimelineMap.MaxResidualMs)
@@ -347,6 +437,15 @@ public static partial class SubtitleAlignment
             long matchedRefSpan = maxMatchedRef - minMatchedRef;
             if (matchedRefSpan * 2 < totalRefSpan)
             {
+                continue;
+            }
+
+            // Refuse when a run of leading or trailing reference events failed to match (indicates an unverified cut).
+            int unmatchedLead = firstMatchedRefIdx;
+            int unmatchedTail = refEvents.Length - 1 - lastMatchedRefIdx;
+            if (unmatchedLead >= 3 || unmatchedTail >= 3)
+            {
+                sawCutOrSpeed = true;
                 continue;
             }
 
@@ -377,7 +476,8 @@ public static partial class SubtitleAlignment
                 continue;
             }
 
-            if (!TimelineMap.TryClampInterval(0, refDurationMs, scalePpm, refinedOffset, localDurationMs, refDurationMs, out long ivStart, out long ivEnd))
+            // Bound the verified interval strictly to the first and last matched reference spans (never extrapolate past a cut).
+            if (!TimelineMap.TryClampInterval(minMatchedStart, maxMatchedEnd, scalePpm, refinedOffset, localDurationMs, refDurationMs, out long ivStart, out long ivEnd))
             {
                 continue;
             }
@@ -401,6 +501,11 @@ public static partial class SubtitleAlignment
                 Math.Min(1.0, 0.55 + matchedPairs.Count / 30.0) * Math.Min(1.0, coverageRatio) * Math.Max(0.1, 1.0 - spread / 1000.0),
                 0.0,
                 1.0);
+            if (confidence < MinTimestampConfidence)
+            {
+                continue;
+            }
+
             double drift = Math.Round((scalePpm - TimelineMap.ScaleUnityPpm) * 3.6, 1);
 
             bool better = bestMatch is null
@@ -429,7 +534,10 @@ public static partial class SubtitleAlignment
             return bestMatch;
         }
 
-        return new AlignmentResult.Refused(sawAmbiguous ? AlignmentRefusal.AmbiguousOffset : AlignmentRefusal.TooFewMatches);
+        return new AlignmentResult.Refused(
+            sawAmbiguous ? AlignmentRefusal.AmbiguousOffset
+            : sawCutOrSpeed ? AlignmentRefusal.SpeedOrCutMismatch
+            : AlignmentRefusal.TooFewMatches);
     }
 
     private static AlignmentResult.Matched? TryFitConstant(
@@ -485,7 +593,15 @@ public static partial class SubtitleAlignment
             return null;
         }
 
-        if (!TryBuildGlobalIntervalBounds(localDurationMs, referenceDurationMs, local, reference, TimelineMap.ScaleUnityPpm, offset, out long ivStart, out long ivEnd))
+        // Reject single-interval fit when leading/trailing cues are shifted (e.g. an early or late cut) or runtimes conflict.
+        if (HasUnmatchedEdgeRun(anchors, TimelineMap.ScaleUnityPpm, offset)
+            || HasConflictingEndRuntime(localDurationMs, referenceDurationMs, TimelineMap.ScaleUnityPpm, offset))
+        {
+            refusal = AlignmentRefusal.SpeedOrCutMismatch;
+            return null;
+        }
+
+        if (!TryBuildVerifiedSpanInterval(inliers[0].RefTime, inliers[^1].RefTime, localDurationMs, referenceDurationMs, local, reference, TimelineMap.ScaleUnityPpm, offset, out long ivStart, out long ivEnd))
         {
             refusal = AlignmentRefusal.SpeedOrCutMismatch;
             return null;
@@ -601,7 +717,13 @@ public static partial class SubtitleAlignment
                 continue;
             }
 
-            if (!TryBuildGlobalIntervalBounds(localDurationMs, referenceDurationMs, local, reference, scalePpm, offset, out long ivStart, out long ivEnd))
+            if (HasUnmatchedEdgeRun(anchors, scalePpm, offset)
+                || HasConflictingEndRuntime(localDurationMs, referenceDurationMs, scalePpm, offset))
+            {
+                continue;
+            }
+
+            if (!TryBuildVerifiedSpanInterval(inliers[0].RefTime, inliers[^1].RefTime, localDurationMs, referenceDurationMs, local, reference, scalePpm, offset, out long ivStart, out long ivEnd))
             {
                 continue;
             }
@@ -897,6 +1019,93 @@ public static partial class SubtitleAlignment
         }
 
         return best;
+    }
+
+    private static bool HasUnmatchedEdgeRun(Anchor[] anchors, int scalePpm, long offsetMs)
+    {
+        if (anchors.Length == 0)
+        {
+            return false;
+        }
+
+        int firstInlier = -1;
+        int lastInlier = -1;
+        for (int i = 0; i < anchors.Length; i++)
+        {
+            long res = Math.Abs(anchors[i].LocalTime - TimelineMap.FloorMap(anchors[i].RefTime, scalePpm, offsetMs));
+            if (res <= RadiusMs)
+            {
+                if (firstInlier < 0) firstInlier = i;
+                lastInlier = i;
+            }
+        }
+
+        if (firstInlier < 0)
+        {
+            return true;
+        }
+
+        int leadOutliers = firstInlier;
+        int tailOutliers = anchors.Length - 1 - lastInlier;
+        if (leadOutliers >= 2 || tailOutliers >= 2)
+        {
+            return true;
+        }
+
+        // Even a single leading or trailing mutual-best dialogue anchor shifted by >2 seconds signals a cut.
+        if (leadOutliers == 1 && Math.Abs(anchors[0].LocalTime - TimelineMap.FloorMap(anchors[0].RefTime, scalePpm, offsetMs)) > 2_000)
+        {
+            return true;
+        }
+
+        if (tailOutliers == 1 && Math.Abs(anchors[^1].LocalTime - TimelineMap.FloorMap(anchors[^1].RefTime, scalePpm, offsetMs)) > 2_000)
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasConflictingEndRuntime(long? localDurationMs, long? referenceDurationMs, int scalePpm, long offsetMs)
+    {
+        if (localDurationMs is not > 0 || referenceDurationMs is not > 0)
+        {
+            return false;
+        }
+
+        long mappedEnd = TimelineMap.FloorMap(referenceDurationMs.Value, scalePpm, offsetMs);
+        return Math.Abs(mappedEnd - localDurationMs.Value) > 10_000;
+    }
+
+    private static bool TryBuildVerifiedSpanInterval(
+        long firstInlierRefMs,
+        long lastInlierRefMs,
+        long? localDurationMs,
+        long? referenceDurationMs,
+        Cue[] local,
+        Cue[] reference,
+        int scalePpm,
+        long offsetMs,
+        out long refStartMs,
+        out long refEndMs)
+    {
+        long targetDur = referenceDurationMs is > 0
+            ? referenceDurationMs.Value
+            : Math.Max(reference[^1].EndMs, lastInlierRefMs);
+        long mappedLastEnd = TimelineMap.CeilMap(lastInlierRefMs, scalePpm, offsetMs);
+        long sourceDur = localDurationMs is > 0
+            ? localDurationMs.Value
+            : Math.Max(local[^1].EndMs, mappedLastEnd);
+
+        return TimelineMap.TryClampInterval(
+            firstInlierRefMs,
+            lastInlierRefMs,
+            scalePpm,
+            offsetMs,
+            sourceDur,
+            targetDur,
+            out refStartMs,
+            out refEndMs);
     }
 
     private static bool TryBuildGlobalIntervalBounds(

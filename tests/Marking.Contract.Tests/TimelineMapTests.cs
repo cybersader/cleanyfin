@@ -171,9 +171,14 @@ public sealed class TimelineMapTests
         var largeShift = new TimelineMap([new TimelineInterval(0, 3_200_000, TimelineMap.ScaleUnityPpm, 400_000, 10, 0)], TimelineMap.MethodSubtitleText);
         Assert.False(largeShift.IsPureV1ConstantOffset(3_600_000, 3_200_000, out _));
 
-        // Clamped start (negative offset) -> v2.
+        // Clamped negative full-film constant shift (-5s, source = target - 5s) -> v1.
         var clampedStart = new TimelineMap([new TimelineInterval(5_000, 3_600_000, TimelineMap.ScaleUnityPpm, -5_000, 10, 0)], TimelineMap.MethodProfanityTimestamps);
-        Assert.False(clampedStart.IsPureV1ConstantOffset(3_595_000, 3_600_000, out _));
+        Assert.True(clampedStart.IsPureV1ConstantOffset(3_595_000, 3_600_000, out long negOff));
+        Assert.Equal(-5_000L, negOff);
+
+        // Anchor-bounded sub-film constant shift (does not extrapolate outside verified anchors) -> v2.
+        var anchorBounded = new TimelineMap([new TimelineInterval(120_000, 3_400_000, TimelineMap.ScaleUnityPpm, 5_000, 10, 0)], TimelineMap.MethodProfanityTimestamps);
+        Assert.False(anchorBounded.IsPureV1ConstantOffset(3_605_000, 3_600_000, out _));
 
         // PAL scale -> v2.
         var pal = new TimelineMap([new TimelineInterval(0, target, 959_041, 0, 10, 0)], TimelineMap.MethodSubtitleText);
@@ -203,7 +208,10 @@ public sealed class TimelineMapTests
         Assert.Equal(10, constMatch.MatchedCues);
         Assert.NotNull(constMatch.Map);
         Assert.Equal(TimelineMap.MethodProfanityTimestamps, constMatch.Map!.Method);
-        Assert.True(constMatch.Map.IsPureV1ConstantOffset(TwoHoursMs + 5_000, TwoHoursMs, out _));
+        // Interval stays strictly bounded to the verified matched events (never extrapolates past an unverified cut).
+        Assert.Equal(refEvents[0], constMatch.Map.Intervals[0].RefStartMs);
+        Assert.Equal(refEvents[^1], constMatch.Map.Intervals[0].RefEndMs);
+        Assert.False(constMatch.Map.IsPureV1ConstantOffset(TwoHoursMs + 5_000, TwoHoursMs, out _));
 
         // 2. PAL 25fps speedup (23.976 / 25 = 959_041 ppm) on a 2.5h film (>300s drift at the end!).
         const long longRefDur = 9_000_000;
@@ -248,5 +256,26 @@ public sealed class TimelineMapTests
         Assert.Equal(AlignmentRefusal.TooFewMatches,
             Assert.IsType<AlignmentResult.Refused>(
                 SubtitleAlignment.EstimateFromTimestamps(randomA, randomB, TwoHoursMs, TwoHoursMs)).Reason);
+
+        // 7. Refuses late cut after event 15 of 20 (5 trailing events shifted by +60s).
+        long[] twentyRef = Enumerable.Range(0, 20).Select(i => 180_000L + i * 320_000L).ToArray();
+        long[] twentyLateCut = twentyRef.Select((t, i) => i >= 15 ? t + 60_000L : t).ToArray();
+        var lateCutRes = Assert.IsType<AlignmentResult.Refused>(
+            SubtitleAlignment.EstimateFromTimestamps(twentyLateCut, twentyRef, TwoHoursMs + 60_000, TwoHoursMs));
+        Assert.Equal(AlignmentRefusal.SpeedOrCutMismatch, lateCutRes.Reason);
+
+        // 8. Span midpoint alignment cancels symmetric padding (150ms and 300ms) to exact 0 ms offset.
+        var localSpans = refEvents.Select(t => (t, t + 1_200)).ToArray();
+        var refPadded150 = refEvents.Select(t => (t - 150, t + 1_200 + 150)).ToArray();
+        var spanMatch150 = Assert.IsType<AlignmentResult.Matched>(
+            SubtitleAlignment.EstimateFromSpans(localSpans, refPadded150, TwoHoursMs, TwoHoursMs));
+        Assert.Equal(0L, spanMatch150.OffsetMs);
+        Assert.Equal(refPadded150[0].Item1, spanMatch150.Map!.Intervals[0].RefStartMs);
+        Assert.Equal(refPadded150[^1].Item2, spanMatch150.Map.Intervals[0].RefEndMs);
+
+        var refPadded300 = refEvents.Select(t => (t - 300, t + 1_200 + 300)).ToArray();
+        var spanMatch300 = Assert.IsType<AlignmentResult.Matched>(
+            SubtitleAlignment.EstimateFromSpans(localSpans, refPadded300, TwoHoursMs, TwoHoursMs));
+        Assert.Equal(0L, spanMatch300.OffsetMs);
     }
 }

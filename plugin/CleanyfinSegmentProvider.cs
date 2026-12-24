@@ -373,14 +373,17 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                 targetBuckets[fpPrefix] = parsed.ByFingerprint;
             }
 
-            // Try v2 piecewise-linear calibrations first; fall back to v1 on 404 or when no approved v2 link exists for fp.
+            // Privacy (R08): always fetch BOTH v2 and v1 calibration buckets and collect ALL valid target prefixes
+            // across both buckets in one canonical sorted order BEFORE looking up fp, so the HTTP request sequence
+            // never reveals whether this particular file has a v2 calibration, a v1 calibration, or neither.
+            CalibrationV2HashPrefixResponse? calV2Parsed = null;
             var calV2Url = $"{apiBase}/api/v1/calibrations/v2/hash/{fpPrefix}";
             using (var calV2Resp = await client.GetAsync(calV2Url, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false))
             {
                 var calV2Status = (int)calV2Resp.StatusCode;
                 if (calV2Resp.StatusCode == HttpStatusCode.NotFound)
                 {
-                    // Older Hub without v2 calibrations: fall through to v1.
+                    // Older Hub without v2 calibrations.
                 }
                 else if (calV2Status >= 400 && calV2Status < 500)
                 {
@@ -394,88 +397,85 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                 else
                 {
                     var calV2Body = await ReadBoundedAsync(calV2Resp.Content, MaxResponseBytes, cts.Token).ConfigureAwait(false);
-                    var calV2Parsed = JsonSerializer.Deserialize<CalibrationV2HashPrefixResponse>(calV2Body, JsonOptions);
-
-                    // Privacy (R08): collect every valid target prefix across ALL sources in the v2 calibration bucket
-                    // and fetch them in canonical sorted order BEFORE local source/runtime/conflict filtering.
-                    var v2TargetPrefixes = CollectBucketTargetPrefixesV2(calV2Parsed?.ByFingerprint, fpPrefix, out bool v2FanoutExceeded);
-                    if (v2FanoutExceeded)
-                    {
-                        _logger.LogWarning("cleanyfin: v2 calibration bucket {Prefix} exceeded {Cap} target prefixes; failing safe", fpPrefix, MaxCalibrationBucketTargetPrefixes);
-                        return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
-                    }
-
-                    var v2FetchFailure = await FetchTargetBucketsAsync(
-                        client, apiBase, itemId, curatorQuery, subscribedCurators, v2TargetPrefixes, targetBuckets, cts.Token).ConfigureAwait(false);
-                    if (v2FetchFailure is { } fail)
-                    {
-                        return fail;
-                    }
-
-                    List<ApiCalibrationV2>? v2Candidates = null;
-                    calV2Parsed?.ByFingerprint?.TryGetValue(fp, out v2Candidates);
-
-                    var (chosenV2, conflictV2) = SelectCalibrationV2(fp, localRuntimeMs.Value, v2Candidates);
-                    if (conflictV2)
-                    {
-                        _logger.LogWarning("cleanyfin: conflicting v2 hub calibrations for {ItemId}; failing safe with no calibrated segments", itemId);
-                        return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
-                    }
-
-                    if (chosenV2 is not null)
-                    {
-                        var v2TargetFp = chosenV2.TargetFingerprint;
-                        var v2TargetPrefix = HashFingerprint(v2TargetFp)[..HashPrefixLength];
-                        List<ApiSegment>? v2TargetSegs = null;
-                        if (targetBuckets.TryGetValue(v2TargetPrefix, out var v2Bucket))
-                        {
-                            v2Bucket.TryGetValue(v2TargetFp, out v2TargetSegs);
-                        }
-
-                        var mapped = MapSegments(v2TargetSegs, chosenV2.Map, localRuntimeMs.Value);
-                        var resolvedMapped = ResolveCuratorPrecedence(mapped, item.RunTimeTicks, subscribedCurators, curatorsOnly);
-                        return MirrorAttempt.Terminal(Accept(itemId, resolvedMapped, item.RunTimeTicks, categories, type));
-                    }
+                    calV2Parsed = JsonSerializer.Deserialize<CalibrationV2HashPrefixResponse>(calV2Body, JsonOptions);
                 }
             }
 
+            CalibrationHashPrefixResponse? calParsed = null;
             var calUrl = $"{apiBase}/api/v1/calibrations/hash/{fpPrefix}";
-            using var calResp = await client.GetAsync(calUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
-            var calStatus = (int)calResp.StatusCode;
-            if (calResp.StatusCode == HttpStatusCode.NotFound)
+            using (var calResp = await client.GetAsync(calUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false))
             {
-                return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
+                var calStatus = (int)calResp.StatusCode;
+                if (calResp.StatusCode == HttpStatusCode.NotFound)
+                {
+                    // Older Hub without v1 calibrations.
+                }
+                else if (calStatus >= 400 && calStatus < 500)
+                {
+                    _logger.LogWarning("cleanyfin: hub {Hub} refused calibration lookup for {ItemId} with HTTP {Status}; not failing over", apiBase, itemId, calStatus);
+                    return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
+                }
+                else if (!calResp.IsSuccessStatusCode)
+                {
+                    return MirrorAttempt.RetryNext($"calibrations HTTP {calStatus}");
+                }
+                else
+                {
+                    var calBody = await ReadBoundedAsync(calResp.Content, MaxResponseBytes, cts.Token).ConfigureAwait(false);
+                    calParsed = JsonSerializer.Deserialize<CalibrationHashPrefixResponse>(calBody, JsonOptions);
+                }
             }
 
-            if (calStatus >= 400 && calStatus < 500)
+            var combinedPrefixes = new SortedSet<string>(StringComparer.Ordinal);
+            var v2Prefixes = CollectBucketTargetPrefixesV2(calV2Parsed?.ByFingerprint, fpPrefix, out bool v2FanoutExceeded);
+            foreach (var p in v2Prefixes)
             {
-                _logger.LogWarning("cleanyfin: hub {Hub} refused calibration lookup for {ItemId} with HTTP {Status}; not failing over", apiBase, itemId, calStatus);
-                return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
+                combinedPrefixes.Add(p);
             }
 
-            if (!calResp.IsSuccessStatusCode)
+            var v1Prefixes = CollectBucketTargetPrefixes(calParsed?.ByFingerprint, fpPrefix, out bool v1FanoutExceeded);
+            foreach (var p in v1Prefixes)
             {
-                return MirrorAttempt.RetryNext($"calibrations HTTP {calStatus}");
+                combinedPrefixes.Add(p);
             }
 
-            var calBody = await ReadBoundedAsync(calResp.Content, MaxResponseBytes, cts.Token).ConfigureAwait(false);
-            var calParsed = JsonSerializer.Deserialize<CalibrationHashPrefixResponse>(calBody, JsonOptions);
-
-            // Privacy (R08): collect every valid target prefix across ALL sources in the calibration bucket
-            // and fetch them in canonical sorted order BEFORE local source/runtime/conflict filtering, so the
-            // HTTP request sequence cannot reveal which source in the bucket this local file is.
-            var targetPrefixes = CollectBucketTargetPrefixes(calParsed?.ByFingerprint, fpPrefix, out bool fanoutExceeded);
-            if (fanoutExceeded)
+            if (v2FanoutExceeded || v1FanoutExceeded || combinedPrefixes.Count > MaxCalibrationBucketTargetPrefixes)
             {
                 _logger.LogWarning("cleanyfin: calibration bucket {Prefix} exceeded {Cap} target prefixes; failing safe", fpPrefix, MaxCalibrationBucketTargetPrefixes);
                 return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
             }
 
-            var v1FetchFailure = await FetchTargetBucketsAsync(
-                client, apiBase, itemId, curatorQuery, subscribedCurators, targetPrefixes, targetBuckets, cts.Token).ConfigureAwait(false);
-            if (v1FetchFailure is { } v1Fail)
+            var fetchFailure = await FetchTargetBucketsAsync(
+                client, apiBase, itemId, curatorQuery, subscribedCurators, combinedPrefixes.ToArray(), targetBuckets, cts.Token).ConfigureAwait(false);
+            if (fetchFailure is { } fail)
             {
-                return v1Fail;
+                return fail;
+            }
+
+            List<ApiCalibrationV2>? v2Candidates = null;
+            calV2Parsed?.ByFingerprint?.TryGetValue(fp, out v2Candidates);
+
+            var (chosenV2, conflictV2) = SelectCalibrationV2(fp, localRuntimeMs.Value, v2Candidates);
+            if (conflictV2)
+            {
+                _logger.LogWarning("cleanyfin: conflicting v2 hub calibrations for {ItemId}; failing safe with no calibrated segments", itemId);
+                return MirrorAttempt.Terminal(Array.Empty<MediaSegmentDto>());
+            }
+
+            if (chosenV2 is not null)
+            {
+                var v2TargetFp = chosenV2.TargetFingerprint;
+                var v2TargetPrefix = HashFingerprint(v2TargetFp)[..HashPrefixLength];
+                List<ApiSegment>? v2TargetSegs = null;
+                if (targetBuckets.TryGetValue(v2TargetPrefix, out var v2Bucket))
+                {
+                    v2Bucket.TryGetValue(v2TargetFp, out v2TargetSegs);
+                }
+
+                var validV2TargetSegs = FilterTargetSegmentsByDuration(v2TargetSegs, chosenV2.TargetDurationMs);
+                var mapped = MapSegments(validV2TargetSegs, chosenV2.Map, localRuntimeMs.Value);
+                var resolvedMapped = ResolveCuratorPrecedence(mapped, item.RunTimeTicks, subscribedCurators, curatorsOnly);
+                return MirrorAttempt.Terminal(Accept(itemId, resolvedMapped, item.RunTimeTicks, categories, type));
             }
 
             List<ApiCalibration>? candidates = null;
@@ -501,7 +501,8 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                 bucket.TryGetValue(targetFp, out targetSegs);
             }
 
-            var shifted = ShiftSegments(targetSegs, chosen.OffsetMs);
+            var validTargetSegs = FilterTargetSegmentsByDuration(targetSegs, chosen.TargetDurationMs);
+            var shifted = ShiftSegments(validTargetSegs, chosen.OffsetMs);
             var resolvedShifted = ResolveCuratorPrecedence(shifted, item.RunTimeTicks, subscribedCurators, curatorsOnly);
             return MirrorAttempt.Terminal(Accept(itemId, resolvedShifted, item.RunTimeTicks, categories, type));
         }
@@ -835,6 +836,26 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         return (chosen, false);
     }
 
+    /// <summary>Drops calibrated target segments whose recorded runtime is missing or disagrees with the calibration's target duration.</summary>
+    internal static IReadOnlyList<ApiSegment> FilterTargetSegmentsByDuration(IEnumerable<ApiSegment>? segments, long targetDurationMs)
+    {
+        if (segments is null || targetDurationMs <= 0)
+        {
+            return Array.Empty<ApiSegment>();
+        }
+
+        var result = new List<ApiSegment>();
+        foreach (var s in segments)
+        {
+            if (s is not null && s.DurationMs > 0 && Math.Abs(s.DurationMs - targetDurationMs) <= MaxLocalRuntimeMismatchMs)
+            {
+                result.Add(s);
+            }
+        }
+
+        return result;
+    }
+
     /// <summary>Shifts hub segments by <paramref name="offsetMs"/> without overflowing; downstream <see cref="Accept"/> enforces runtime and span caps.</summary>
     internal static IReadOnlyList<ApiSegment> ShiftSegments(IEnumerable<ApiSegment>? segments, long offsetMs)
     {
@@ -1064,18 +1085,23 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             return false;
         }
 
-        if (runtimeMs is { } rt)
-        {
-            if (requireDurationMatch && (s.DurationMs <= 0 || Math.Abs(s.DurationMs - rt) > MaxLocalRuntimeMismatchMs))
+            if (requireDurationMatch)
             {
-                return false;
+                if (s.DurationMs <= 0)
+                {
+                    return false;
+                }
+
+                if (runtimeMs is { } rtCheck && Math.Abs(s.DurationMs - rtCheck) > MaxLocalRuntimeMismatchMs)
+                {
+                    return false;
+                }
             }
 
-            if (s.EndMs > rt || spanMs * 100 > rt * MaxSpanRuntimePercent)
+            if (runtimeMs is { } rt && (s.EndMs > rt || spanMs * 100 > rt * MaxSpanRuntimePercent))
             {
                 return false;
             }
-        }
 
         return true;
     }
@@ -1214,17 +1240,22 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                 continue;
             }
 
-            if (runtimeMs is { } rt)
+            if (requireDurationMatch)
             {
-                if (requireDurationMatch && (s.DurationMs <= 0 || Math.Abs(s.DurationMs - rt) > MaxLocalRuntimeMismatchMs))
+                if (s.DurationMs <= 0)
                 {
                     continue;
                 }
 
-                if (s.EndMs > rt || spanMs * 100 > rt * MaxSpanRuntimePercent)
+                if (runtimeMs is { } rtCheck && Math.Abs(s.DurationMs - rtCheck) > MaxLocalRuntimeMismatchMs)
                 {
                     continue;
                 }
+            }
+
+            if (runtimeMs is { } rt && (s.EndMs > rt || spanMs * 100 > rt * MaxSpanRuntimePercent))
+            {
+                continue;
             }
 
             result.Add(new MediaSegmentDto

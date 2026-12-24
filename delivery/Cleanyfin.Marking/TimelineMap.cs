@@ -313,13 +313,16 @@ public sealed record TimelineMap(IReadOnlyList<TimelineInterval> Intervals, stri
         if (Intervals is { Count: 1 }
             && Intervals[0] is { } iv
             && iv.ScalePpm == ScaleUnityPpm
-            && iv.RefStartMs == 0
-            && iv.RefEndMs == targetDurationMs
             && Math.Abs(iv.OffsetMs) <= V1MaxOffsetMs
             && Math.Abs(sourceDurationMs - targetDurationMs) <= V1MaxDurationDeltaMs)
         {
-            offsetMs = iv.OffsetMs;
-            return true;
+            long fullStart = Math.Max(0, -iv.OffsetMs);
+            long fullEnd = Math.Min(targetDurationMs, sourceDurationMs - iv.OffsetMs);
+            if (iv.RefStartMs == fullStart && iv.RefEndMs == fullEnd)
+            {
+                offsetMs = iv.OffsetMs;
+                return true;
+            }
         }
 
         offsetMs = 0;

@@ -1354,7 +1354,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             catch (FormatException) { return Refuse("InvalidSubtitles", 422); }
 
             var localReport = ProfanityScanner.Scan(cues, minSeverity: 1, padMs: 0, durationMs: review.DurationMs);
-            var localStarts = localReport.Suggestions.Select(s => s.StartMs).ToArray();
+            var localSpans = localReport.Suggestions.Select(s => (s.StartMs, s.EndMs)).ToArray();
 
             if (httpClientFactory is null) return Refuse("UpstreamUnavailable", 502);
             using var client = httpClientFactory.CreateClient(NamedClient.Default);
@@ -1363,13 +1363,13 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             if (durations.Length != 1) return Refuse("TargetDurationUnknown", 422);
             long targetDurationMs = durations[0];
 
-            var refProfanityStarts = rows
+            var refProfanitySpans = rows
                 .Where(s => string.Equals(s.Category, "profanity", StringComparison.OrdinalIgnoreCase))
-                .Select(s => s.StartMs)
+                .Select(s => (s.StartMs, s.EndMs))
                 .ToArray();
-            if (refProfanityStarts.Length == 0) return Refuse("NoTargetProfanitySegments", 422);
+            if (refProfanitySpans.Length == 0) return Refuse("NoTargetProfanitySegments", 422);
 
-            var result = SubtitleAlignment.EstimateFromTimestamps(localStarts, refProfanityStarts, review.DurationMs, targetDurationMs);
+            var result = SubtitleAlignment.EstimateFromSpans(localSpans, refProfanitySpans, review.DurationMs, targetDurationMs);
             if (result is AlignmentResult.Refused refusal) return Refuse(refusal.Reason.ToString(), 422);
 
             var match = (AlignmentResult.Matched)result;
@@ -1428,10 +1428,10 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             var match = (AlignmentResult.Matched)result;
             var map = match.Map!;
             review.Remember(new HubFeedback.PreviewRecord(req.TargetFingerprint, null, match, map));
-            var protocol = map.Intervals.Count == 1
-                && map.Intervals[0].ScalePpm == TimelineMap.ScaleUnityPpm
+            var protocol = review.DurationMs > 0
+                && map.Intervals.Count == 1
+                && map.IsPureV1ConstantOffset(review.DurationMs, map.Intervals[0].RefEndMs, out long _)
                 && map.Intervals[0].RefStartMs == 0
-                && Math.Abs(map.Intervals[0].OffsetMs) <= TimelineMap.V1MaxOffsetMs
                 ? "v1"
                 : "v2";
             return Json(new JsonObject
@@ -1470,20 +1470,13 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             var durations = rows.Select(s => s.DurationMs).Distinct().ToArray();
             if (durations.Length != 1) return Refuse("TargetDurationUnknown", 409);
             long targetDurationMs = durations[0];
+            if (preview.TargetDurationMs is { } prevDur && prevDur != targetDurationMs)
+                return Refuse("PreviewRequired", 409);
             if (Math.Abs(targetDurationMs - review.DurationMs) > TimelineMap.MaxDurationDeltaMs)
                 return Refuse("SpeedOrCutMismatch", 422);
 
+            // Never widen a preview's verified interval bounds to [0, targetDurationMs]: doing so would extrapolate past unverified cuts.
             TimelineMap finalMap = preview.Map;
-            if (preview.TargetDurationMs is null && preview.Map.Intervals.Count == 1)
-            {
-                var iv = preview.Map.Intervals[0];
-                if (!TimelineMap.TryClampInterval(0, targetDurationMs, iv.ScalePpm, iv.OffsetMs, review.DurationMs, targetDurationMs, out long refStart, out long refEnd))
-                    return Refuse("SpeedOrCutMismatch", 422);
-                finalMap = new TimelineMap(
-                    [iv with { RefStartMs = refStart, RefEndMs = refEnd }],
-                    preview.Map.Method);
-            }
-
             if (!finalMap.Validate(review.DurationMs, targetDurationMs))
                 return Refuse("SpeedOrCutMismatch", 422);
 

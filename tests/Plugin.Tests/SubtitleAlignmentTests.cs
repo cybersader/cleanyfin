@@ -347,7 +347,8 @@ public sealed class HubFeedbackControllerTests : IDisposable
         Assert.Equal(24, math.RootElement.GetProperty("matchedCues").GetInt32());
         Assert.Equal(TimelineMap.ScaleUnityPpm, math.RootElement.GetProperty("scalePpm").GetInt32());
         Assert.Equal(TimelineMap.MethodSubtitleText, math.RootElement.GetProperty("method").GetString());
-        Assert.Equal("v1", math.RootElement.GetProperty("protocol").GetString());
+        // Anchor-bounded verified intervals never extrapolate past the first/last dialogue cue, so they submit via v2.
+        Assert.Equal("v2", math.RootElement.GetProperty("protocol").GetString());
         Assert.Equal(1, math.RootElement.GetProperty("intervals").GetArrayLength());
         Assert.Equal(9, math.RootElement.EnumerateObject().Count());
         var payload = new { targetFingerprint = Target, offsetMs = 12500, note = "private note" };
@@ -360,7 +361,7 @@ public sealed class HubFeedbackControllerTests : IDisposable
         Assert.Equal(2, _handler.Requests.Count);
         Assert.Equal(Lookup(Target), _handler.Requests[0].Uri.AbsoluteUri);
         var sent = _handler.Requests[1];
-        AssertSigned(sent, "/api/v1/calibrations", _user);
+        AssertSigned(sent, HubRequestSigning.CalibrationsV2Path, _user);
         using var doc = JsonDocument.Parse(sent.Body);
         var fields = doc.RootElement;
         Assert.Equal(7, fields.EnumerateObject().Count());
@@ -368,8 +369,9 @@ public sealed class HubFeedbackControllerTests : IDisposable
         Assert.Equal(Target, fields.GetProperty("targetFingerprint").GetString());
         Assert.Equal(Runtime, fields.GetProperty("sourceDurationMs").GetInt64());
         Assert.Equal(_targetDuration, fields.GetProperty("targetDurationMs").GetInt64());
-        Assert.Equal(12500, fields.GetProperty("offsetMs").GetInt64());
-        Assert.Equal(24, fields.GetProperty("anchorCount").GetInt32());
+        Assert.Equal(TimelineMap.MethodSubtitleText, fields.GetProperty("method").GetString());
+        Assert.Equal(12500, fields.GetProperty("intervals")[0].GetProperty("offsetMs").GetInt64());
+        Assert.Equal(24, fields.GetProperty("intervals")[0].GetProperty("anchorCount").GetInt32());
     }
 
     [Fact]
@@ -479,7 +481,8 @@ public sealed class HubFeedbackControllerTests : IDisposable
             Assert.Equal(10, root.GetProperty("matchedCues").GetInt32());
             Assert.Equal(11, root.GetProperty("mappedSegmentCount").GetInt32());
             Assert.Equal(0, root.GetProperty("withheldSegmentCount").GetInt32());
-            Assert.Equal("v1", root.GetProperty("protocol").GetString());
+            // Verified interval stays strictly bounded to matched spans (never extrapolates past unverified cuts) -> v2.
+            Assert.Equal("v2", root.GetProperty("protocol").GetString());
         }
 
         // 2. Bound target enforcement: trying to submit this preview for TargetB is refused 409 PreviewRequired!
@@ -487,12 +490,23 @@ public sealed class HubFeedbackControllerTests : IDisposable
         Assert.Equal(409, wrongTarget.Status);
         Assert.Contains("PreviewRequired", wrongTarget.Body);
 
-        // 3. Submitting for Target succeeds and routes pure constant full-film shift to v1 /api/v1/calibrations!
+        // 2b. Changed target runtime after preview is refused 409 PreviewRequired!
+        var savedRows = _customTargetRows;
+        var savedTargetDur = _targetDuration;
+        _customTargetRows = null;
+        _targetDuration = savedTargetDur + 15_000;
+        var changedDur = await Call("calibrate", new { targetFingerprint = Target, offsetMs = 5_000L });
+        Assert.Equal(409, changedDur.Status);
+        Assert.Contains("PreviewRequired", changedDur.Body);
+        _targetDuration = savedTargetDur;
+        _customTargetRows = savedRows;
+
+        // 3. Submitting for Target succeeds and submits the verified anchor-bounded interval to v2 /api/v1/calibrations/v2!
         _postStatus = HttpStatusCode.Created;
-        var v1Submit = await Call("calibrate", new { targetFingerprint = Target, offsetMs = 5_000L });
-        Assert.Equal((200, "{\"hubStatus\":201}"), v1Submit);
-        var v1Post = _handler.Requests.Last();
-        AssertSigned(v1Post, "/api/v1/calibrations", _user);
+        var v2Submit = await Call("calibrate", new { targetFingerprint = Target, offsetMs = 5_000L });
+        Assert.Equal((200, "{\"hubStatus\":201}"), v2Submit);
+        var v2Post = _handler.Requests.Last();
+        AssertSigned(v2Post, HubRequestSigning.CalibrationsV2Path, _user);
     }
 
     [Fact]
@@ -566,8 +580,9 @@ public sealed class HubFeedbackControllerTests : IDisposable
         for (int i = 0; i < refProfStarts.Length; i++)
         {
             long s = TimelineMap.FloorMap(refProfStarts[i], 959_041, 0);
+            long e = TimelineMap.CeilMap(refProfStarts[i] + 1_200, 959_041, 0);
             string Stamp(long ms) => TimeSpan.FromMilliseconds(ms).ToString(@"hh\:mm\:ss\,fff");
-            palSrt.AppendLine($"{i + 1}\n{Stamp(s)} --> {Stamp(s + 1200)}\nThat is complete bullshit!\n");
+            palSrt.AppendLine($"{i + 1}\n{Stamp(s)} --> {Stamp(e)}\nThat is complete bullshit!\n");
         }
         File.WriteAllText(_track, palSrt.ToString());
 
