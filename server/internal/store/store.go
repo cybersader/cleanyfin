@@ -279,6 +279,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.migrateCalibrations(ctx); err != nil {
 		return err
 	}
+	if _, err := s.db.ExecContext(ctx, calibrationV2Schema); err != nil {
+		return fmt.Errorf("migrate v2 calibrations: %w", err)
+	}
 	if err := s.migrateCurators(ctx); err != nil {
 		return err
 	}

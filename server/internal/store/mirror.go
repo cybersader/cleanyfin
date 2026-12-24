@@ -52,21 +52,24 @@ var (
 
 // MirrorMeta records the last completed atomic mirror sync.
 type MirrorMeta struct {
-	SourceURL            string `json:"sourceUrl"`
-	SyncedAtUnix         int64  `json:"syncedAtUnix"`
-	SegmentCount         int    `json:"segmentCount"`
-	EmptyConfirmed       bool   `json:"emptyConfirmed,omitempty"`
-	titlesEmptyConfirmed bool
+	SourceURL                    string `json:"sourceUrl"`
+	SyncedAtUnix                 int64  `json:"syncedAtUnix"`
+	SegmentCount                 int    `json:"segmentCount"`
+	EmptyConfirmed               bool   `json:"emptyConfirmed,omitempty"`
+	titlesEmptyConfirmed         bool
+	calibrationsV2EmptyConfirmed bool
 }
 
 // MirrorReplaceOptions control safety guards on ReplaceMirrorSegments.
 type MirrorReplaceOptions struct {
-	TakedownsApplied     bool // the upstream explicitly reports removals on an empty published dump
-	EmptyConfirmed       bool // the upstream explicitly confirms an empty published dump (takedown, hide, or unapprove)
-	TitlesEmptyConfirmed bool // confirmation applies only to the published title dump
-	PreserveTitles       bool // upstream omitted /api/v1/releases/title/dump (404); keep existing titles while syncing other tables
-	Force                bool // allow overwriting an existing non-mirror database
-	AllowEmpty           bool // allow replacing a non-empty mirror with 0 segments
+	TakedownsApplied             bool // the upstream explicitly reports removals on an empty published dump
+	EmptyConfirmed               bool // the upstream explicitly confirms an empty published dump (takedown, hide, or unapprove)
+	TitlesEmptyConfirmed         bool // confirmation applies only to the published title dump
+	PreserveTitles               bool // upstream omitted /api/v1/releases/title/dump (404); keep existing titles while syncing other tables
+	CalibrationsV2EmptyConfirmed bool // applies only to the published v2 calibration dump
+	PreserveCalibrationsV2       bool // an older upstream returned 404 on page one
+	Force                        bool // allow overwriting an existing non-mirror database
+	AllowEmpty                   bool // allow replacing a non-empty mirror with 0 segments
 }
 
 // ValidateMirrorSegment enforces the same structural, taxonomy, span-bound, and
@@ -136,11 +139,12 @@ func (s *Store) ReplaceMirrorFull(
 }
 
 type MirrorData struct {
-	Segments      []Segment
-	Calibrations  []Calibration
-	Curators      []CuratorProfile
-	Endorsements  []CuratorEndorsement
-	ReleaseTitles []ReleaseTitle
+	Segments       []Segment
+	Calibrations   []Calibration
+	CalibrationsV2 []CalibrationV2
+	Curators       []CuratorProfile
+	Endorsements   []CuratorEndorsement
+	ReleaseTitles  []ReleaseTitle
 }
 
 // ReplaceMirrorData validates the complete snapshot before swapping all tables
@@ -148,6 +152,19 @@ type MirrorData struct {
 func (s *Store) ReplaceMirrorData(ctx context.Context, sourceURL string, data MirrorData, opts MirrorReplaceOptions) error {
 	segs, cals, titles := data.Segments, data.Calibrations, data.ReleaseTitles
 	curators, endorsements := data.Curators, data.Endorsements
+	seenV2 := make(map[string]struct{}, len(data.CalibrationsV2))
+	for _, c := range data.CalibrationsV2 {
+		if err := ValidateCalibrationV2(c); err != nil {
+			return err
+		}
+		if !ValidSegmentID(c.ID) || c.SubmitterID == "" || c.Status != StatusApproved {
+			return fmt.Errorf("%w: expected a published v2 calibration with id and submitterId", ErrInvalidCalibration)
+		}
+		if _, dup := seenV2[c.ID]; dup {
+			return fmt.Errorf("%w: duplicate v2 calibration id %q", ErrInvalidCalibration, c.ID)
+		}
+		seenV2[c.ID] = struct{}{}
+	}
 	seenTitles := make(map[string]struct{}, len(titles))
 	for _, rt := range titles {
 		if err := ValidateReleaseTitle(rt); err != nil {
@@ -239,8 +256,8 @@ func (s *Store) ReplaceMirrorData(ctx context.Context, sourceURL string, data Mi
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM curator_profile`).Scan(&existingCurs); err != nil {
 		return err
 	}
-	var existingTitles bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM release_title)`).Scan(&existingTitles); err != nil {
+	var existingTitles, existingV2 bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM release_title), EXISTS(SELECT 1 FROM calibration_v2)`).Scan(&existingTitles, &existingV2); err != nil {
 		return err
 	}
 	if hasMirrorMeta == 0 && !opts.Force {
@@ -250,7 +267,7 @@ func (s *Store) ReplaceMirrorData(ctx context.Context, sourceURL string, data Mi
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM submitter`).Scan(&existingSubmitters); err != nil {
 			return err
 		}
-		if existingSegs > 0 || existingVotes > 0 || existingSubmitters > 0 || existingCals > 0 || existingCurs > 0 || existingTitles {
+		if existingSegs > 0 || existingVotes > 0 || existingSubmitters > 0 || existingCals > 0 || existingCurs > 0 || existingTitles || existingV2 {
 			return ErrNotAMirrorDB
 		}
 	}
@@ -259,8 +276,10 @@ func (s *Store) ReplaceMirrorData(ctx context.Context, sourceURL string, data Mi
 	// and a confirmation for one dump must never clear another.
 	emptySegments := len(segs) == 0 && existingSegs > 0
 	emptyTitles := !opts.PreserveTitles && len(titles) == 0 && existingTitles
+	emptyV2 := !opts.PreserveCalibrationsV2 && len(data.CalibrationsV2) == 0 && existingV2
 	upstreamEmpty := opts.TakedownsApplied || opts.EmptyConfirmed
-	if hasMirrorMeta != 0 && ((emptySegments && upstreamEmpty) || (emptyTitles && opts.TitlesEmptyConfirmed)) {
+	if hasMirrorMeta != 0 && ((emptySegments && upstreamEmpty) || (emptyTitles && opts.TitlesEmptyConfirmed) ||
+		(emptyV2 && opts.CalibrationsV2EmptyConfirmed)) {
 		var previous string
 		if err := tx.QueryRowContext(ctx, `SELECT value FROM mirror_meta WHERE key='source_url'`).Scan(&previous); err != nil {
 			return err
@@ -268,9 +287,10 @@ func (s *Store) ReplaceMirrorData(ctx context.Context, sourceURL string, data Mi
 		if previous == sourceURL {
 			emptySegments = emptySegments && !upstreamEmpty
 			emptyTitles = emptyTitles && !opts.TitlesEmptyConfirmed
+			emptyV2 = emptyV2 && !opts.CalibrationsV2EmptyConfirmed
 		}
 	}
-	if !opts.AllowEmpty && (emptySegments || emptyTitles || (len(cals) == 0 && existingCals > 0) || (len(curators) == 0 && existingCurs > 0)) {
+	if !opts.AllowEmpty && (emptySegments || emptyTitles || emptyV2 || (len(cals) == 0 && existingCals > 0) || (len(curators) == 0 && existingCurs > 0)) {
 		return ErrEmptyMirrorSync
 	}
 
@@ -297,6 +317,27 @@ func (s *Store) ReplaceMirrorData(ctx context.Context, sourceURL string, data Mi
 			for _, rt := range titles {
 				if _, err := tstmt.ExecContext(ctx, rt.ID, rt.Fingerprint, rt.Scheme, rt.ExternalID,
 					rt.DurationMs, rt.SubmitterID, rt.Status, rt.CreatedAt); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if !opts.PreserveCalibrationsV2 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM calibration_v2`); err != nil {
+			return err
+		}
+		if len(data.CalibrationsV2) > 0 {
+			stmt, err := tx.PrepareContext(ctx, insertCalibrationV2)
+			if err != nil {
+				return err
+			}
+			defer stmt.Close()
+			for _, c := range data.CalibrationsV2 {
+				canonical, err := c.canonicalIntervals()
+				if err != nil {
+					return err
+				}
+				if _, err := stmt.ExecContext(ctx, c.insertArgs(canonical)...); err != nil {
 					return err
 				}
 			}
@@ -397,7 +438,12 @@ func (s *Store) ReplaceMirrorData(ctx context.Context, sourceURL string, data Mi
 	if !opts.PreserveTitles && len(titles) == 0 && (opts.AllowEmpty || opts.TitlesEmptyConfirmed) {
 		titlesEmptyFlag = "1"
 	}
+	v2EmptyFlag := "0"
+	if !opts.PreserveCalibrationsV2 && len(data.CalibrationsV2) == 0 && (opts.AllowEmpty || opts.CalibrationsV2EmptyConfirmed) {
+		v2EmptyFlag = "1"
+	}
 	meta := [][2]string{
+		{"calibrations_v2_empty_confirmed", v2EmptyFlag},
 		{"titles_empty_confirmed", titlesEmptyFlag},
 		{"source_url", sourceURL},
 		{"synced_at_unix", strconv.FormatInt(now, 10)},
@@ -430,7 +476,7 @@ func (s *Store) CheckMirrorTarget(ctx context.Context) error {
 	if hasMirrorMeta > 0 {
 		return nil
 	}
-	for _, table := range []string{"segment", "vote", "submitter", "calibration", "curator_profile", "release_title"} {
+	for _, table := range []string{"segment", "vote", "submitter", "calibration", "calibration_v2", "curator_profile", "release_title"} {
 		var n int
 		if err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&n); err != nil {
 			return err
@@ -469,11 +515,12 @@ func (s *Store) MirrorInfo(ctx context.Context) (MirrorMeta, error) {
 	synced, _ := strconv.ParseInt(vals["synced_at_unix"], 10, 64)
 	count, _ := strconv.Atoi(vals["segment_count"])
 	return MirrorMeta{
-		SourceURL:            vals["source_url"],
-		SyncedAtUnix:         synced,
-		SegmentCount:         count,
-		EmptyConfirmed:       vals["empty_confirmed"] == "1",
-		titlesEmptyConfirmed: vals["titles_empty_confirmed"] == "1",
+		SourceURL:                    vals["source_url"],
+		SyncedAtUnix:                 synced,
+		SegmentCount:                 count,
+		EmptyConfirmed:               vals["empty_confirmed"] == "1",
+		titlesEmptyConfirmed:         vals["titles_empty_confirmed"] == "1",
+		calibrationsV2EmptyConfirmed: vals["calibrations_v2_empty_confirmed"] == "1",
 	}, nil
 }
 
@@ -491,6 +538,20 @@ func (s *Store) EmptyReleaseTitlesConfirmed(ctx context.Context) (bool, error) {
 	return confirmed, err
 }
 
+// EmptyCalibrationsV2Confirmed distinguishes a withdrawal of the last
+// approved map from a new database or a missing upstream endpoint.
+func (s *Store) EmptyCalibrationsV2Confirmed(ctx context.Context) (bool, error) {
+	if meta, err := s.MirrorInfo(ctx); err == nil {
+		return meta.calibrationsV2EmptyConfirmed, nil
+	} else if !errors.Is(err, ErrNotFound) {
+		return false, err
+	}
+	var confirmed bool
+	err := s.readDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM moderation_log
+		WHERE target_kind='calibration_v2' AND from_value='approved')`).Scan(&confirmed)
+	return confirmed, err
+}
+
 // EmptyDumpConfirmed reports whether a 0-row published dump is intentionally
 // empty (due to takedowns, moderation transitions such as hiding or returning
 // segments to pending, or an upstream mirror that already confirmed an empty
@@ -503,7 +564,7 @@ func (s *Store) EmptyDumpConfirmed(ctx context.Context) (bool, error) {
 	}
 	var confirmed bool
 	err := s.readDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM takedown)
-		OR EXISTS(SELECT 1 FROM moderation_log WHERE target_kind != 'release_title')
+		OR EXISTS(SELECT 1 FROM moderation_log WHERE target_kind NOT IN ('release_title','calibration_v2'))
 		OR EXISTS(SELECT 1 FROM segment)`).Scan(&confirmed)
 	return confirmed, err
 }

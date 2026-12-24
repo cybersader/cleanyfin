@@ -47,13 +47,14 @@ type Options struct {
 
 // Result summarizes a completed atomic mirror sync.
 type Result struct {
-	SourceURL     string
-	Segments      int
-	Calibrations  int
-	ReleaseTitles int
-	Curators      int
-	Endorsements  int
-	Pages         int
+	SourceURL      string
+	Segments       int
+	Calibrations   int
+	CalibrationsV2 int
+	ReleaseTitles  int
+	Curators       int
+	Endorsements   int
+	Pages          int
 }
 
 type dumpPage struct {
@@ -183,25 +184,32 @@ func Sync(ctx context.Context, st *store.Store, opts Options) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("release titles: %w", err)
 	}
+	v2, v2Empty, preserveV2, err := fetchCalibrationsV2(ctx, client, baseURL, limit, maxPages)
+	if err != nil {
+		return Result{}, fmt.Errorf("v2 calibrations: %w", err)
+	}
 	data := store.MirrorData{
-		Segments: all, Calibrations: cals, Curators: curators, Endorsements: endorsements, ReleaseTitles: titles,
+		CalibrationsV2: v2,
+		Segments:       all, Calibrations: cals, Curators: curators, Endorsements: endorsements, ReleaseTitles: titles,
 	}
 	replaceOpts := store.MirrorReplaceOptions{
 		Force: opts.Force, AllowEmpty: opts.AllowEmpty, TakedownsApplied: removed, EmptyConfirmed: removed,
 		TitlesEmptyConfirmed: titlesEmpty, PreserveTitles: preserveTitles,
+		CalibrationsV2EmptyConfirmed: v2Empty, PreserveCalibrationsV2: preserveV2,
 	}
 	if err := st.ReplaceMirrorData(ctx, baseURL, data, replaceOpts); err != nil {
 		return Result{}, fmt.Errorf("commit: %w", err)
 	}
 
 	return Result{
-		SourceURL:     baseURL,
-		Segments:      len(all),
-		Calibrations:  len(cals),
-		ReleaseTitles: len(titles),
-		Curators:      len(curators),
-		Endorsements:  len(endorsements),
-		Pages:         pages,
+		SourceURL:      baseURL,
+		Segments:       len(all),
+		Calibrations:   len(cals),
+		CalibrationsV2: len(v2),
+		ReleaseTitles:  len(titles),
+		Curators:       len(curators),
+		Endorsements:   len(endorsements),
+		Pages:          pages,
 	}, nil
 }
 
@@ -276,15 +284,51 @@ func fetchAllDumpPages(ctx context.Context, client *http.Client, baseURL string,
 	}
 }
 
+type publishedDumpPage struct {
+	Count          *int   `json:"count"`
+	Limit          int    `json:"limit"`
+	NextCursor     string `json:"nextCursor"`
+	EmptyConfirmed bool   `json:"emptyConfirmed"`
+}
+
 func fetchReleaseTitles(ctx context.Context, client *http.Client, baseURL string, limit, maxPages int) ([]store.ReleaseTitle, bool, bool, error) {
-	var all []store.ReleaseTitle
+	decode := func(body []byte) (publishedDumpPage, []store.ReleaseTitle, error) {
+		var page struct {
+			publishedDumpPage
+			Rows []store.ReleaseTitle `json:"releaseTitles"`
+		}
+		err := json.Unmarshal(body, &page)
+		return page.publishedDumpPage, page.Rows, err
+	}
+	return fetchPublishedDump(ctx, client, baseURL+"/api/v1/releases/title/dump", limit, maxPages, decode,
+		func(row store.ReleaseTitle) string { return row.ID })
+}
+
+func fetchCalibrationsV2(ctx context.Context, client *http.Client, baseURL string, limit, maxPages int) ([]store.CalibrationV2, bool, bool, error) {
+	decode := func(body []byte) (publishedDumpPage, []store.CalibrationV2, error) {
+		var page struct {
+			publishedDumpPage
+			Rows []store.CalibrationV2 `json:"calibrations"`
+		}
+		err := json.Unmarshal(body, &page)
+		return page.publishedDumpPage, page.Rows, err
+	}
+	return fetchPublishedDump(ctx, client, baseURL+"/api/v1/calibrations/v2/dump", limit, maxPages, decode,
+		func(row store.CalibrationV2) string { return row.ID })
+}
+
+// Optional published dumps share pagination and rollback rules. Only a 404 on
+// page one preserves local rows. A missing later page invalidates the snapshot.
+func fetchPublishedDump[T any](ctx context.Context, client *http.Client, endpoint string, limit, maxPages int,
+	decode func([]byte) (publishedDumpPage, []T, error), rowID func(T) string,
+) (all []T, emptyConfirmed, preserve bool, err error) {
 	cursor := ""
 	for n := 1; n <= maxPages; n++ {
 		q := url.Values{"publishedOnly": {"true"}, "limit": {fmt.Sprint(limit)}}
 		if cursor != "" {
 			q.Set("cursor", cursor)
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v1/releases/title/dump?"+q.Encode(), nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+q.Encode(), nil)
 		if err != nil {
 			return nil, false, false, err
 		}
@@ -300,41 +344,36 @@ func fetchReleaseTitles(ctx context.Context, client *http.Client, baseURL string
 		if len(body) > MaxPageBytes {
 			return nil, false, false, fmt.Errorf("page %d exceeded %d byte limit", n, MaxPageBytes)
 		}
-		// An older or rolled-back hub can omit this endpoint; preserve existing local titles so segment sync never freezes.
+		// An older or rolled-back hub can omit this endpoint; preserve existing local rows so segment sync never freezes.
 		if n == 1 && resp.StatusCode == http.StatusNotFound {
 			return nil, false, true, nil
 		}
 		if resp.StatusCode != http.StatusOK {
 			return nil, false, false, fmt.Errorf("page %d: upstream returned HTTP %d", n, resp.StatusCode)
 		}
-		var page struct {
-			Count          *int                 `json:"count"`
-			Limit          int                  `json:"limit"`
-			Titles         []store.ReleaseTitle `json:"releaseTitles"`
-			NextCursor     string               `json:"nextCursor"`
-			EmptyConfirmed bool                 `json:"emptyConfirmed"`
-		}
-		if err := json.Unmarshal(body, &page); err != nil {
+		page, rows, err := decode(body)
+		if err != nil {
 			return nil, false, false, fmt.Errorf("page %d decode: %w", n, err)
 		}
-		if page.Count == nil || page.Titles == nil || *page.Count != len(page.Titles) || page.Limit < 1 || *page.Count > min(limit, page.Limit) {
-			return nil, false, false, fmt.Errorf("page %d: invalid release title dump page", n)
+		if page.Count == nil || rows == nil || *page.Count != len(rows) || page.Limit < 1 || *page.Count > min(limit, page.Limit) {
+			return nil, false, false, fmt.Errorf("page %d: invalid published dump page", n)
 		}
-		if len(all)+len(page.Titles) > MaxItems {
-			return nil, false, false, fmt.Errorf("page %d: exceeded maximum mirror title count (%d)", n, MaxItems)
+		if len(all)+len(rows) > MaxItems {
+			return nil, false, false, fmt.Errorf("page %d: exceeded maximum mirror row count (%d)", n, MaxItems)
 		}
-		for _, rt := range page.Titles {
-			if rt.ID <= cursor {
-				return nil, false, false, fmt.Errorf("page %d: release title ids must increase", n)
+		for _, row := range rows {
+			id := rowID(row)
+			if id <= cursor {
+				return nil, false, false, fmt.Errorf("page %d: row ids must increase", n)
 			}
-			cursor = rt.ID
-			all = append(all, rt)
+			cursor = id
+			all = append(all, row)
 		}
 		if page.NextCursor == "" {
 			return all, n == 1 && len(all) == 0 && page.EmptyConfirmed, false, nil
 		}
-		if len(page.Titles) == 0 || page.NextCursor != cursor || !store.ValidSegmentID(cursor) {
-			return nil, false, false, fmt.Errorf("page %d: invalid release title cursor", n)
+		if len(rows) == 0 || page.NextCursor != cursor || !store.ValidSegmentID(cursor) {
+			return nil, false, false, fmt.Errorf("page %d: invalid published dump cursor", n)
 		}
 	}
 	return nil, false, false, fmt.Errorf("exceeded max-pages (%d)", maxPages)
