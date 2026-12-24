@@ -1,5 +1,7 @@
 # Sound at a cut: can kept audio be exact?
 
+> **Historical measurements, qualified 2026-12-24.** The dated desktop-mpv results below are preserved with their original fixtures and limits. Exactness at one cut position does not establish general admission; read [the later common-format measurements](../common-formats-2026-11-24/01-common-formats.md) and [boundary sweep](../common-formats-2026-11-24/02-boundary-sweep.md). Historical delivery R22–R27 in [the preserved delivery and marking-governance register](../../../.claude/41-QUESTIONS-RESOLVED.md) refine full-tier and test-tier admission separately from [public product decisions](../../../docs/src/content/docs/project/decisions.md). Current code and verified evidence determine eligibility; no Android, TV, or HDMI claim follows from these desktop results.
+
 **2026-11-22 · lab research, desktop mpv only.** Question from the owner: if kept sound at a cut can be made exact, find out how. "Exact" here means identical to decoding the uninterrupted original and then deleting exactly the marked samples.
 
 ## Answer

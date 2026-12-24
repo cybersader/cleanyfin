@@ -1,6 +1,6 @@
 # Research Sources
 
-> Curated primary/authoritative sources behind the locked decisions. Real content, not a pointer stub. Full per-finding citations live in the six deep-dives under [`../knowledge-base/01-working/`](../knowledge-base/01-working/); this is the shortlist worth keeping one click away. Gathered in the 2026-07-21 research fan-out.
+> This is a dated bibliography gathered on 2026-07-21. It preserves research sources without claiming their findings describe current implementation. Full per-finding citations remain in [the working research corpus](../knowledge-base/01-working/), whose studies have their own scopes and limits. Owner intent is controlled by [the public product decisions](../docs/src/content/docs/project/decisions.md); code and verified artifacts establish status. Use [the orientation index](00-INDEX.md) for maintained docs, the sole unfinished-work list, and preserved historical records.
 
 ## Legal foundation (the metadata-only keystone — R01)
 
@@ -14,7 +14,7 @@
 
 - **[SponsorBlockServer (GitHub)](https://github.com/ajayyy/SponsorBlockServer)** — the exact stack analogy: TS/Node, Postgres *or* SQLite, AGPL-3.0 code + CC BY-NC-SA data, Docker.
 - **[SponsorBlock API Docs (wiki)](https://wiki.sponsor.ajay.app/w/API_Docs)** — segment fields, actionTypes (skip/mute/full/poi), submit/vote endpoints, `videoDuration` staleness detection, 429/409 handling.
-- **[SponsorBlock K-Anonymity (wiki)](https://github.com/ajayyy/SponsorBlock/wiki/K-Anonymity)** — hash-prefix queries so the server never learns which title you're watching.
+- **[SponsorBlock K-Anonymity (wiki)](https://github.com/ajayyy/SponsorBlock/wiki/K-Anonymity)** — hash-prefix lookup reduces query specificity and disclosure, but sparse buckets and dictionary linkage can still identify a title; it guarantees neither a minimum anonymity set nor title secrecy.
 - **[SponsorBlock database dumps](https://sponsor.ajay.app/database)** + **[sb-mirror](https://github.com/sylv/sb-mirror)** — the public-dump + incremental-mirror pattern = cleanyfin's v1 "federation."
 
 ## Jellyfin integration (R02, R07)

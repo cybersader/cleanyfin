@@ -1,78 +1,75 @@
 ---
 title: Open Questions
-description: The genuinely-unresolved calls a maintainer must still make, each with a research-backed current lean.
+description: Genuinely unresolved architectural, legal, and operational calls, plus a quick index of earlier questions that have since been decided.
 sidebar:
   order: 5
 ---
 
-:::caution[Owner sequencing decision — 2026-10-08]
-The first-release target is dependable cooperative filtering on explicitly supported clients. Genuine server-side enforcement/bypass resistance remains a **longer-term roadmap objective**, not a first-release prerequisite or an abandoned goal. Its threat model, media-access controls, implementation and feasibility remain open; metadata filtering alone does not enforce playback.
-
-The July snapshot below is historical where it conflicts with the [current roadmap](/cleanyfin/project/roadmap/). Its earlier claims that enforcement was resolved and the data license was the only gate are superseded: R15 records the license selection, while playback and recovery still require validation.
+:::note[Where decisions live]
+Settled architectural and product decisions (`R01` through `R17`) are recorded in [Decisions (resolved)](/cleanyfin/project/decisions/), and current delivery progress lives in [Roadmap](/cleanyfin/project/roadmap/). This page tracks only the genuinely open calls that still need an owner decision, legal review, or operational proof, followed by a short reference index of earlier questions that are now resolved.
 :::
 
-> 🌳 **Live here** — this is real content, not a pointer stub. These are the genuinely-unresolved calls gating real code, synthesized from every deep-dive's "Open Questions" plus the two feasibility spikes in [Roadmap](/cleanyfin/project/roadmap/). Settled decisions live in [Decisions (resolved)](/cleanyfin/project/decisions/) (R01–R12); when one of these locks, move it there and update FOCUS.md + PROJECT_CONTEXT.md in the same session.
->
-> Snapshot date: 2026-07-21. Each item carries a **current lean** — a research-backed default, not a commitment.
+## Open architectural, product, and launch questions
 
-## Blocking (decide before writing production code / seeding data)
+### Q3 (R13 longer-term track) — Server-side enforcement and bypass resistance
+Owner sequencing (2026-10-08, [R13](/cleanyfin/project/decisions/)) settled cooperative filtering on supported clients as the first-release target while retaining genuine server-side enforcement and deliberate-bypass resistance on the longer-term roadmap.
+- **What stays open:** Defining the formal threat and authorization boundary (alternate clients, downloads, file shares, and original-media routes), achieving clean playback seam verification across Dolby/MKV/MP4 layouts on real TV hardware, documenting failure and recovery rules, and confirming applicable legal boundaries before claiming enforcement. Metadata filtering or remote commands alone are never represented as unbypassable enforcement, and no enforceability against a server administrator or someone controlling the media is claimed.
+- *Sources:* [Spike A](/cleanyfin/research/spike-a-enforcement/), [Upkeep Ledger](/cleanyfin/project/upkeep-ledger/).
 
-### Q2 — DATA license: CC0/CC-BY vs. CC-BY-NC-SA — **decide before seeding**
-The single most time-sensitive call. It is effectively **irreversible** for a crowdsourced DB and it **conflicts with seed data**: MCF and SponsorBlock both publish under **CC BY-NC-SA 4.0**, so importing their data to solve cold-start (R11) would force the whole dataset share-alike + non-commercial.
-- **Lean:** CC0 (or CC BY 4.0) for the timestamp/label *facts* — maximally reusable, federation-friendly, matches the "free and DMCA-safe" ethos and avoids NC/share-alike friction across nodes. **But** that means we likely *cannot* ingest CC-BY-NC-SA seed data — pick the license first, then decide what we're allowed to seed from. Confirm NC-vs-not deliberately. (Code license lean: **AGPL-3.0**, like SponsorBlock.)
-- *Sources:* [legal-and-ip-landscape](/cleanyfin/research/legal/), [prior-art-and-oss-competitors](/cleanyfin/research/prior-art-oss/), [federation-architecture](/cleanyfin/research/federation/) Open Qs.
+### R16 boundary — Local audio decoding beyond the 15-second review preview
+[R16](/cleanyfin/project/decisions/) provisionally allows the existing bounded 15-second unstored local FFmpeg review audio preview (`GET /Cleanyfin/marking/items/{itemId}/audio-preview`) while under household testing, without relaxing R01's external metadata-only and no-fixed-copy rules.
+- **What stays open:** Whether broader strictly local audio decoding (such as word-boundary tightening or local acoustic alignment) is worth adding after real-world dogfooding of the 15-second preview, and what explicit owner guardrails should govern it.
 
-### Q3 — Enforcement spike: does the plugin enforce per-profile server-side? (**Spike A**)
-Media Segments are global per library item; there may be no server-side hook that forces a kid's client to honor the filter. This determines whether the plugin is the **enforcement point** or just a settings/EDL/segment *provider*.
-- **Sequencing settled; enforcement design open:** cooperative filtering on supported clients is the first-release target, not merely a fallback. Retain server-side enforcement as a separately gated longer-term track. Before claiming it, define the threat/authorization boundary and test original-media routes, alternate clients, downloads/file shares, compatibility, operating cost and failure/recovery behavior, with applicable legal review. Neither a metadata proxy nor remote commands alone makes playback unbypassable; no protection against a server administrator or someone controlling the media is implied.
-- *Sources:* [tech-stack-and-devops](/cleanyfin/research/tech-stack/), [jellyfin-integration-mechanics](/cleanyfin/research/jellyfin/) Open Qs.
+### Q6 — Severity ordinal ladder vs. optional boolean sub-tags
+Cleanyfin ships the 9-category ordinal severity ladder (`0`–`3`, R05) so households can configure profiles with 9 sliders rather than 80 toggles.
+- **What stays open:** Whether to add optional boolean sub-tags per segment (for example profanity sub-flags such as mild, strong, sexual, blasphemy, or discriminatory) for households that want finer distinctions without breaking the default slider UX.
+- *Sources:* [tagging-taxonomy-and-data-model](/cleanyfin/research/taxonomy/).
 
-### Q4 — Exact 10.11+ segment write API (**Spike B**)
-The Media Segments API was absorbed into Intro Skipper. The companion PWA needs the current create/delete route + payload.
-- **Lean:** Inspect Intro Skipper's 10.11 source and the OpenAPI spec at api.jellyfin.org directly; assume a POST taking `ItemId, Type, StartTicks, EndTicks (, StreamIndex)` requiring an admin/API token. Confirm before building the PWA write path.
-- *Sources:* [jellyfin-integration-mechanics](/cleanyfin/research/jellyfin/) Open Qs.
+### Q7 — Cross-cut verification limits
+`main` ships exact OpenSubtitles moviehash lookup, Private Movie Catalog candidate discovery (`GET /api/v1/catalog`), v1 fixed-offset and v2 affine/piecewise calibrations, and zero-second-SRT auto-align, all gated on exact duration checks and human review (R04).
+- **What stays open:** Whether any automated cross-cut verification beyond human-confirmed calibrations is safe for genuinely re-edited cuts (theatrical vs. extended vs. TV edits), where silently applying the wrong cut's timings would break household trust. Until proven safe, distinct cuts remain distinct releases and uncertain bindings fail closed.
+- *Sources:* [tagging-taxonomy-and-data-model](/cleanyfin/research/taxonomy/), [federation-architecture](/cleanyfin/research/federation/).
 
-## Structural (shape the architecture; decide before/at skeleton)
+### Q8 — Jellyfin and "-fin" trademark and naming check
+"Cleanyfin" builds on the Jellyfin ecosystem and the community "-fin" naming convention.
+- **Current lean:** Proactively email `team@jellyfin.org` for an official FLOSS naming acknowledgment before wider public promotion or community Hub launch; otherwise rely on Jellyfin's general third-party allowance.
+- *Sources:* [legal-and-ip-landscape](/cleanyfin/research/legal/).
 
-### Q1 — Primary server language: Go vs. .NET vs. Node/TS
-- **Lean: Go** — best single-static-binary/deploy + resilience story (embeds the PWA via `embed.FS`), honoring "super-easy self-host." Cost: a 3rd language alongside the C# plugin and JS PWA. If team fluency is decisively C#, **.NET** is the defensible one-language fallback (self-contained single-file publish, heavier artifacts). Node/TS matches SponsorBlock but ships a runtime + node_modules per deploy. **Pending the team-fluency call.**
-- *Sources:* [tech-stack-and-devops](/cleanyfin/research/tech-stack/) Open Qs.
+### S8 — Lightweight ClearPlay post-2015 patent freedom-to-operate check
+ClearPlay's foundational patents have expired, leaving narrower post-2015 patents (`US9762963`, `US10313744`, `US11750887`).
+- **Current lean:** Run a focused, low-cost freedom-to-operate review before any funded promotion, donations, or large-scale public campaign.
+- *Sources:* [legal-and-ip-landscape](/cleanyfin/research/legal/).
 
-### Q5 — Overload Jellyfin's segment-type enum vs. carry an external taxonomy
-Jellyfin's `MediaSegmentType` enum is a fixed 6 values (Intro/Outro/Recap/Preview/Commercial/Annotation) — no content-filter categories.
-- **Lean: external + translate at emit.** Carry cleanyfin's rich 9-category taxonomy in the federated DB; map to the nearest Jellyfin type (e.g. Annotation/Commercial) only at provider emit time, so the crowdsourced model isn't crippled by a 6-value enum. Track upstream request #3396 for a dedicated filter type + mute action.
-- *Sources:* [jellyfin-integration-mechanics](/cleanyfin/research/jellyfin/), [prior-art-and-oss-competitors](/cleanyfin/research/prior-art-oss/) Open Qs.
+### S10 — Cross-border legal guidance
+The U.S. Family Movie Act (17 U.S.C. §110(11)) has no direct statutory equivalent in the EU or UK.
+- **Current lean:** Keep Hub and mirror nodes independently operated so no single operator aggregates global liability, and publish clear per-jurisdiction operator guidance before public Hub launch.
+- *Sources:* [legal-and-ip-landscape](/cleanyfin/research/legal/).
 
-### Q7 — How to identify distinct CUTS safely (theatrical/extended/director's/TV edit)
-Auto-matching the wrong cut silently mis-times filters — a trust-breaker for a family-safety tool.
-- **Lean:** Explicit `release` rows per cut, matched primarily by **runtime bucket (±2s) + optional chapter fingerprint**, on top of moviehash + duration (R04). When match confidence is low, **fail safe** — prompt the user to confirm the cut rather than silently applying possibly-wrong timings. Rely on votes/confidence to surface bad matches, not automated frame-fingerprinting in v1.
-- *Sources:* [tagging-taxonomy-and-data-model](/cleanyfin/research/taxonomy/), [prior-art-and-oss-competitors](/cleanyfin/research/prior-art-oss/), [federation-architecture](/cleanyfin/research/federation/) Open Qs.
+### Public Hub operations — DMCA §512 agent, key governance, and recovery cadence
+Before operating a public community Hub (as opposed to private household or small-group self-hosting), several operational policies still need owner sign-off:
+- **DMCA §512 agent setup:** Registering a designated DMCA agent and publishing a clear takedown intake path backed by the shipped permanent takedown endpoint (`POST /api/v1/takedowns`).
+- **Key rotation, revocation, and trust reset:** Operational runbook for rotating compromised `CLEANYFIN_MODERATOR_KEYS`, revoking or retiring a curator handle, and handling legacy-key transitions.
+- **Backup verification and recovery targets:** Defining an off-device restore cadence and recovery-point target around `hubctl backup` (SQLite online WAL snapshots plus coordinated keys/config) and setting a sustainable weekly maintainer budget.
 
-## Product / values (decide before public launch)
+---
 
-### Q6 — Severity: single ordinal (0–3) vs. independent sub-flags
-VidAngel uses independent sub-filters; ClearPlay uses an ordinal ladder.
-- **Lean:** Ordinal **0–3 per category** for the default one-slider UX, **plus** optional boolean sub-tags per segment for advanced filtering (e.g. profanity `{mild, strong, sexual, blasphemy, discriminatory}`). ClearPlay simplicity by default, VidAngel granularity when needed — without two conflicting models. Blasphemy-as-flag-vs-severity remains a genuine modeling debate.
-- *Sources:* [tagging-taxonomy-and-data-model](/cleanyfin/research/taxonomy/) Open Qs.
+## Resolved questions (historical reference)
 
-### Q8 — Jellyfin / "-fin" trademark & naming check
-"cleanyfin" leans on the Jellyfin brand and the community "-fin" suffix convention.
-- **Lean:** Proactively email **team@jellyfin.org** for a FLOSS naming/branding blessing — the policy invites it, and official-ecosystem status is worth far more than the effort, ideally *before* the name is embedded in installs and manifests. Otherwise rely on the general third-party allowance.
-- *Sources:* [legal-and-ip-landscape](/cleanyfin/research/legal/) Open Qs.
+These earlier design questions from the July 2026 planning snapshot have been decided and implemented:
 
-## Secondary leans (noted, low-urgency)
+| # | Question | Resolution | Where documented |
+|---|---|---|---|
+| **Q1** | Primary server language (Go vs. .NET vs. Node/TS) | **Go** (single static binary with `go:embed` Web UI and pure-Go `modernc.org/sqlite`). | [Architecture](/cleanyfin/design/architecture/) |
+| **Q2** | Dataset and code licenses | **CC0-1.0** for the dataset (`DATA-LICENSE`) and **AGPL-3.0-or-later** for code (`LICENSE`); CC BY-NC-SA sources are never ingested into the CC0 corpus. | [R15](/cleanyfin/project/decisions/) |
+| **Q4** | Jellyfin 10.11+ segment write API | Core Jellyfin has no segment write endpoint; Cleanyfin hosts its own authenticated plugin routes (`POST /Cleanyfin/Segments`, `/Cleanyfin/marking/*`) backed by per-user Ed25519 Hub writes (`cleanyfin-request-v1`). | [R14](/cleanyfin/project/decisions/), [Spike B](/cleanyfin/research/spike-b-segment-write-api/) |
+| **Q5** | Overload Jellyfin's enum vs. external taxonomy | Carry Cleanyfin's 9-category taxonomy in Cleanyfin's own stores and translate at emit time (default `Commercial` on Jellyfin; per-viewer filtering via `MediaSegmentsActionFilter`). | [R05](/cleanyfin/project/decisions/), [Data Model](/cleanyfin/design/data-model/) |
+| **S1** | Do read-only mirrors accept upstream submissions? | No. Mirrors remain read-only (`CLEANYFIN_READ_ONLY=true`) and sync atomically from upstream; writes stay pinned to the primary Hub, and curators can also distribute deterministic Ed25519-signed Git bundles via `hubctl`. | [R03](/cleanyfin/project/decisions/), [Contribution Workflows](/cleanyfin/design/contribution-workflows/) |
+| **S2** | Account-free abuse and publication controls | Ed25519-signed writes, mandatory moderator approval (pending rows never served publicly by default), verified-voter takedown quorum (`CLEANYFIN_HIDE_QUORUM`), per-IP/per-key rate limits, permanent takedowns, and optional `CLEANYFIN_SUBMISSION_POLICY=verified`. | [R08](/cleanyfin/project/decisions/), [Contribution Workflows](/cleanyfin/design/contribution-workflows/) |
+| **S3** | Backup mechanism for SQLite | Online consistent snapshots via `hubctl backup` (preserving WAL state; never raw-copying an active DB file), with optional Litestream replication for off-box durability. | [Architecture](/cleanyfin/design/architecture/) |
+| **S4** | Supported Jellyfin ABI targets | Both **Jellyfin `10.11` (`net9.0`)** and **Jellyfin `12.4` (`net10.0`)** build, pass CI, and publish in the automated release catalog. | [Upkeep Ledger](/cleanyfin/project/upkeep-ledger/) |
+| **S5** | Marking UI architecture | Built-in zero-dependency plugin pages on Jellyfin's own origin (`/cleanyfin`, `/cleanyfin/review`, `/cleanyfin/profiles`), embedded Go Hub Web UI at `/`, and optional standalone Vite + TypeScript `pwa/`. | [Architecture](/cleanyfin/design/architecture/) |
+| **S6** | Auto-mute aggressiveness for subtitle scans | Whole-cue suggestion-only scan with SDH and homograph guardrails; humans review and tighten boundaries in `/cleanyfin/review` before publishing. | [R10](/cleanyfin/project/decisions/), [Contribution Workflows](/cleanyfin/design/contribution-workflows/) |
+| **S7** | DRM-protected commercial streams | Permanently out of scope; Cleanyfin operates strictly on user-owned Jellyfin library media. | [R01](/cleanyfin/project/decisions/), [Vision](/cleanyfin/vision/vision/) |
+| **S9** | Player-specific exports vs. writable library mount | Serve segments via Jellyfin's API by default and offer on-demand `.mcf` (1.1.0) and Kodi/mpv `.edl` downloads from Review and the Hub Web UI without requiring a writable media mount. | [R11](/cleanyfin/project/decisions/), [Data Model](/cleanyfin/design/data-model/) |
 
-| # | Question | Current lean |
-|---|---|---|
-| S1 | Do read-only mirrors ever accept upstream submissions? | v1 mirrors stay read-only; contributions go to the hub. Upstream-via-signed-Git-bundles is the federation-upgrade phase (R03/R07), not now. |
-| S2 | Sybil/rate-limit defense depth (account-free identity)? | IP rate limits + vote-score auto-hide + shadowbans for v1 (SponsorBlock's proven set). Reserve proof-of-work / curator-weighting for if abuse actually appears. |
-| S3 | Litestream in the default compose, or opt-in? | Opt-in. Default = SQLite file on a volume + nightly local `.backup` cron; Litestream documented as the one-step off-box upgrade. |
-| S4 | Minimum Jellyfin ABI — net8.0 (10.10) or net9.0 (10.11)? | Primary = current stable 10.11.x / net9.0; add a 10.10.x/net8.0 manifest entry only on demand. |
-| S5 | PWA framework — SvelteKit vs. htmx/Alpine vs. React? | SvelteKit (adapter-static) for a real app UI, or htmx if the marking flow stays simple. Both static-export into the Go binary. |
-| S6 | Auto-mute aggressiveness — whole-cue vs. word-level? | Whole-cue for `auto_suggested` (safe, over-mutes); human reviewers tighten to word-level on confirmation (R10). |
-| S7 | Do we ever touch DRM-protected commercial streams? | No — user-owned Jellyfin library files only. Filtering commercial streams pulls in §1201/TOS risk and breaks R01's clean scope. |
-| S8 | Lightweight FTO review of ClearPlay's post-2015 patents? | Get a cheap targeted look at US9762963 / US10313744 / US11750887 before any funded promotion or donations; foundational patents are expired. |
-| S9 | EDL written next to media vs. served via API/sidecar? | Serve edit-decisions via the segment API by default; generate `.edl` on demand only for opt-in Kodi/mpv users, avoiding a hard writeable-library dependency. |
-| S10 | Cross-border liability where no Family Movie Act equivalent (EU/UK)? | Ship per-jurisdiction docs; keep nodes independently operated so no single entity aggregates global liability. |
-
-See also: [Trade-offs](/cleanyfin/project/tradeoffs/) (accepted tensions), [Roadmap](/cleanyfin/project/roadmap/) (spike exit criteria), [Contribution Workflows](/cleanyfin/design/contribution-workflows/).
+See also: [Trade-offs](/cleanyfin/project/tradeoffs/) (accepted tensions) and [Contribution Workflows](/cleanyfin/design/contribution-workflows/).

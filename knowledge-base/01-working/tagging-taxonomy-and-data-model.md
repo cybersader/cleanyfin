@@ -1,5 +1,7 @@
 # Content Tagging Taxonomy, Segment Data Model & Profile/Bypass UX
 
+> **Source snapshot, researched 2026-07-21; qualified 2026-12-24.** The historical body below is preserved unchanged. Its proposed native `Action` and `StreamIndex` fields are absent from shipped `MediaSegmentDto`, as corrected by [Spike B](spike-b-segment-write-api.md); Cleanyfin stores richer metadata separately. Schema sketches, matching tiers, and bypass workflows here are proposals rather than a current contract. Use [the maintained data model](../../docs/src/content/docs/design/data-model.md), current code, and verified artifacts for implementation status. [Public product decisions](../../docs/src/content/docs/project/decisions.md) control intent, including R17's deprioritization of routine per-movie unlock requests.
+
 > Deep-dive from the 2026-07-21 research fan-out (workflow `cleanyfin-research`, opus, web-sourced). Lightly formatted raw findings — promote/condense into `.claude/` stubs as decisions lock. Confidence + sources preserved.
 
 ## TL;DR

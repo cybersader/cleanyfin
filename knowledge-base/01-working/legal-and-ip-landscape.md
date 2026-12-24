@@ -1,5 +1,7 @@
 # Legal & Intellectual-Property Landscape
 
+> **Source snapshot, researched 2026-07-21; qualified 2026-12-24.** The historical legal study below is preserved unchanged; it is research, not legal, patent, trademark, or import clearance. [Public product R15](../../docs/src/content/docs/project/decisions.md) locked AGPL-3.0-or-later for code and CC0-1.0 for datasets, superseding the study's open license choices. Read that record for current owner intent, including the provisional local-only review audio preview in public product R16, and [the maintained legal explanation](../../docs/src/content/docs/research/legal.md) for project guidance. Do not infer permission to import incompatible third-party datasets from format interoperability.
+
 > Deep-dive from the 2026-07-21 research fan-out (workflow `cleanyfin-research`, opus, web-sourced). Lightly formatted raw findings — promote/condense into `.claude/` stubs as decisions lock. Confidence + sources preserved.
 
 ## TL;DR

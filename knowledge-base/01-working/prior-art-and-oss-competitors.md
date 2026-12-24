@@ -1,5 +1,7 @@
 # Prior Art & Existing Open-Source Competitors
 
+> **Source snapshot, researched 2026-07-21; qualified 2026-12-24.** The historical body below is preserved unchanged. Repository counts, competitor capabilities, client support, and recommended gaps describe the July study rather than today's ecosystem or Cleanyfin implementation. Use [the maintained prior-art overview](../../docs/src/content/docs/project/prior-art.md) and [existing-work comparison](../../docs/src/content/docs/project/existing-work.md). [Public product decisions](../../docs/src/content/docs/project/decisions.md), including R13 and R15, control scope and licensing; code and verified artifacts establish implementation status. Format interoperability grants no dataset import rights or legal clearance.
+
 > Deep-dive from the 2026-07-21 research fan-out (workflow `cleanyfin-research`, opus, web-sourced). Lightly formatted raw findings — promote/condense into `.claude/` stubs as decisions lock. Confidence + sources preserved.
 
 ## TL;DR

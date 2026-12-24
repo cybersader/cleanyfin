@@ -1,7 +1,6 @@
 # Security policy
 
-Cleanyfin decides what a household sees and hears, so a flaw that lets filtered content play, leaks what a household
-watches, or lets someone change another household's filters is a security problem, even when nothing crashes.
+Report flaws that expose household activity, let someone change another viewer's rules or defeat a server-side access check. Native skips and live muting depend on cooperative players, so a missed skip or mute alone is not evidence of a security defect.
 
 ## Reporting a vulnerability
 
@@ -42,14 +41,15 @@ In scope, on the `main` branch and the most recent release:
 
 - **Jellyfin plugin** (`plugin/`): the segment provider and its controllers, household marking endpoints and pages,
   filtered playback (auth-range, shelves, pointer files), and the private trees it keeps under Jellyfin's plugin
-  configurations folder.
-- **Hub server** (`server/`): the segment API, voting, the federation dump, and its storage.
+  configurations folder. Report cross-account leaks in profile settings, native segment responses or mute spans, and any way to retrieve a local review audio preview without signing in, having marking permission and being allowed to see that item. The preview is limited to 15 seconds and must never be stored or sent to a Hub.
+- **Android TV companion** (`tv-companion/`): Quick Connect, token storage, accessibility key handling and overlays, phone handoff, exact device targeting for live muting, and recovery of app-owned mutes after a crash. Report a session that can control a different TV or override someone else's mute.
+- **Hub server** (`server/`): signed submissions, voting, moderator authorization, takedowns, the private moderation log, public dumps, mirror sync validation, read-only enforcement and storage. Catalog downloads are public. Report unexpected transmission of household library IDs during local matching. Explicit title links, shared marks and calibrations disclose exact release identifiers.
 - **Delivery and marking libraries** (`delivery/`): plan resolution, strict document readers, the household marking
   service, its stores and hash-chained audit log, and the marking CLI.
 - **PWA** (`pwa/`): the standalone marking app, its token handling and the data it submits.
 - Container and CI configuration in this repository (`docker-compose.yml`, `server/Dockerfile`, `.github/workflows/`).
 
-Examples of what we want to hear about: bypassing a viewer's filter or a household's review gate; reading or changing
+Examples of what we want to hear about: changing a viewer's profile without authorization or bypassing a household's review gate; reading or changing
 another user's captures, marks or policy; hiding or forging hub segments or votes at scale; leaking which titles a
 household owns or watches beyond what the documentation states; path traversal or symlink escapes from the plugin's
 private trees; audit records that claim something that did not happen; and injection or cross-site issues on pages the
@@ -62,7 +62,7 @@ These are outside the threat model and are not treated as vulnerabilities on the
 - **A malicious Jellyfin administrator or anyone who controls the server's disk.** The household audit log makes
   accidents and casual edits evident; it is not protection against the person who owns the machine.
 - **Viewers deliberately defeating filtering on a device they control**, for example by playing the file outside
-  Jellyfin or with an unsupported client. Filtering is a household tool, not DRM.
+  Jellyfin, ignoring native segments or turning off client-side muting. This does not excuse an authorization failure in the plugin.
 - **Accuracy of community segment data.** Wrong or missing segments are data quality issues; report them as ordinary
   issues. A way to corrupt data *at scale* or without credentials is in scope.
 - **Vulnerabilities in Jellyfin, .NET, Go, browsers or other upstream software**, unless Cleanyfin uses them in an

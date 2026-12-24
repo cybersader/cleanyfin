@@ -1,185 +1,131 @@
 ---
 title: Data Model — The Keystone
-description: Current fingerprint-only schema and proposed verified asset-to-timeline portability; calibration and household policy remain unimplemented.
+description: The shipped 11-table Go Hub SQLite schema, 5-character k-anonymity lookups, v1/v2 calibrations, wire JSON, and export boundaries.
 sidebar:
   order: 3
 ---
 
-:::caution[Correction (2026-07-21, Spike B)]
-The *shipped* Jellyfin `MediaSegmentDto` carries only `Id, ItemId, Type, StartTicks, EndTicks` — **no `Action`, `StreamIndex`, or `Comment`** (those were in the design proposal, not the release). cleanyfin's rich fields (severity, action, category, votes, provenance) live entirely in cleanyfin's own DB; when emitting to Jellyfin we set only `Type` + tick span, and the current provider emits Unknown while discarding action/category. Metadata proxies cannot execute actions; Web v10.11.11 defaults Unknown to None. Native Action.Mute/Skip fields and generic Kodi/mpv EDL equivalence are rejected. Correction date: 2026-10-08; reviewed proposal (repository file: `knowledge-base/01-working/long-term-architecture-2026-10-07/04-architecture-proposal.md`) remains PROPOSED. The research file is not a published docs-site route.
+> Cleanyfin's data model is the translation layer that keeps timestamps portable across rips while storing rich filtering metadata outside Jellyfin's coarse native enum. Primitives are defined in [Concepts](/cleanyfin/design/concepts/); decisions live in [Decisions (R04–R09, R14–R17)](/cleanyfin/project/decisions/).
+
+:::note[Jellyfin `MediaSegmentDto` boundary (R14)]
+Jellyfin's shipped `MediaSegmentDto` carries only `Id`, `ItemId`, `Type`, `StartTicks`, and `EndTicks` (there is no `Action`, `StreamIndex`, or `Comment` field). Cleanyfin stores all rich metadata (category, severity, action, votes, verified tallies, curator endorsements, and calibration transforms) in its own Go Hub SQLite database and local household plugin stores. When emitting native skips to Jellyfin, the plugin maps eligible `skip` segments to the configured `MediaSegmentType` (default `Commercial`, configurable in plugin settings) and filters them per signed-in viewer via `MediaSegmentsActionFilter`. `mute` actions are never silently converted into skips; they are served separately on `/Cleanyfin/marking/items/{itemId}/mutes` for live Web and experimental TV muting, or exported to `.edl` / `.mcf`.
 :::
 
-> Substantive content (not a thin pointer). This is cleanyfin's differentiator — the "translation layer" that makes a crowdsourced timestamp portable across everyone's different rips. Distilled from [taxonomy & data model](/cleanyfin/research/taxonomy/) and [federation architecture](/cleanyfin/research/federation/). Primitives are defined in [Concepts](/cleanyfin/design/concepts/); this file gives the concrete schema. Decisions: R04–R06, R08, R09.
+## Canonical units and release keying (R04)
 
-## Overview — what this covers
+Times are stored **once, canonically, as integer milliseconds** relative to a release (`startMs`, `endMs`, `durationMs`), with checked bounds (`0 <= startMs < endMs <= durationMs`, maximum span 10 minutes and 20% of runtime). They are converted to Jellyfin ticks (`ms * 10000`) or EDL float seconds (`ms / 1000.0`) only at the export boundary.
 
-**PROPOSED portability goal:** reuse annotations only after an explicitly verified asset-to-timeline binding, not automatically across arbitrary copies/cuts. The three-layer model and offset diagram below are historical sketches, not implemented calibration:
+Every release is identified by a **content fingerprint**, never by a local file path:
 
-1. **`title`** — the abstract work (TMDB/IMDb id, name, year). Metadata only.
-2. **`release`** — one specific encode/cut of that title, identified by a content **fingerprint**. Segments are keyed here.
-3. **local file** — the household's actual copy, resolved to a `release` plus a per-file **calibration offset**. This layer lives on the client, not in the shared DB.
+- **Primary fingerprint:** OpenSubtitles moviehash (`osh:<16 lowercase hex>`, computed from file size plus the first and last 64 KiB) paired with exact `durationMs`.
+- **Fallback fingerprint:** `jf:<ItemId>` only when local file bytes cannot be read.
+- **k-Anonymity lookups (R08):** Plugin lookups against `GET /api/v1/segments/hash/{prefix}`, `GET /api/v1/calibrations/hash/{prefix}`, and `GET /api/v1/calibrations/v2/hash/{prefix}` send only the first **5 hex characters** (`HashPrefixLength = 5`) of `SHA-256(fingerprint)` and filter exact matches locally.
+- **Zero-query Private Movie Catalog:** Candidate discovery across different rips downloads the full public catalog from `GET /api/v1/catalog` (with `ETag` / `If-None-Match` caching and zero query parameters) and matches TMDB/IMDb/title metadata strictly locally inside Jellyfin.
 
-Times are stored **once, canonically, as integer milliseconds** and translated to Jellyfin ticks or EDL seconds only at the export boundary — with proposed checked bounds/conversion; integer storage alone proves neither arithmetic nor mapping correctness.
+## Cross-rip calibration (v1 fixed offset and v2 affine/piecewise)
 
-## How It Works — release keying + 3-tier calibration (R04)
-
-```
- shared DB (release-relative ms)          client / plugin (per-file)
- ┌───────────────────────────┐            ┌────────────────────────────────┐
- │ segment.start_ms = 723000 │            │ local file → fingerprint match │
- │ keyed to release #R        │──fetch──▶ │ resolve to release #R          │
- └───────────────────────────┘            │ + calibration_offset_ms = −480 │
-                                          │ effective = 723000 − 480       │
-                                          │           = 722520 ms          │
-                                          └──────────────┬─────────────────┘
-                                                         ▼  convert at export
-                          Jellyfin ticks = ms × 10000  |  EDL = ms / 1000.0 (float sec)
-```
-
-**Historical calibration hypotheses (R04), not solved matching — correction 2026-10-08:**
-
-Runtime/duration/hash only locate candidates, not equivalent cuts. Offsets require distributed anchors, drift tested rate mapping, and edits bounded piecewise mapping. No guessed over-filtering or extrapolation; uncertain bindings require refusal or explicitly authorized unfiltered playback. All tiers below remain PROPOSED/UNVERIFIED.
-
-| Tier | Method | Cost | When it runs |
-|---|---|---|---|
-| 1 | **Candidate lookup only** — title/runtime/hash cannot verify the right timeline | unmeasured | explicit binding validation required |
-| 2 | **User offset** — one adjustable `calibration_offset_ms` slider per file | trivial | when tier-1 is close but shifted a few seconds |
-| 3 | **Chromaprint audio anchor** (opt-in v2) — fingerprint a short region near a known segment, locate it locally, derive the offset automatically | adds fpcalc/FFmpeg dep | opt-in accelerator only |
-
-**Fail-safe on low confidence (R04):** if fingerprint + duration don't confidently resolve to a release, cleanyfin surfaces *"no verified data for this exact file"* and prefers over-filtering or a confirmation prompt over silently applying possibly-wrong timings. A missed mute in a family-safety tool is a trust-breaker. Note tiers 1–2 only correct a **fixed** offset; progressive drift (23.976 vs 25 fps PAL) needs ffsubsync-style alignment, out of scope for v1.
-
-## Historical normalized SQL sketch — PROPOSED, not current schema or an approved migration
-
-Published defaults/global vote precedence are not accepted safety contracts; UUID is not a content digest. Proposed publication requires explicit authority acceptance. Curation binds origin/annotation ID, reviewed content revision/digest and timeline-binding revision. Mutation preserves historical decisions but re-evaluates applicability; local-copy behavior after deletion/reappearance remains owner-controlled.
-
-```sql
--- The abstract work. Metadata only, never media.
-CREATE TABLE title (
-  id            INTEGER PRIMARY KEY,
-  tmdb_id       TEXT,                 -- external ids, either may be null
-  imdb_id       TEXT,
-  name          TEXT NOT NULL,
-  year          INTEGER,
-  season        INTEGER,              -- null for movies
-  episode       INTEGER
-);
-
--- One specific encode/cut. Segments key to THIS, not to a file path.
-CREATE TABLE release (
-  id            INTEGER PRIMARY KEY,
-  title_id      INTEGER NOT NULL REFERENCES title(id),
-  moviehash     TEXT,                 -- OpenSubtitles OSHash (filesize + first/last 64KB)
-  runtime_ms    INTEGER NOT NULL,     -- exact duration; secondary match key + staleness signal
-  cut_label     TEXT,                 -- 'theatrical' | 'extended' | 'tv_edit' | ...
-  container     TEXT,
-  chapter_count INTEGER,
-  UNIQUE (title_id, moviehash, runtime_ms)
-);
-
--- THE segment: a tagged in/out span. SponsorBlock-shaped, Jellyfin-compatible.
-CREATE TABLE segment (
-  uuid          TEXT PRIMARY KEY,               -- stable, content-addressable (sign-ready, R07-fed)
-  release_id    INTEGER NOT NULL REFERENCES release(id),
-  start_ms      INTEGER NOT NULL,               -- release-relative, canonical unit
-  end_ms        INTEGER NOT NULL,
-  category      TEXT NOT NULL,                  -- fixed-9 enum (R05)
-  severity      INTEGER NOT NULL DEFAULT 1,     -- 0..3 ordinal ladder
-  action        TEXT NOT NULL DEFAULT 'skip',   -- mute|skip|mark  (blur|crop reserved -> skip)
-  tags          TEXT,                           -- free-form long-tail, JSON array
-  submitter_id  TEXT NOT NULL,                  -- pseudonymous hashed id (R08)
-  curator_id    INTEGER REFERENCES curator(id), -- null = community-submitted
-  votes         INTEGER NOT NULL DEFAULT 0,
-  status        TEXT NOT NULL DEFAULT 'published', -- auto_suggested|published|hidden
-  locked        INTEGER NOT NULL DEFAULT 0,     -- curator lock wins over unlocked (R09)
-  src_duration_ms INTEGER,                      -- duration at submit time (staleness check)
-  created_at    INTEGER NOT NULL,
-  CHECK (severity BETWEEN 0 AND 3),
-  CHECK (end_ms > start_ms)
-);
-
--- One vote per (segment, submitter). Score <= -2 auto-hides (R08).
-CREATE TABLE vote (
-  segment_uuid  TEXT NOT NULL REFERENCES segment(uuid),
-  submitter_id  TEXT NOT NULL,
-  value         INTEGER NOT NULL,     -- +1 up / -1 down
-  created_at    INTEGER NOT NULL,
-  PRIMARY KEY (segment_uuid, submitter_id)
-);
-
--- Subscribable trust circle (R09). Precedence: curator-locked > community-voted > unmoderated.
-CREATE TABLE curator (
-  id            INTEGER PRIMARY KEY,
-  handle        TEXT UNIQUE NOT NULL,
-  pubkey        TEXT,                 -- optional: signs dump bundles for Git-federation upgrade
-  blessed       INTEGER NOT NULL DEFAULT 0
-);
-
--- A household viewing profile = per-category max severity + optional action override.
-CREATE TABLE filter_profile (
-  id            INTEGER PRIMARY KEY,
-  jellyfin_user TEXT,                 -- map 1:1 onto a Jellyfin user where possible
-  parent_id     INTEGER REFERENCES filter_profile(id),  -- inheritance; child only MORE strict
-  rules_json    TEXT NOT NULL         -- {category: {max_severity, action_override}}
-);
-
-CREATE INDEX idx_segment_release ON segment(release_id, status);
-CREATE INDEX idx_release_match   ON release(title_id, runtime_ms);
+```text
+  Go Hub (release-relative ms)               Jellyfin Plugin (per local file)
+  +------------------------------+           +------------------------------------------+
+  | segment.startMs = 723000     |           | local file -> osh:<16 hex> + durationMs  |
+  | keyed to target fingerprint  |--fetch--> | exact match? use directly                |
+  +------------------------------+           | else opt-in v2 affine/piecewise or v1    |
+                                             | offset calibration (exact runtime check) |
+                                             +--------------------+---------------------+
+                                                                  |
+                                                                  v  per-viewer profile filter
+                          Jellyfin skip ticks (ms * 10000) | Live /mutes (ms) | .edl / .mcf
 ```
 
-## Implementation status (2026-07-23)
+- **v1 calibrations (`calibration`):** Store an approved fixed millisecond offset (`offsetMs`) between `source_fingerprint` and `target_fingerprint`, verified against both durations and anchor count.
+- **v2 calibrations (`calibration_v2`):** Support both **affine** mappings (constant shift plus frame-rate drift such as 23.976 fps vs. 25 fps PAL speedup) and **piecewise** mappings (multiple verified anchor points across a film), generated locally via two-subtitle comparison or zero-second-SRT auto-align against a Private Movie Catalog candidate.
+- **Fail-safe policy:** Uncertain or unapproved calibrations are never applied silently. If no exact match or verified approved calibration exists, Cleanyfin returns no community segments for that copy rather than guessing.
 
-The SQL above is the *target* normalized model. What ships on `main` after Phase 3 slices 1–4 is a deliberately flattened subset:
+## Shipped Go Hub SQLite schema (`main`)
 
-- **Live — real moviehash (`osh:`).** The fingerprint is the OpenSubtitles **moviehash** the plugin computes per file (`osh:` + filesize/first+last-64 KiB; `jf:<ItemId>` fallback when the bytes can't be read), replacing the earlier `jf:ItemId` placeholder (R04). The PWA resolves the *same* fingerprint via the plugin's `GET /Cleanyfin/Fingerprint`.
-- **IMPLEMENTED prefix lookup:** 4–16 hex chars of SHA-256(fingerprint), returning full matching fingerprints; no anonymity set or exact-title secrecy is guaranteed. Provider uses exact lookup.
-- **Live but flattened.** Segments live in a single `segment` table keyed **directly on the `fingerprint` string** (plus a `vote` table) — not yet split into `title`/`release`. `duration_ms` is carried inline on the segment instead of via a `release` FK.
-- **IMPLEMENTED dump:** visible-only records, not raw votes/hidden state or a private backup. Importer, replication, private overlays and curator/profile resolver are unimplemented.
-- **Publication:** pending rows are public in exact/prefix/dump reads when non-hidden with votes > -2; claimed submitter strings are unauthenticated.
-- **PROPOSED:** asset/timeline binding, revision-bound curation, private policy and checked `0 <= start < end <= verified duration`. Unknown duration is unresolved; current lookup checks fingerprint only.
+The Go Hub (`server/internal/store`) runs pure-Go SQLite (`modernc.org/sqlite`) in WAL mode with one serialized writer and a concurrent `query_only=on` read pool across **11 tables**:
 
-## Historical normalized JSON example — PROPOSED, not wire reality
+| Table | Purpose |
+| --- | --- |
+| `segment` | Crowdsourced spans keyed by `fingerprint` (`id`, `fingerprint`, `duration_ms`, `start_ms`, `end_ms`, `category`, `severity`, `action`, `submitter_id`, `votes`, `status`, `created_at`). New rows land `pending` and are never served publicly by default until a moderator sets `approved`. |
+| `vote` | One signed vote (`+1` or `-1`) per `(segment_id, submitter_id)`. Votes are informational and count toward verified-voter takedown quorum (`CLEANYFIN_HIDE_QUORUM`); naive score thresholds never auto-hide segments. |
+| `submitter` | Signing key trust levels (`ed25519:<32 hex>` -> `banned`, `new`, `verified`, or `moderator` synced from `CLEANYFIN_MODERATOR_KEYS`). |
+| `moderation_log` | Append-only audit log of every segment, calibration, release, title, trust, and takedown action (`GET /api/v1/moderation/log`). |
+| `calibration` | Version 1 fixed-offset release calibrations (`source_fingerprint`, `target_fingerprint`, `offset_ms`, durations, anchor count, approval status). |
+| `calibration_v2` | Version 2 affine and piecewise release calibrations with model parameters, verified anchors, exact duration metadata, and moderator approval status. |
+| `release_title` | Opt-in signed public title metadata (TMDB/IMDb IDs, title, year) linked to release fingerprints to power the ETag-cached Private Movie Catalog (`GET /api/v1/catalog`). |
+| `curator_profile` | Verified curator handles, display names, bios, and signing key bindings (`GET /api/v1/curators`). |
+| `curator_endorsement` | Per-curator endorsements and lock flags on approved segments (`R09`). |
+| `takedown` | Permanent DMCA and emergency takedown records (`POST /api/v1/takedowns`) that hide matching entries and reject re-submissions with HTTP `451`. |
+| `mirror_meta` | Read-only mirror sync metadata and safety markers preventing a mirror sync from overwriting a writable Hub database. |
 
-Current segment fields: `id`, `fingerprint`, `durationMs`, `startMs`, `endMs`, `category`, `severity`, `action`, `submitterId`, `votes`, `status`, `createdAt`. Span/duration units are milliseconds; `createdAt` is Unix seconds (`store.go:26–38,139–144`). Exact reads wrap `fingerprint`/`segments`; dump wraps `generatedAtUnix`/`count`/`segments`. The normalized example is not an API payload or consent record.
+All Hub writes require Ed25519 request signatures (`cleanyfin-request-v1`). Households also maintain their own private local JSONL marking store (`cleanyfin-marking-v1/`), edition verification cache (`cleanyfin-editions-v1/`), and per-viewer profile store (`/cleanyfin/profiles`) inside Jellyfin's plugin configuration folder, none of which are ever uploaded to a Hub.
+
+## Shipped wire JSON (`Segment`)
+
+Every `Segment` returned by `/api/v1/segments`, `/api/v1/segments/hash/{prefix}`, and `/api/v1/dump` carries these exact JSON fields (`server/internal/store/store.go`):
 
 ```json
 {
-  "uuid": "9f2c1a7e-4b3d-4e21-8c6a-0d5e7f9a1b2c",
-  "release": {
-    "title": { "name": "Example Film", "year": 2019, "tmdb_id": "512195" },
-    "moviehash": "8e245d9679d31e12",
-    "runtime_ms": 7412000,
-    "cut_label": "theatrical"
-  },
-  "start_ms": 723000,
-  "end_ms": 729500,
+  "id": "seg_01j9f2c1a7e4b3d4e218c6a0d5",
+  "fingerprint": "osh:8e245d9679d31e12",
+  "durationMs": 7412000,
+  "startMs": 723000,
+  "endMs": 729500,
   "category": "profanity",
   "severity": 2,
   "action": "mute",
-  "tags": ["f-word"],
-  "submitter_id": "sb_3af91c",
-  "curator_id": null,
-  "votes": 14,
-  "status": "published",
-  "locked": false,
-  "src_duration_ms": 7412000,
-  "created_at": 1753056000000
+  "submitterId": "ed25519:3af91c04e8b2d176a5c90f1248de6b31",
+  "votes": 6,
+  "verifiedUpvotes": 4,
+  "verifiedDownvotes": 0,
+  "status": "approved",
+  "createdAt": 1766520000,
+  "endorsedBy": ["family-safe"],
+  "endorsedByIds": ["ed25519:9c41b280e1d5f7234a6890bcdef12345"],
+  "curatorLocked": true
 }
 ```
 
-**Export translation (done at the boundary, never stored):**
+- `durationMs`, `startMs`, and `endMs` are integer milliseconds; `createdAt` is Unix seconds.
+- `endorsedBy`, `endorsedByIds`, and `curatorLocked` are populated when a lookup supplies `?curators=...` (`R09`).
+- `status` is `pending`, `approved`, or `hidden`. Default reads serve `approved` segments only; `pending` rows are never served unless explicitly requested for review (`includePending=true`), and `hidden` rows are never served for playback.
 
-| Target | start | action mapping |
-|---|---|---|
-| Current Jellyfin provider | milliseconds × 10000; bounds not established | Unknown plus tick span; submitted actions discarded |
-| Proposed player-specific exports | adapter-defined units/timeline | distinct Kodi/mpv formats and action tests; no generic equivalence |
+## Export and playback translation boundaries
 
-PROPOSED: unsupported actions require explicit authorized substitution or refusal; no silent mute-to-skip conversion. Current provider does not enforce this contract.
+Translation happens strictly at the playback or export boundary, never by mutating canonical milliseconds:
 
-## Limitations / Trade-offs (honest)
+| Target | Time unit | Action and filtering behavior |
+| --- | --- | --- |
+| **Jellyfin native Media Segments (`IMediaSegmentProvider` + `MediaSegmentsActionFilter`)** | Ticks (`ms * 10000`), bounded to `[0, runtime]` | Emits eligible `skip` segments as the configured `MediaSegmentType` (default `Commercial`). `MediaSegmentsActionFilter` filters Cleanyfin segments per signed-in viewer profile (`Cache-Control: private, no-store`) without touching other providers. `mute` and `mark` segments are never emitted as skips. |
+| **Live Web & Google TV muting (`GET /Cleanyfin/marking/items/{itemId}/mutes`)** | Integer milliseconds | Returns the signed-in viewer's eligible `mute` spans (`profanity`, `sexual_dialogue`, `crude`, or profile overrides) for live audio muting in Jellyfin Web (`osd.js`) and the experimental Google TV `TvLiveMuteController`. |
+| **MovieContentFilter `.mcf` (1.1.0)** | WebVTT timestamps (`HH:MM:SS.mmm`) | Full category, severity, and `skip`/`mute` action metadata exported from `/cleanyfin/review` and the Hub Web UI. |
+| **Kodi / mpv `.edl`** | Float seconds (`ms / 1000.0`) | Action `0` (cut/skip) for `skip` segments and action `1` (mute) for `mute` segments; exported on demand without requiring a writable library mount. |
 
-- **moviehash is a speed hash** — collides on same-size/same-ends files and breaks on re-mux, so exact-file coverage can be sparse. Runtime buckets only widen candidate lookup; neither they nor audio fingerprints prove cross-cut equivalence.
-- **Distinct cuts genuinely need distinct `release` rows and distinct segments.** Auto-matching the wrong cut silently mis-times filters — hence the fail-safe prompt.
-- **A single global offset can't fix progressive drift** (framerate mismatch), only a fixed shift.
-- **PROPOSED suggestion-only gate:** explicit human acceptance must govern curated views. Current non-hidden/vote-threshold queries do not enforce published-only reads (R10).
+## Early normalized SQL design sketch (historical reference)
 
-See open modeling debates (blur/crop, severity-vs-sub-flags, fingerprint choice) in [Open Questions](/cleanyfin/project/open-questions/); how these tables are populated and moderated in [Contribution Workflows](/cleanyfin/design/contribution-workflows/).
+The SQL below is the **early July 2026 normalized design sketch** preserved for conceptual reference. It is **not** the live Go Hub schema (which uses the 11-table fingerprint-keyed SQLite schema documented above) and is not a planned migration:
+
+```sql
+-- Historical design sketch only (not the live 11-table Hub schema above).
+CREATE TABLE title (
+  id INTEGER PRIMARY KEY, tmdb_id TEXT, imdb_id TEXT, name TEXT NOT NULL, year INTEGER
+);
+CREATE TABLE release (
+  id INTEGER PRIMARY KEY, title_id INTEGER NOT NULL REFERENCES title(id),
+  moviehash TEXT, runtime_ms INTEGER NOT NULL, cut_label TEXT
+);
+CREATE TABLE segment (
+  uuid TEXT PRIMARY KEY, release_id INTEGER NOT NULL REFERENCES release(id),
+  start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL,
+  category TEXT NOT NULL, severity INTEGER NOT NULL, action TEXT NOT NULL
+);
+```
+
+## Honest limitations
+
+- **Moviehash is a fast identity hash, not a perceptual fingerprint:** Re-muxing a file changes its OpenSubtitles moviehash. Private Movie Catalog discovery plus v1/v2 local calibration bridges different encodes, while still requiring human review and exact duration verification.
+- **Distinct cuts need distinct releases:** Theatrical, extended, and TV edits genuinely have different timelines; automatic cut equivalence without human confirmation remains intentionally unbuilt (Q7).
+- **Exact shelf delivery uses full SHA-256 edition binding:** While cooperative playback uses fast moviehash keys, the longer-term exact playback-shelf track binds each local file to a full-file SHA-256 and `ffprobe` stream layout digest (`cleanyfin-editions-v1/`).
+
+See [Open Questions](/cleanyfin/project/open-questions/) for ongoing modeling questions (such as Q6 sub-tags and Q7 cross-cut verification) and [Contribution Workflows](/cleanyfin/design/contribution-workflows/) for how records are created, moderated, and mirrored.

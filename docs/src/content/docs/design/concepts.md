@@ -7,58 +7,55 @@ sidebar:
 
 > Plain-language glossary of the nouns the whole system is built from. Backed by the deep-dives [taxonomy & data model](/cleanyfin/research/taxonomy/) and [federation architecture](/cleanyfin/research/federation/). For the concrete schema see [Data Model](/cleanyfin/design/data-model/); for the decision log see [Decisions](/cleanyfin/project/decisions/).
 
-These are the load-bearing terms. Everything else (plugin, PWA, hub) is machinery that moves these objects around. Read top to bottom — each builds on the one above.
+These are the load-bearing terms. Everything else (plugin, Hub, Web UI, TV companion, and standalone PWA) is machinery that moves these objects around. Read top to bottom because each builds on the one above.
 
-```
-TITLE ──has many──▶ RELEASE ──identified by──▶ FINGERPRINT (+ CALIBRATION OFFSET per local file)
+```text
+TITLE ──has many──▶ RELEASE ──identified by──▶ FINGERPRINT (+ v1/v2 CALIBRATION per local file)
                        │
                        └──has many──▶ SEGMENT ──carries──▶ CATEGORY + SEVERITY + ACTION
                                           │                        ▲
-   SUBMITTER creates ┘  CURATOR locks ┘   │                        │
-                                          └── PROFILE resolves what actually happens at playback
-                                                     └── BYPASS temporarily lifts a filter
+   SUBMITTER signs ┘    CURATOR locks ┘   │                        │
+                                          └── PROFILE resolves per-viewer skips and live mutes
 ```
 
 ## SEGMENT — the core primitive
 
-A **segment** is one tagged in/out span on a specific release: *"from 00:12:03 to 00:12:29 there is strong violence."* It is a row of metadata — start/end times, a category, a severity, a default action, plus crowdsourcing fields (submitter, votes, status, locked) — and **never any audio or video**. That metadata-only shape is the legal keystone (R01): cleanyfin ships timestamps, the user's own player does the muting/skipping. Modeled after SponsorBlock's segment fused with Jellyfin's native `MediaSegment`. Times are stored canonically as **integer milliseconds** and converted to Jellyfin ticks or EDL float-seconds only at export (see [Data Model](/cleanyfin/design/data-model/)).
+A **segment** is one tagged in/out span on a specific release: *"from 00:12:03 to 00:12:29 there is strong violence."* It is a row of metadata (start and end times, category, severity, default action, submitter key ID, votes, verified tallies, moderation status, and optional curator endorsements) and **never any audio or video**. That metadata-only shape is the legal keystone (R01): Cleanyfin ships timestamps, and the user's own player does the skipping or muting. Times are stored canonically as **integer milliseconds** and converted to Jellyfin ticks or EDL float seconds only at the playback or export boundary (see [Data Model](/cleanyfin/design/data-model/)).
 
 ## CATEGORY + SEVERITY — what kind, how much (R05)
 
-Every segment names exactly one **category** from a **fixed set of 9** (closed for v1 so federated data stays consistent; a free-form `tags` field absorbs the long tail):
+Every segment names exactly one **category** from a **fixed set of 9** (closed for v1 so federated data stays consistent; free-form `tags` absorb the long tail):
 
-`profanity` · `sexual_dialogue` · `sex_scene` · `nudity` · `violence` · `gore` · `disturbing` · `substance_use` · `crude`
+`profanity`, `sexual_dialogue`, `sex_scene`, `nudity`, `violence`, `gore`, `disturbing`, `substance_use`, and `crude`.
 
-Each also carries an ordinal **severity 0–3**, mirroring ClearPlay's ladder: `0` none/absent · `1` mild/implied · `2` strong/explicit · `3` extreme/graphic. Severity is what lets ~9 sliders replace VidAngel's ~80 toggles — the "super-easy" win. A viewer's profile sets a *max-allowed* severity per category; any segment above that line gets filtered.
+Each also carries an ordinal **severity 0 to 3**, mirroring ClearPlay's ladder: `0` none/absent, `1` mild/implied, `2` strong/explicit, and `3` extreme/graphic. Severity lets 9 sliders replace VidAngel's ~80 per-title toggles. A viewer's profile sets a *max-allowed* severity per category; any segment above that threshold is filtered.
 
 ## ACTION — what the player does (R06, R07)
 
-The **action** enum says how a filtered segment is handled: `mute` (silence audio, keep the picture and plot), `skip` (jump past it), or `mark` (leave it, just flag/awareness). `blur` and `crop` are **schema-reserved but not implemented** in v1 — they need real-time video processing, so they render as `skip` with a visible notice. Each segment stores a *default* action (default map: profanity/sexual_dialogue/crude → mute; sex_scene/nudity/violence/gore/disturbing → skip; substance_use → mark), but the **profile resolves the actual action at playback** — Jellyfin's own "clients decide the action" design, so one shared segment serves households with different tastes. Reality check (R07): native Jellyfin clients only skip today, so the MVP is **skip-only on Web + Android TV**; real mute ships via **EDL export** for Kodi/mpv until upstream mute lands.
+The **action** enum specifies how a filtered segment is handled: `mute` (silence audio while keeping the picture and plot), `skip` (jump past the span), or `mark` (flag without cutting). `blur` and `crop` are schema-reserved for future video-masking support and are not implemented for cooperative playback. Each segment stores a default action (`profanity`, `sexual_dialogue`, and `crude` default to `mute`; `sex_scene`, `nudity`, `violence`, `gore`, and `disturbing` default to `skip`; `substance_use` defaults to `mark`), and the viewer's profile resolves what applies at playback.
 
-## RELEASE + FINGERPRINT + CALIBRATION OFFSET — matching the right file (R04)
+Because native Jellyfin Media Segments still have no built-in mute action (upstream request #3396), Cleanyfin emits `skip` segments as Jellyfin Media Segments (default `Commercial`) while serving `mute` spans separately on `/Cleanyfin/marking/items/{itemId}/mutes` for shipped **live Jellyfin Web profanity muting** (`osd.js`), the **experimental Google TV live muting prototype** (`TvLiveMuteController`), and portable Kodi/mpv `.edl` and `.mcf` exports (R07). `mute` segments are never silently converted into skips.
 
-A timestamp is worthless against the wrong rip. A **release** is one specific encode/cut of a title (theatrical vs. extended vs. TV edit — genuinely different segment sets). It is identified by a **fingerprint** = OpenSubtitles-style **moviehash** (filesize + first/last 64 KB, fast on multi-GB files) **plus exact runtime/duration** (the same signal SponsorBlock's `videoDuration` uses to detect a changed video). Segments are keyed to `(title + release fingerprint)`, never to a raw path. Each local file then resolves to a release plus a small **calibration offset** (`calibration_offset_ms`) that nudges every segment to line up with that particular copy. When match confidence is low, cleanyfin **fails safe** — prompt or over-filter rather than silently mis-time a family-safety filter.
+## RELEASE + FINGERPRINT + CALIBRATION — matching the right file (R04)
 
-## PROFILE — who is watching, and the BYPASS state machine
+A timestamp is worthless against the wrong rip. A **release** is one specific encode or cut of a title (theatrical, extended, or TV edit). It is identified by a **fingerprint** made from an OpenSubtitles **moviehash** (file size plus first and last 64 KiB) paired with **exact duration** in milliseconds. Segments key to the release fingerprint, never to a local file path.
 
-A **profile** (mapped 1:1 onto a Jellyfin user where possible, reusing existing auth/parental controls) holds, per category, a **max severity** and optional **action override**. Profiles **inherit**: a household sets a default filter profile; each child inherits and may only be made *more* restrictive unless an admin loosens it. The **bypass** escape hatch is a small state machine so a blocked title is never a dead end:
+When a household owns a different rip of the same film, the plugin can discover candidate releases locally via the ETag-cached **Private Movie Catalog** (`GET /api/v1/catalog`) and apply an approved **v1 fixed-offset** or **v2 affine/piecewise calibration** (computed locally from subtitle timing without uploading subtitle text). When no exact match or verified approved calibration exists, Cleanyfin **fails safe** and applies no community segments rather than silently mis-timing a family filter.
 
-```
-REQUESTED ──▶ APPROVED{ scope: title|segment|category, expires_at }
-          └─▶ DENIED
-APPROVED  ──▶ EXPIRED   (approvals are per-title and time-boxed)
-```
+## PROFILE — who is watching (R13, R17)
 
-v1 keeps this simple: an admin toggles the exception in the dashboard with an expiry; push-notification approve/deny is deferred.
+A **profile** (configured per Jellyfin account at `/cleanyfin/profiles`, with **Kids**, **Teens**, **Adults / Unfiltered**, and custom presets, plus optional fallback to Jellyfin's built-in parental-rating limits) sets each viewer's per-category severity thresholds. On `GET /MediaSegments/{itemId}`, `MediaSegmentsActionFilter` filters Cleanyfin's emitted skip segments for the signed-in viewer while leaving segments from other providers untouched, and `/Cleanyfin/marking/items/{itemId}/mutes` resolves the viewer's live mute spans.
+
+Per [R17](/cleanyfin/project/decisions/), per-viewer profiles are the primary way households give different family members different rules on the same server; viewer-initiated routine "ask for a bypass" or temporary per-movie unlock flows are intentionally deprioritized. Under [R13](/cleanyfin/project/decisions/), these cooperative client profiles ship first while server-side bypass-resistant enforcement remains on the longer-term roadmap.
 
 ## CURATOR / trust circle — whose standards you follow (R09)
 
-A **curator** is a trusted contributor whose segment set others *subscribe* to — the subsidiarity mechanism. Rather than standing up separate servers per community, conflicting norms **coexist inside one open dataset** as competing/overlapping segment sets, resolved by a clear precedence rule: **subscribed-curator-locked > community-voted > unmoderated**. A curator can **lock** a segment (analogous to SponsorBlock's VIP lock) so it wins over unlocked competitors. Provenance is shown per applied edit so "why was this skipped?" always has an answer.
+A **curator** is a verified contributor whose segment set households can *subscribe* to inside one open dataset. Rather than running separate servers per community, conflicting norms coexist as competing or overlapping segment sets resolved locally inside the Jellyfin plugin with a strict per-category precedence order: **household marks > subscribed curator locked segments > subscribed curator endorsed segments > general approved community segments**. Curators can also publish deterministic Ed25519-signed Git bundles via `hubctl`.
 
-## SUBMITTER — who tagged it, without an account (R08)
+## SUBMITTER — pseudonymous signed identity (R08)
 
-A **submitter** is the pseudonymous author of a segment. No account wall: a locally-generated UUID is hashed into a public submitter ID, and lookups use a **k-anonymity hash-prefix** so the hub never learns exactly which title a household is watching. Abuse resistance comes from voting (auto-hide at score ≤ −2), shadowbans for vandals, and curator locks — not from forced sign-up. Automation output (subtitle/word-list profanity, AI classification) enters as `status='auto_suggested'` and needs a human before it becomes `published` (R10).
+A **submitter** is identified by a local **Ed25519 signing key** (`ed25519:<32 hex>`), with no email or password account wall. Lookups use **5-character SHA-256 hash-prefix k-anonymity queries** so the Hub never learns which title a household is playing. Abuse resistance comes from Ed25519 request signing (`cleanyfin-request-v1`), **mandatory moderator approval** (pending rows are never served by default), **verified-voter takedown quorum** (`CLEANYFIN_HIDE_QUORUM`), permanent DMCA/emergency takedowns, per-IP and per-key rate limits, and optional invite-only submission policy (`CLEANYFIN_SUBMISSION_POLICY=verified`). Automated subtitle scans enter strictly as local proposals and require human confirmation before becoming active skips, mutes, or Hub submissions (R10).
 
 ---
 
-**How they fit:** a `SUBMITTER` tags a `SEGMENT` (with `CATEGORY`+`SEVERITY`+`ACTION`) on a `RELEASE` identified by a `FINGERPRINT`; a household's `PROFILE` and its subscribed `CURATOR`s decide which segments apply and what the player does, with `BYPASS` as the time-boxed override. The concrete tables and calibration tiers live in [Data Model](/cleanyfin/design/data-model/); how segments get created and moderated lives in [Contribution Workflows](/cleanyfin/design/contribution-workflows/); the honest tensions (skip-vs-mute, granularity, matching) in [Tradeoffs](/cleanyfin/project/tradeoffs/).
+**How they fit:** a `SUBMITTER` signs a `SEGMENT` (with `CATEGORY`, `SEVERITY`, and `ACTION`) on a `RELEASE` identified by a `FINGERPRINT` (optionally bridged by a v1 or v2 `CALIBRATION`); a household's `PROFILE` and its subscribed `CURATOR`s decide which skips and live mutes apply at playback. The concrete 11-table Hub schema lives in [Data Model](/cleanyfin/design/data-model/); how segments are created, moderated, and mirrored lives in [Contribution Workflows](/cleanyfin/design/contribution-workflows/); and the honest tensions live in [Trade-offs](/cleanyfin/project/tradeoffs/).

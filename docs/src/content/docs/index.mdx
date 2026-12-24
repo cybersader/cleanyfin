@@ -3,7 +3,7 @@ title: cleanyfin
 description: An open-source, self-hosted content-filtering layer for Jellyfin, backed by a federated, crowdsourced database of tagged content segments.
 template: splash
 hero:
-  tagline: Watch what you want to watch. Self-hosted content filtering for Jellyfin with crowdsourced segments, subscribable curators, and turnkey mirrors.
+  tagline: Watch what you want to watch. Self-hosted content filtering for Jellyfin with per-viewer profiles, crowdsourced segments, subscribable curators, and turnkey mirrors.
   actions:
     - text: Start here
       link: /cleanyfin/start-here/
@@ -21,25 +21,25 @@ hero:
 import { Card, CardGrid } from '@astrojs/starlight/components';
 
 :::tip[Ready to self-host and dogfood]
-Cleanyfin now ships all four stacks with automated CI across Jellyfin `10.11` and `12.4`: the Go Hub with embedded Web UI and self-syncing mirrors, the C# Jellyfin plugin with in-player Web OSD and `/cleanyfin/review` editor, the Google TV Quick-Mark companion app, and automated GitHub Releases with a Jellyfin plugin catalog (`https://cybersader.github.io/cleanyfin/manifest.json`). Native Jellyfin skips are best-effort cooperative skips, while server-side enforcement remains on the longer-term [roadmap](/cleanyfin/project/roadmap/).
+Cleanyfin `v0.2.0` is published across GitHub Releases, GHCR, and the Jellyfin Plugin Catalog (`https://cybersader.github.io/cleanyfin/manifest.json`) for both Jellyfin `10.11` and `12.4`. Building on `v0.2.0`, `main` adds per-viewer filter profiles (`/cleanyfin/profiles`), live per-viewer profanity muting in Jellyfin Web, an experimental Google TV live profanity muting prototype, Private Movie Catalog discovery with v2 affine/piecewise cross-copy alignment, rights-safe CC0 batch sharing with a provisional 15-second local review audio preview, and Wave A Hub hardening (`hubctl backup`, permanent takedowns, and invite-only mode). Cooperative client skips and live muting ship today, while server-side enforcement remains on the longer-term [roadmap](/cleanyfin/project/roadmap/).
 :::
 
 ## What it is
 
-Cleanyfin lets a household mark, review, and skip unwanted scenes (profanity, violence, nudity, and more) on its own Jellyfin server. You can run completely offline with household-only marks, or connect to a self-hosted **Cleanyfin Hub** and fallback **mirrors** where contributors share timestamps, vote on accuracy, align timings across different rips, and subscribe to trusted **curators**.
+Cleanyfin lets a household mark, review, skip, and mute unwanted scenes (profanity, violence, nudity, and more) per viewer profile on its own Jellyfin server. You can run completely offline with household-only marks, or connect to a self-hosted **Cleanyfin Hub** and fallback **mirrors** where contributors share CC0 timestamps, vote on accuracy, align timings across different rips, and subscribe to trusted **curators**.
 
 <CardGrid stagger>
+  <Card title="Per-viewer profiles and live mute" icon="setting">
+    Assign Kids, Teens, Adults, or custom rules per Jellyfin account at `/cleanyfin/profiles`, with live profanity muting in Jellyfin Web and an experimental Google TV muting prototype. See [Start here](/cleanyfin/start-here/).
+  </Card>
   <Card title="Crowdsourced and curated" icon="pen">
-    Submit signed marks and votes right from `/cleanyfin/review`, browse the Hub Curator Directory, and let trusted curator locks win precedence. See [Contribution Workflows](/cleanyfin/design/contribution-workflows/).
+    Submit rights-clear CC0 marks in signed batches and vote right from `/cleanyfin/review`, discover matching rips locally via the Private Movie Catalog, and let trusted curator locks win precedence. See [Contribution Workflows](/cleanyfin/design/contribution-workflows/).
   </Card>
   <Card title="Federated and mirrorable" icon="random">
-    Run a turnkey self-syncing read-only mirror with one Compose file, configure up to five failover URLs in Jellyfin, or publish Ed25519-signed Git curator bundles. See [Architecture](/cleanyfin/design/architecture/).
+    Run a turnkey self-syncing read-only mirror with one Compose file, configure up to five failover URLs in Jellyfin, back up safely with `hubctl backup`, or publish Ed25519-signed Git curator bundles. See [Architecture](/cleanyfin/design/architecture/).
   </Card>
-  <Card title="DMCA-safe by design" icon="approve-check">
-    Distributes only timestamps, categories, and edit decisions applied locally to copies you already own. Never hosts audio or video, and never touches DRM. See [Legal deep-dive](/cleanyfin/research/legal/).
-  </Card>
-  <Card title="Couch-friendly marking" icon="rocket">
-    Mark moments from Jellyfin Web (`Shift+M` / `Shift+S`), your phone (`/cleanyfin`), or a spare remote button on Google TV with offline QR phone handoff. See [On-TV Quick-Mark](/cleanyfin/design/tv-quick-mark/).
+  <Card title="DMCA-safe and couch-friendly" icon="rocket">
+    Distributes only timestamps, categories, and edit decisions applied locally to copies you already own, with marking from Jellyfin Web (`Shift+M` / `Shift+S`), your phone (`/cleanyfin`), or a spare Google TV remote button. See [On-TV Quick-Mark](/cleanyfin/design/tv-quick-mark/).
   </Card>
 </CardGrid>
 

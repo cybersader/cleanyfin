@@ -1,20 +1,23 @@
 # Jellyfin.Plugin.Cleanyfin
 
-The Jellyfin plugin — a **Media Segments provider** that fetches community-tagged
-content-filter segments from the cleanyfin API and exposes them to Jellyfin so
-native clients can skip them (the Intro Skipper pattern, decision R02). It ships
-**only** timestamps + type — never audio/video (R01).
+The plugin lets households mark scenes, review them and apply skips through Jellyfin's native Media Segments. It can also read community filters and share metadata with a Hub. This guide covers `main`; [v0.2.0](https://github.com/cybersader/cleanyfin/releases/tag/v0.2.0) predates per-viewer profiles, live muting, the catalog and v2 calibrations.
 
-Builds for one Jellyfin line at a time, chosen by the `JellyfinTarget` property in the csproj:
+## Install
+
+In **Jellyfin Dashboard → Plugins → Repositories**, add `https://cybersader.github.io/cleanyfin/manifest.json`, install **Cleanyfin** and restart Jellyfin. [manifest.json](manifest.json) declares both supported ABIs. The [release workflow](../.github/workflows/release.yml) builds separate packages for each and the [Pages workflow](../.github/workflows/deploy-docs.yml) publishes the release catalog. The older [build.yaml](build.yaml) still targets only 10.11.
+
+In plugin settings, clear **cleanyfin hub URLs (optional)** for household-only use, or list a writable primary followed by fallback mirrors. Enable skipping **Commercial** segments in the player. See [household marking](#household-marking-slice-2) for the pages served by Jellyfin.
+
+## Build
+
+Choose one Jellyfin line per build with the `JellyfinTarget` project property:
 
 | `-p:JellyfinTarget=` | Jellyfin.Controller | Framework | SDK image | Lab result |
 |---|---|---|---|---|
 | `10.11` (default) | 10.11.11 | `net9.0` | `mcr.microsoft.com/dotnet/sdk:9.0` | all six `check-plugin.py` cases pass on 10.11.11 (2026-11-25) |
 | `12.4` | 12.4.0 | `net10.0` | `mcr.microsoft.com/dotnet/sdk:10.0` | all six `check-plugin.py` cases pass on 12.4.0 (2026-11-25) |
 
-A build for one line refuses the lab gate on any other server version. Player evidence is limited to the exact tuples in `delivery/evidence/register-v1.json`; the desktop mpv rows do not qualify TV or Wholphin playback. The release manifest (`build.yaml`, `manifest.json`) still declares only the 10.11 ABI.
-
-## Build
+A build for one line refuses the lab gate on any other server version. Player evidence is limited to the exact tuples in `delivery/evidence/register-v1.json`; the desktop mpv rows do not qualify TV or Wholphin playback.
 
 From the **repository root**, mount both the plugin and its delivery-library reference:
 
@@ -51,12 +54,15 @@ The plugin creates native shelves and writes only inert `.strm` locators in `she
 
 ## Household marking (slice 2)
 
-Marks are made, refined and approved inside the household, in this plugin (decision R16). Two pages are served on Jellyfin's own origin, so a phone or desktop browser needs no CORS setting and no second server:
+Use these pages on your Jellyfin server. They share Jellyfin's origin and need no extra CORS configuration or second server.
+
+References to R16 through R24 in the household marking and delivery notes below use the [historical delivery and marking register](../.claude/41-QUESTIONS-RESOLVED.md). The [public decision log](../docs/src/content/docs/project/decisions.md) uses R16 for local review audio previews and R17 for per-viewer profiles and the decision to deprioritize routine unlocks.
 
 | Page | Who | What it does |
 |---|---|---|
-| `<server>/Cleanyfin/marking/capture` | anyone signed in, on a phone | **Mark**, **Start/End** and four quick categories while the TV plays. Each press becomes a [capture-v1](../delivery/schema/capture-v1.schema.json) and is sent at once. The browser keeps an IndexedDB outbox; a press made offline is sent when the network returns, and leaves the outbox only when the server has it. Position is read from `GET /Sessions` for the signed-in person's own playback; the TV is not paused (R18). |
-| `<server>/Cleanyfin/marking/review` | markers and reviewers, on a desktop | Lists an item's captures and marks, plays the original through Jellyfin's ordinary static stream, steps one frame (`,` `.`) or 100 ms (`[` `]`), sets the first and last affected frame (`I`, `O`), category (`1`–`9`), severity (`S`), action, then proposes (`Enter`), accepts (`A`, reviewers) and publishes. |
+| `/cleanyfin` or `/Cleanyfin/marking/capture` | anyone signed in, on a phone | **Mark**, **Start/End** and four quick categories while the TV plays. Each press becomes a [capture-v1](../delivery/schema/capture-v1.schema.json) and is sent at once. The browser keeps an IndexedDB outbox; a press made offline is sent when the network returns, and leaves the outbox only when the server has it. Position is read from `GET /Sessions` for the signed-in person's own playback; the TV is not paused (R18). |
+| `/cleanyfin/review` or `/Cleanyfin/marking/review` | markers and reviewers, on a desktop | Lists an item's captures and marks, plays the original through Jellyfin's ordinary static stream, steps one frame (`,` `.`) or 100 ms (`[` `]`), sets the first and last affected frame (`I`, `O`), category (`1`–`9`), severity (`S`), action, then proposes (`Enter`), accepts (`A`, reviewers) and publishes. |
+| `/cleanyfin/profiles` or `/Cleanyfin/marking/profiles` | signed-in viewers and household admins | Viewers can see their effective rules. Admins can assign **Kids**, **Teens**, **Adults (Unfiltered)** or custom rules per account, set a household default and enable optional Jellyfin parental-rating fallback. Select **Save profile settings** and start playback again. |
 
 Sign-in is Jellyfin's own `AuthenticateByName`. The API under `/Cleanyfin/marking/` (`me`, `captures`, `items`, `items/{id}`, `marks`, `marks/{ref}` + `accept` / `reject` / `withdraw`, `items/{id}/publish`, `audit`, `timing`) runs every call as the authenticated Jellyfin user, read through `IAuthorizationContext` under Jellyfin's `[Authorize]`. Request bodies carry values only (strict, closed: `MarkingRequests` in `Cleanyfin.Marking`); a body naming an actor, author or state is refused, and API keys are refused because they name no person. Every role check is server-side in `MarkingService`.
 
@@ -70,30 +76,19 @@ Sign-in is Jellyfin's own `AuthenticateByName`. The API under `/Cleanyfin/markin
 
 **Household file check.** Any local, single-file video in a library can be bound. The first use queues one background job that probes and hashes the whole file (one file at a time, below-normal priority; set `EditionHashBytesPerSecond` in the plugin configuration to pace it on a busy NAS). Until it finishes, drafting, publishing and filtered playback refuse with `VerificationPending` and the review page shows progress; nothing waits on the hash. The result is kept in `cleanyfin-editions-v1/<item>.json` ([edition-record-v1](../delivery/schema/edition-record-v1.schema.json)), valid only while the file's inode, size, mtime and ctime are exactly as hashed. Every use re-checks those signals; any change refuses at once and re-hashes. The same bytes and layout give the same binding back (a touch); different ones are a new edition: the filtered item is withdrawn, earlier marks are shown as "FILE CHANGED, review again", and publishing refuses (`FileChanged`) until each is withdrawn or rejected. Marks are never moved to a new file. Not bindable: `.strm`/remote items, stacked parts, alternate versions, external audio files, and files whose streams do not start on one exact millisecond clock (`UnsupportedSourceClock`). The lab's pinned fixture goes through the same rule with a stricter verifier (`PinnedAsset`).
 
-**Exact boundaries need a measured browser.** The review page reads the presented frame's `requestVideoFrameCallback` media time, maps it through the binding's video anchor and checks it is the frame it asked for. It enables Set start / Set end / Propose only when `review-timing-v1.json` (built in from `delivery/evidence/`, overridable in the marking folder) has a passing row for this browser engine, major version, platform, headless/headed mode and the item's frame rate; anywhere else it says so and refuses. Measured so far: Chromium 151, Linux, headless, 25 fps, on the barcode fixture (`tools/playback-lab/check-plugin.py --case marking`). A start is the first affected frame's start (rounded down to ms); an end is the start of the frame after the last affected one (rounded up), so a boundary never keeps part of a marked frame.
+**Browser timing.** After file verification, standard browser timing lets you refine captures and propose `skip`, `mute` and `mark` actions. Only a measured browser can propose `cut` in Review. For exact boundaries, `review-timing-v1.json` must have a passing row for the browser engine, major version, platform, headless mode and frame rate. Review checks the presented frame with `requestVideoFrameCallback`, rounds the first affected frame's start down to milliseconds and rounds the next frame after the last affected frame up. A timing fault switches Review back to standard timing.
 
-Not yet: captures on a filtered item (refused, `FilteredItemNotSupported`, until a plan revision can be mapped back), pause-to-mark, Media Segments on the review timeline, MCF/EDL import and a governance editor. Filtered *playback* of a household file still needs a measured evidence tuple for its stream layout (binding does not).
+**Local audio preview (public R16).** A signed-in user with marking permission and access to the item can request `GET /Cleanyfin/marking/items/{itemId}/audio-preview?startMs=...&endMs=...`. FFmpeg decodes up to 15 seconds into an in-memory WAV, served with `Cache-Control: no-store`. This provisional household review feature writes no file. Broader audio decoding, including acoustic alignment and word tightening, still requires testing and explicit approval. Never send media or subtitle text to a Hub or create a fixed edited copy.
 
-## Install (once released)
-
-Add a plugin repository in Jellyfin (Dashboard → Plugins → Repositories) pointing
-at the published `manifest.json`, then install "Cleanyfin" and restart. Configure
-the **cleanyfin API base URL** on the plugin's config page.
+Captures on filtered items still return `FilteredItemNotSupported`. The experimental shelf delivery path requires measured playback evidence for the stream layout even when the file is already bound.
 
 ## How it works
 
-`CleanyfinSegmentProvider` implements `IMediaSegmentProvider`. For each item,
-Jellyfin calls `GetMediaSegments`, and the provider:
-1. computes the release **fingerprint** — the OpenSubtitles-style **moviehash**
-   (`osh:` + filesize/first+last-64KiB checksum) of the item's file (R04), with a
-   `jf:ItemId` fallback if the file can't be read,
-2. `GET`s `{ApiBaseUrl}/api/v1/segments/hash/{prefix}`, where `prefix` is the first
-   5 hex characters of `SHA-256(fingerprint)`, and keeps only the entries for its exact
-   fingerprint, so neither the fingerprint nor its full hash leaves the server (R08),
-3. keeps only `skip` segments (`mark` is annotation-only, `mute` has no Jellyfin
-   segment form yet), in the categories listed in **Categories to skip** if any, with
-   `0 <= startMs < endMs <= runtime` and a span of at most 10 minutes and 20% of the
-   runtime, and maps each to a `MediaSegmentDto` (start/end ticks = ms × 10000).
+`CleanyfinSegmentProvider` implements `IMediaSegmentProvider`. During a scan it combines published household marks with eligible Hub results. It indexes skips and mutes by item, category and severity. A `mark` is annotation-only. Native skips must fit within the known runtime and may span at most 10 minutes and 20% of that runtime. The server's **Categories to filter** setting restricts both skips and mutes.
+
+**Hub lookups and writes.** `ApiBaseUrl` accepts up to five comma-separated URLs. Segment reads try them in order on network failures, timeouts or 5xx responses. Signed writes go only to the first URL. The provider computes an OpenSubtitles moviehash (`osh:`) from file size and the first and last 64 KiB, falling back to `jf:` plus the item ID if needed. For ordinary reads it sends the first five hex characters of `SHA-256(fingerprint)` to `GET /api/v1/segments/hash/{prefix}` and matches the bucket locally. Small buckets can still identify a release. Explicit submissions disclose the exact release identifiers.
+
+**Curator preferences.** Subscribe to up to ten handles or key IDs. Among overlapping Hub spans for the same category and action, locked endorsements take precedence over ordinary endorsements, which take precedence over unendorsed spans. Enable **Only use hub segments endorsed by subscribed curators** to exclude the latter. Hubs see the curator list. Household marks remain independent of these preferences.
 
 **Household marks first.** Before the hub, the provider reads the household's own
 published snapshot (`snapshots/<itemId>.json` in the plugin's shelf folder, written by
@@ -102,8 +97,8 @@ hash to the digest of a `snapshot.publish` event on the verified household audit
 (not followed by `snapshot.publish-failed`), it names that event's revision and this
 item, it has not expired, and the file's size still matches; otherwise no household
 segments are emitted (a digest mismatch is logged as a warning). Its `skip` and `cut`
-marks pass the same bounds and category filter and become segments; `mute` and `mark`
-never do. Hub segments with an identical span are not emitted twice.
+marks pass the same bounds and category filter and become native skips. The provider
+indexes `mute` separately for live muting. Hub segments with an identical span are not emitted twice.
 
 **Segment type.** Jellyfin has no content-filter segment type, so skips borrow the one
 chosen in **Segment type for skips**: `Commercial` (default), `Intro`, `Outro`, `Preview`,
@@ -116,16 +111,15 @@ before the jump. They are not the exact-cut path.
 **Household only.** A blank hub URL means no hub lookup and no hub submission
 (`POST /Cleanyfin/Segments` answers `409 HubNotConfigured`).
 
-**Opt-in R04 calibration fallback.** When **Use hub release calibration offsets**
-is enabled in plugin settings and the hub has no direct segments for a file's
-fingerprint, the segment provider queries `GET /api/v1/calibrations/hash/{prefix}`
-(k-anonymity 5-char SHA-256 prefix), fetches every valid target prefix in that
-calibration bucket in sorted order (capped at 8 to prevent hostile fan-out)
-before inspecting which source is local so the hub cannot correlate the follow-up
-fetch to a single title, then verifies anchor count (`>= 2`), offset and runtime
-delta bounds (`<= 5m`), local runtime match (`<= 2s`), and unambiguous consensus
-client-side before enforcing the normal runtime/span gates. Conflicting offsets
-fail safe with zero calibrated segments.
+**Per-viewer skips and mutes.** Jellyfin scans segments per item, independently of the viewer. After Jellyfin authorizes `GET /MediaSegments/{itemId}`, `MediaSegmentsActionFilter` filters the response against the signed-in viewer's category and severity rules and sets `Cache-Control: private, no-store`. Unmatched segments from other providers pass through. Jellyfin supplies no provider ID, so identical start, end and type values share a rule.
+
+With **Enable Jellyfin Web player controls and live profanity muting** on, `osd.js` fetches `GET /Cleanyfin/marking/items/{itemId}/mutes` and mutes the video during the viewer's selected spans. The [experimental TV companion](../tv-companion/README.md) uses those spans and the millisecond clock at `GET /Cleanyfin/marking/tv-clock?deviceName=...` for the signed-in user's matching session.
+
+**Private Movie Catalog.** Review downloads the entire public `GET /api/v1/catalog` index, caches it for 15 minutes and revalidates with `If-None-Match` and the Hub's ETag. It matches title IDs locally. Explicitly publishing a title link via `POST /api/v1/releases/title` discloses the exact fingerprint and external ID.
+
+**Cross-copy timing.** In Review, compare two subtitle tracks or choose **Auto-align** to compare local subtitle profanity cue times with approved Hub profanity spans without supplying a second SRT. Preview the mapped and withheld segments before submitting. A signed calibration shares both fingerprints, runtimes and timing metadata. Subtitle text stays local. Version 1 represents a constant offset. Version 2 supports a speed and offset adjustment (affine) or separate mappings for different intervals (piecewise).
+
+With **Use hub release calibration offsets** enabled and no direct match, the provider checks both `/api/v1/calibrations/v2/hash/{prefix}` and `/api/v1/calibrations/hash/{prefix}`. It gathers target prefixes across both buckets before selecting the local match, with a combined cap of eight. It prefers approved v2 maps, checks runtimes and withholds conflicting or unsafe mappings. A mapped span still has to pass normal playback bounds.
 
 **Publish refresh.** After a publish, the marking API asks Jellyfin to re-run the segment
 providers for that one video with `forceOverwrite: false`, so other providers' segments
@@ -140,11 +134,9 @@ and import or export upstream MovieContentFilter 1.1.0 `.mcf` (WebVTT) and Kodi/
 (`import-preview`, `import-marks`, `export`). Subtitle dialogue text stays strictly ephemeral
 in the browser preview and is never written to marks or snapshots (R01); every imported or
 subtitle-derived mark starts in `proposed`, refuses `cut`, and requires explicit human
-acceptance and publish before emitting native segments. Reviewers can also
-explicitly share accepted household marks to the configured hub via
-`POST /Cleanyfin/marking/items/{itemId}/share-hub` (signed per-segment with the
-reviewer's Ed25519 key, stripping household custom labels, mapping `cut` to
-`skip`, and halting early on read-only mirrors or rate limits).
+acceptance and publish before emitting native segments. Sharing is separate from publishing locally.
+
+**Share to a Hub.** Reviewers must confirm that they can dedicate the selected data under CC0-1.0 (`cc0: true`) before `POST /Cleanyfin/marking/items/{itemId}/share-hub`. The plugin excludes `external-import` marks and reports their count in `excludedExternal`. It strips custom household labels, maps `cut` to `skip` and signs batches of up to 100 accepted marks with the reviewer's Ed25519 key for `POST /api/v1/segments/batch`. It falls back to sequential submissions for older Hubs and stops on read-only or rate-limit responses.
 
 **On-TV quick-mark & TV-to-phone handoff.** `POST /Cleanyfin/marking/quick-capture`
 resolves the signed-in user's active TV playback session server-side (refusing
@@ -153,12 +145,9 @@ deduplicated `capture-v1` (`surface: "hotkey"`), and optionally sets a 3-minute
 per-user handoff intent (`GET` / `DELETE /Cleanyfin/marking/handoff`). Opening
 `/cleanyfin` or `/cleanyfin/review` on a phone within 3 minutes shows a
 nonblocking banner ("Edit \<Title\> at mm:ss?") that opens the editor directly
-at the captured moment with 4 seconds of pre-roll. See `docs/src/content/docs/design/tv-quick-mark.md`
-for the Home Assistant remote automation recipe and Phase B Android TV companion design.
+at the captured moment with 4 seconds of pre-roll. See the [TV quick-mark guide](../docs/src/content/docs/design/tv-quick-mark.md) for Home Assistant automation and the [TV companion](../tv-companion/README.md) for remote setup.
 
-For tighter word-level profanity
-bounds, run `tools/word-tightener/tighten.py` (`faster-whisper` `large-v3-turbo` on `+/-2.5s`
-audio slices around flagged cues) and import its `.mcf` or `.edl` output into Review.
+For an offline subtitle-only workflow, see the [word tightener](../tools/word-tightener/README.md).
 
 The plugin also exposes `GET /Cleanyfin/Fingerprint?itemId=...` so the marking
 PWA can resolve the same fingerprint (the browser can't read file bytes).
@@ -166,7 +155,7 @@ PWA can resolve the same fingerprint (the browser can't read file bytes).
 For the write path, `POST /Cleanyfin/Segments` accepts a mark
 (`{ itemId, startMs, endMs, category, severity, action }`),
 resolves the item's fingerprint + duration server-side, and **forwards** it to
-`{ApiBaseUrl}/api/v1/segments` on the cleanyfin API (the live-insert path, R14),
+`POST /api/v1/segments` on the primary Hub for moderation,
 relaying that API's status and JSON body back to the caller as `application/json`
 (a non-JSON or 5xx reply becomes `{"error":"UpstreamInvalid"}`; a network failure
 `{"error":"UpstreamUnavailable"}`).
@@ -199,21 +188,11 @@ plugin is ignored, and the old free-text **Submitter id** setting is no longer u
   running hub, `LiveHubTests` submits a real mark and checks that a replay and a
   tampered body are refused (skipped otherwise).
 
-Both routes need a signed-in user (an API key gets 403) and only resolve items that
+The fingerprint and submission routes need a signed-in user (an API key gets 403) and only resolve items that
 user can see (the user-scoped lookup plus `IsVisibleStandalone`, as household marking
 does), so a restricted profile gets the same 404 for a hidden title as for a missing one. This keeps writes keyed
-on the SAME fingerprint the provider later queries (R04).
+on the same fingerprint the provider later queries (R04).
 
-## Honest limits (this slice)
+## Playback limits
 
-- **Fingerprint = moviehash** (`osh:`…) so segments line up across anyone with
-  the same file/rip (R04). Not yet handled: differently-encoded rips of the same
-  title (needs a per-file calibration offset / audio-anchor — a later slice), and
-  the `jf:ItemId` fallback still applies when a file can't be read.
-- **No content-filter segment type exists** in Jellyfin, so every segment is
-  emitted as `MediaSegmentType.Unknown`; the real category/severity/action lives
-  in the cleanyfin DB (R14). Clients currently **skip** these (no native mute yet).
-- **No per-profile enforcement** — segments are global per item; Jellyfin carries
-  no per-user context in the provider pipeline (Spike A / R13). Per-profile
-  filtering is the optional response-filtering proxy, a later slice.
-- **No media delivery by the plugin:** the shelf verifier reads source bytes to hash them; only Jellyfin sends media to the player.
+Native skips and live mutes are cooperative and bypassable. A player can ignore Media Segments, disable the Web controls or play the original file. Timing depends on the client and audio output. Profiles choose which filters to offer; they do not restrict access to the original. Use Jellyfin library permissions to control access.

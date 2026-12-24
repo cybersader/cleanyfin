@@ -1,5 +1,7 @@
 # Spike C — Current Client Support & Mute-Action Status
 
+> **Source snapshot, researched 2026-07-21; qualified 2026-12-24.** This is a July 2026 source study, not a live compatibility matrix. Its historical body and dates are preserved unchanged. Cleanyfin now defaults native segments to `Commercial`; the old `Unknown` baseline does not describe that default. Cleanyfin-specific live Web muting and experimental TV muting are separate from native Jellyfin DTO capabilities and require their own scoped evidence. Use [the maintained TV/client guide](../../docs/src/content/docs/design/tv-quick-mark.md) and [architecture](../../docs/src/content/docs/design/architecture.md), [public product decisions](../../docs/src/content/docs/project/decisions.md), current code, and verified artifacts before claiming support on an exact client and output mode.
+
 > Feasibility spike from the 2026-07-21 research fan-out (workflow `cleanyfin-research`, opus, web-sourced). Purpose: build the up-to-date Media Segments client-support matrix that decides cleanyfin's MVP fleet, and pin the honest status of a native MUTE action across server + clients. Confidence + sources preserved. Distinguishes **verified from docs/source** vs **inferred — needs runtime test**.
 
 ## TL;DR

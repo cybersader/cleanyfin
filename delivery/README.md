@@ -6,6 +6,8 @@ Use the schema for structure and `PlanValidator` for strict wire and semantic ch
 
 To add an adapter, define its accepted domain and translate the validated plan using the shared timeline. Preserve every required semantic or refuse the entire plan with a typed reason; never silently play the original. Unit tests do not establish player support. Measure and register the actual playback tuple before offering it.
 
+Decision numbers R16 through R24 in this contract refer to the [historical delivery and marking register](../.claude/41-QUESTIONS-RESOLVED.md). The [public decision log](../docs/src/content/docs/project/decisions.md) uses R16 for local review audio previews and R17 for per-viewer profiles and the decision to deprioritize routine unlocks.
+
 ## Resolver
 
 `HouseholdResolver` takes a current, [accepted local snapshot](schema/annotation-snapshot-v1.schema.json), a [private profile policy](schema/household-policy-v1.schema.json), and the authenticated request's exact verified source, clock/watermark and validity. The caller must select the current policy and snapshot together, verify the reviewed track binding, allocate a fresh non-reused local revision for each issuance, and invalidate earlier generations when source, policy, trust or accepted inputs change. Parsing neither document proves that it was reviewed or authorized. The timeline key is separate: renewals and provenance-only changes preserve it if the source binding, track set and normalized cut boundaries still match.
@@ -50,10 +52,10 @@ A capture on a filtered clock maps back to source time through the issued plan's
 In a household the Jellyfin plugin is the store, with a phone capture page and a review page on Jellyfin's own origin ([plugin/README](../plugin/README.md#household-marking-slice-2)). The lab CLI turns a phone export plus a reviewer's exact bounds into accepted marks and a snapshot. It reads no media and talks to no server:
 
 ```sh
-dotnet run --project delivery/Cleanyfin.Marking.Cli -- review --store <private dir> \
+dotnet run --project delivery/Cleanyfin.Marking.Cli -- review --store '<private dir>' \
   --governance governance.json --binding binding.json --captures cleanyfin-captures.json \
-  --decisions decisions.json --actor jf:user:<id> --snapshot-rev home:review:10 --shelf-root <lab shelf root>
-dotnet run --project delivery/Cleanyfin.Marking.Cli -- verify-audit --store <private dir>
+  --decisions decisions.json --actor 'jf:user:<id>' --snapshot-rev home:review:10 --shelf-root '<lab shelf root>'
+dotnet run --project delivery/Cleanyfin.Marking.Cli -- verify-audit --store '<private dir>'
 dotnet test tests/Marking.Contract.Tests --filter Category=Marking
 ```
 

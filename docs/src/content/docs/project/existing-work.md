@@ -1,49 +1,49 @@
 ---
 title: Existing Work & cleanyfin's Opening
-description: The one direct competitor, the real standard behind it, and the four-way gap nobody has closed.
+description: The one direct competitor, the real standard behind it, and the four-way gap Cleanyfin closes.
 sidebar:
   order: 3
 ---
 
-> 📎 Pointer stub. Backed by the deep-dive [prior-art-and-oss-competitors](/cleanyfin/research/prior-art-oss/). This is the "why does cleanyfin get to exist" file: the one direct competitor, the real standard behind it, and the four-way gap nobody has closed. For the full parts bin see [Prior Art](/cleanyfin/project/prior-art/).
+> Backed by the deep-dive [prior-art-and-oss-competitors](/cleanyfin/research/prior-art-oss/). This page explains why Cleanyfin exists: the direct Jellyfin competitor, the MCF standard behind it, and the four-way combination no other open-source project shipped together. For the full parts bin, see [Prior Art](/cleanyfin/project/prior-art/).
 
 ## The direct competitor
 
-**`jacob-willden/jellyfin-plugin-moviecontentfilter`** — the *only* Jellyfin-specific content-filter plugin, and almost certainly the "it definitely sucks" project that seeded this idea.
+**`jacob-willden/jellyfin-plugin-moviecontentfilter`** was the only Jellyfin-specific content-filter plugin when Cleanyfin began.
 
-- ~17 stars, ~15 commits, GPL-3.0, C# 69% / HTML 31%.
-- Self-describes as **"in very early development... many features to add (and some bugs to fix)"**; "Work in Progress" docs; **no published releases**.
-- Built on the VideoSkip browser extension + Intro Skipper. Choice-based skip/mute (does not alter files — same metadata-only posture cleanyfin requires, R01).
-- Consumes **local `.mcf` files / the MCF site**. Ships **no** crowdsourced DB, **no** moderation, **no** federation, **no** in-player marking. Single dev, sibling ports for Kodi and browsers.
+- Small single-developer repository (~17 stars, ~15 commits, GPL-3.0, C# and HTML).
+- Self-described as early work-in-progress with no published releases.
+- Built on the VideoSkip browser extension and Intro Skipper with choice-based skip/mute (the same metadata-only posture Cleanyfin requires under R01).
+- Consumes **local `.mcf` files**, shipping no crowdsourced database, no moderation, no federation or mirrors, no per-viewer profiles, and no in-player marking.
 
-It is the right *posture* (edit-decisions only) with almost none of the *system* around it. That is the opening — not a reason to dismiss the space, a reason to build the missing 90%.
+It chose the right metadata-only posture without building the surrounding crowdsourcing, curation, profile, and marking system.
 
 ## The standard behind it — interoperate, don't dismiss
 
-**`delight-im/MovieContentFilter` (MCF)** is the real prior art: ~157 stars, AGPL-3.0, an open `.mcf`/WebVTT filter format + a taxonomy (violence, sex/nudity, profanity, drugs… × low/med/high, skip **or** mute) + a live crowdsourced filter site (moviecontentfilter.com, filters licensed **CC BY-NC-SA 4.0**). It explicitly positions against ClearPlay/VidAngel with "an open standard and shareable content under free licenses."
+**`delight-im/MovieContentFilter` (MCF)** is the real prior-art standard: an AGPL-3.0 open `.mcf`/WebVTT filter format, a content taxonomy (violence, sex/nudity, profanity, drugs across low/medium/high with skip or mute), and a crowdsourced filter site (`moviecontentfilter.com`, filters licensed **CC BY-NC-SA 4.0**).
 
-cleanyfin treats MCF as an **interop format and cold-start seed source, not a rival to erase** (R11): import/export `.mcf`, reuse the taxonomy shape, respect the ecosystem. The one real friction is licensing — CC BY-NC-SA seed data conflicts with a permissive cleanyfin DB license; resolve **before** seeding (Q40, [Open Questions](/cleanyfin/project/open-questions/)).
+Cleanyfin treats `.mcf` as a **first-class local import/export interop format** (R11) rather than a rival to replace. Because MCF's crowdsourced filters are licensed CC BY-NC-SA 4.0 and Cleanyfin's public dataset is dedicated under **CC0-1.0** (R15), Cleanyfin never bulk-ingests CC BY-NC-SA datasets into the Hub and enforces an explicit `external-import` gate that keeps imported third-party `.mcf` files strictly local to the household.
 
-## cleanyfin's opening — the four things, together
+## Cleanyfin's opening — the four things, together
 
-No OSS project offers all four at once. That combination *is* the reason cleanyfin exists.
+No earlier open-source project offered all four pillars together:
 
-| # | Capability | Who has a piece | Who has all four |
+| # | Capability | Who had a piece | Who ships all four |
 |---|---|---|---|
-| 1 | **Real crowdsourcing + moderation** (submit → vote → moderate → publish, account-free) | SponsorBlock (YouTube), CleanStream (Stremio), MCF site | — |
-| 2 | **Federation / self-host** (offline node + public dumps + trivial mirrors; subsidiarity via curator profiles) | SponsorBlock dumps; nobody in the Jellyfin space | — |
-| 3 | **Native per-profile Jellyfin enforcement + request-bypass** (Media Segments, per-viewer action, "ask for a bypass" escape hatch) | jellyfin-plugin-moviecontentfilter (no per-profile/bypass); TheIntroDB (intros only) | — |
-| 4 | **Frictionless in-player marking** (stamp in/out in a few taps while watching, submit back) | segment-editor (not wired to a crowdsourced DB) | — |
-| — | **All four in one system** | | **cleanyfin** |
+| 1 | **Crowdsourcing and moderation** (Ed25519 signing, moderator approval, verified-voter quorum, no account wall) | SponsorBlock (YouTube), CleanStream (Stremio), MCF site | — |
+| 2 | **Federation and self-hosting** (offline household mode, public dumps, turnkey read-only mirrors, subscribable curators, signed Git bundles) | SponsorBlock dumps; nobody in the Jellyfin space | — |
+| 3 | **Per-viewer Jellyfin filtering** (`/cleanyfin/profiles` with `MediaSegmentsActionFilter`, live Web muting, experimental TV muting; cooperative first per R13, routine unlocks deprioritized per R17) | `jellyfin-plugin-moviecontentfilter` (no per-profile rules); TheIntroDB (intros only) | — |
+| 4 | **Frictionless couch marking** (Jellyfin Web OSD, `/cleanyfin` phone shortcut, Google TV Quick-Mark companion, `/cleanyfin/review`) | `segment-editor` (not wired to a crowdsourced Hub) | — |
+| — | **All four in one system** | | **Cleanyfin** |
 
-Each capability exists in isolation (see [Prior Art](/cleanyfin/project/prior-art/)); the direct competitor has roughly one of them, weakly. cleanyfin = SponsorBlock's crowdsourcing/moderation/federation model + Jellyfin's native Media Segments enforcement + segment-editor's marking UX + MCF/EDL interop, on a boring one-`docker compose up` stack. (R02, R03, R06, R08, R09, R11)
+Each capability existed in isolation (see [Prior Art](/cleanyfin/project/prior-art/)). Cleanyfin combines SponsorBlock's open crowdsourcing and mirror model, Jellyfin's native Media Segments and per-viewer profile filtering, couch-friendly marking across Web/phone/TV, and `.mcf`/`.edl` interop on a single self-hostable stack (R02, R03, R06, R08, R09, R11, R15).
 
 ## Honest caveats
 
-- **Mute gap:** native clients skip only today; real mute needs the EDL bridge (Kodi/mpv) or upstream feature request [#3396](https://features.jellyfin.org/posts/3396/api-support-for-muting-media-for-content-filtering-plugin-support). (R07, [Trade-offs](/cleanyfin/project/tradeoffs/))
-- **Enforcement unproven:** whether a 10.11 plugin enforces per-profile action server-side or is client-cooperative is Spike A — gates the architecture. ([Roadmap](/cleanyfin/project/roadmap/))
-- **Federation is the hardest of the four** and easy to over-build — v1 is dumps + mirrors, not S2S protocols. (R03)
+- **Native mute gap (R07):** Upstream Jellyfin Media Segments still has no native mute action (feature request [#3396](https://features.jellyfin.org/posts/3396/api-support-for-muting-media-for-content-filtering-plugin-support)). Cleanyfin ships **live per-viewer profanity muting in Jellyfin Web**, an **experimental Google TV muting prototype**, and Kodi/mpv `.edl`/`.mcf` exports to cover muting today while keeping native skips honest.
+- **Cooperative first, enforcement longer term (R13):** Per-viewer profile filtering ships today for cooperative Jellyfin clients; genuine bypass-resistant server-side enforcement remains a separately gated longer-term track on the [Roadmap](/cleanyfin/project/roadmap/).
+- **Pragmatic federation (R03, R09):** Instead of heavy S2S protocols, Cleanyfin ships public dumps, turnkey self-syncing read-only mirrors, multi-mirror failover, and deterministic Ed25519-signed Git curator bundles (`hubctl`).
 
 ## Sources
 
-Direct-competitor and MCF detail, plus the SponsorBlock/TheIntroDB/segment-editor analogs, are cited in the backing deep-dive: [prior-art-and-oss-competitors](/cleanyfin/research/prior-art-oss/) (findings F1, F2, F4, F5, F6; recommendation R6).
+Direct-competitor and MCF detail, plus the SponsorBlock, TheIntroDB, and segment-editor comparisons, are cited in [prior-art-and-oss-competitors](/cleanyfin/research/prior-art-oss/) (findings F1, F2, F4, F5, F6; recommendation R6).

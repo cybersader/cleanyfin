@@ -1,5 +1,7 @@
 # Common movie formats: which stream layouts play filtered exactly
 
+> **Historical measurements, qualified 2026-12-24.** The dated results below retain their original fixtures, cut positions, and limits. One-position exact results were demoted by [the boundary sweep](02-boundary-sweep.md); later full-tier and test-tier admission refinements are preserved as historical delivery R22–R27 in [the delivery and marking-governance register](../../../.claude/41-QUESTIONS-RESOLVED.md). Use current code and reviewed evidence-register rows for eligibility, and [the TV runbook](04-tv-test-runbook.md) for device gates. Desktop results do not certify a TV, and these historical delivery identifiers are distinct from [public product decision numbers](../../../docs/src/content/docs/project/decisions.md).
+
 **2026-11-24 · lab research and plugin change, desktop mpv only · branch `feat/common-formats`.** Owner decision (question dialog, 2026-11-24): *"Your real movies can now be marked and approved, but only the lab clip's format plays filtered. What should I do next?"* → *"Measure common movie formats (Recommended) — Make lab copies in the most common formats (MKV with H.264 or HEVC video, and AAC, AC3 or EAC3 sound) and prove filtered playback is exact on each, so typical movies can play filtered."*
 
 ## Answer
