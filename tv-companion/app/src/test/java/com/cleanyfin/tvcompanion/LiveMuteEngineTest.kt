@@ -174,10 +174,10 @@ class LiveMuteEngineTest {
         assertTrue(JellyfinClient.parseTvClockResponse(404, "") is JellyfinClient.TvClockOutcome.EndpointNotFound)
         assertTrue(JellyfinClient.parseTvClockResponse(401, "") is JellyfinClient.TvClockOutcome.AuthExpired)
 
-        // Legacy fallback with addReportAge = false does not double-count Jellyfin's synthetic +1s/s PositionTicks.
+        // Legacy /Sessions fallback does not double-count Jellyfin's synthetic +1s/s PositionTicks.
         val sessions = """[{"UserId":"u1","DeviceName":"Living Room TV","LastPlaybackCheckIn":"2026-12-24T12:00:00Z","NowPlayingItem":{"Id":"item1","Name":"Film","RunTimeTicks":36000000000},"PlayState":{"PositionTicks":180000000,"IsPaused":false}}]"""
         val serverNow = java.time.Instant.parse("2026-12-24T12:00:08Z").toEpochMilli()
-        val legacy = JellyfinClient.selectActivePlayback(sessions, "u1", "Living Room TV", serverNow, addReportAge = false)
+        val legacy = JellyfinClient.selectActivePlayback(sessions, "u1", "Living Room TV", serverNow)
         assertTrue(legacy is JellyfinClient.ActivePlaybackOutcome.Found)
         assertEquals(18_000L, (legacy as JellyfinClient.ActivePlaybackOutcome.Found).snapshot.atMs)
     }

@@ -155,12 +155,16 @@ class JellyfinClient(
             else -> "Could not mark ($code)"
         }
 
+        /**
+         * Picks the viewer's one playing session. `PlayState.PositionTicks` is used as is: Jellyfin advances it by
+         * +1 s every second without updating `LastPlaybackCheckIn`, so adding the check-in age would count that time
+         * twice and place marks several seconds late. The age only decides staleness and widens the search window.
+         */
         internal fun selectActivePlayback(
             sessionsJson: String,
             userId: String,
             targetDeviceName: String?,
             serverNowMs: Long,
-            addReportAge: Boolean = true,
         ): ActivePlaybackOutcome {
             val arr = try {
                 JSONArray(sessionsJson)
@@ -214,14 +218,13 @@ class JellyfinClient(
             val sessionPosMs = maxOf(0L, posTicks / TICKS_PER_MS)
             val runtimeTicks = item.optLong("RunTimeTicks", 0L)
             val runtimeMs = if (runtimeTicks > 0L) runtimeTicks / TICKS_PER_MS else 0L
-            var atMs = if (paused || !addReportAge) sessionPosMs else sessionPosMs + ageMs
-            if (runtimeMs > 0L && atMs > runtimeMs) atMs = runtimeMs
+            val atMs = if (runtimeMs > 0L) minOf(sessionPosMs, runtimeMs) else sessionPosMs
             return ActivePlaybackOutcome.Found(
                 ActivePlaybackSnapshot(
                     itemId = itemId,
                     itemName = item.optString("Name", "").ifBlank { "current video" },
                     atMs = atMs,
-                    reportAgeMs = if (paused || !addReportAge) 0L else ageMs,
+                    reportAgeMs = if (paused) 0L else ageMs,
                     sessionPositionMs = sessionPosMs,
                     reportedAtIso = DateTimeFormatter.ISO_INSTANT.format(Instant.ofEpochMilli(reportedAtMs)),
                     paused = paused,
@@ -641,7 +644,6 @@ class JellyfinClient(
         targetDeviceName: String?,
         clientDeviceName: String,
         clientDeviceId: String,
-        addReportAge: Boolean = true,
     ): ActivePlaybackOutcome {
         val resp = try {
             request(
@@ -659,7 +661,7 @@ class JellyfinClient(
         if (resp.code == 403) return ActivePlaybackOutcome.Refused("NotPermitted", "Not allowed to read playback sessions")
         if (resp.code !in 200..299) return ActivePlaybackOutcome.Error("Could not read sessions (HTTP ${resp.code})")
         val serverNow = if (resp.serverDateMs > 0L) resp.serverDateMs else System.currentTimeMillis()
-        return selectActivePlayback(resp.body, userId, targetDeviceName, serverNow, addReportAge)
+        return selectActivePlayback(resp.body, userId, targetDeviceName, serverNow)
     }
 
     fun fetchTvClock(
