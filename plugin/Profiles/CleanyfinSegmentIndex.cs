@@ -23,7 +23,8 @@ internal sealed record ClassifiedSegment(
     [property: JsonPropertyName("type")] MediaSegmentType Type,
     [property: JsonPropertyName("category")] string Category,
     [property: JsonPropertyName("severity")] int? Severity,
-    [property: JsonPropertyName("source")] string Source);
+    [property: JsonPropertyName("source")] string Source,
+    [property: JsonPropertyName("action")] string Action = "skip");
 
 /// <summary>
 /// Per-item index of segments emitted by <see cref="CleanyfinSegmentProvider"/>. Stored atomically under
@@ -35,8 +36,11 @@ internal sealed record ClassifiedSegment(
 public sealed class CleanyfinSegmentIndex
 {
     internal const string DirectoryName = "segment-index";
+    internal const int CurrentVersion = 2;
     internal const int MaxIndexFileBytes = 512 * 1024;
     internal const int MaxMemoryEntries = 4096;
+
+    private sealed record CachedEntry(int Version, IReadOnlyList<ClassifiedSegment> Segments);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -48,7 +52,7 @@ public sealed class CleanyfinSegmentIndex
     private readonly HouseholdSnapshots _household;
     private readonly ILogger<CleanyfinSegmentIndex>? _logger;
     private readonly object _lock = new();
-    private readonly Dictionary<Guid, IReadOnlyList<ClassifiedSegment>> _cache = new();
+    private readonly Dictionary<Guid, CachedEntry> _cache = new();
 
     public CleanyfinSegmentIndex(ILogger<CleanyfinSegmentIndex>? logger = null)
         : this(() => Plugin.Instance is null ? null : HouseholdMarking.Root, HouseholdSnapshots.ForPlugin(), logger)
@@ -72,13 +76,14 @@ public sealed class CleanyfinSegmentIndex
             return;
 
         var copy = segments.Count == 0 ? Array.Empty<ClassifiedSegment>() : segments.ToArray();
+        var cached = new CachedEntry(CurrentVersion, copy);
         var root = _rootProvider();
 
         lock (_lock)
         {
             if (string.IsNullOrEmpty(root))
             {
-                CachePutLocked(itemId, copy);
+                CachePutLocked(itemId, cached);
                 return;
             }
 
@@ -88,35 +93,35 @@ public sealed class CleanyfinSegmentIndex
             {
                 if (!PrivateTree.LinkFree(dir, root))
                 {
-                    CachePutLocked(itemId, copy);
+                    CachePutLocked(itemId, cached);
                     return;
                 }
 
                 Directory.CreateDirectory(dir);
                 if (!PrivateTree.LinkFree(path, root))
                 {
-                    CachePutLocked(itemId, copy);
+                    CachePutLocked(itemId, cached);
                     return;
                 }
 
-                var payload = new IndexDocument(1, copy);
+                var payload = new IndexDocument(CurrentVersion, copy);
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions);
                 if (bytes.Length > MaxIndexFileBytes)
                 {
                     _logger?.LogWarning("cleanyfin: segment classification index for {ItemId} exceeded {Limit} bytes; dropping stale disk file", itemId, MaxIndexFileBytes);
                     TryDeleteStaleDiskFileLocked(root, path);
-                    CachePutLocked(itemId, copy);
+                    CachePutLocked(itemId, cached);
                     return;
                 }
 
                 PluginMarkingStore.WriteAtomic(path, bytes);
-                CachePutLocked(itemId, copy);
+                CachePutLocked(itemId, cached);
             }
             catch (Exception ex)
             {
                 _logger?.LogWarning(ex, "cleanyfin: failed to persist segment classification index for {ItemId}", itemId);
                 TryDeleteStaleDiskFileLocked(root, path);
-                CachePutLocked(itemId, copy);
+                CachePutLocked(itemId, cached);
             }
         }
     }
@@ -156,24 +161,51 @@ public sealed class CleanyfinSegmentIndex
         if (itemId == Guid.Empty)
             return null;
 
+        CachedEntry? found = null;
         lock (_lock)
         {
             if (_cache.TryGetValue(itemId, out var cached))
-                return cached;
-
-            var fromDisk = TryLoadFromDiskLocked(itemId);
-            if (fromDisk is not null)
             {
-                CachePutLocked(itemId, fromDisk);
-                return fromDisk;
+                found = cached;
             }
+            else
+            {
+                var fromDisk = TryLoadFromDiskLocked(itemId);
+                if (fromDisk is not null)
+                {
+                    CachePutLocked(itemId, fromDisk);
+                    found = fromDisk;
+                }
+            }
+        }
+
+        if (found is not null)
+        {
+            // Legacy v1 index files predate mute indexing; merge current household mutes so upgraded installs work immediately.
+            if (found.Version < CurrentVersion)
+            {
+                var fallback = TryReadHouseholdFallback(itemId, item, config);
+                if (fallback is { Count: > 0 })
+                {
+                    var extraMutes = fallback.Where(s => string.Equals(s.Action, CleanyfinSegmentProvider.MuteAction, StringComparison.OrdinalIgnoreCase)).ToArray();
+                    if (extraMutes.Length > 0)
+                    {
+                        var merged = new ClassifiedSegment[found.Segments.Count + extraMutes.Length];
+                        for (int i = 0; i < found.Segments.Count; i++) merged[i] = found.Segments[i];
+                        for (int i = 0; i < extraMutes.Length; i++) merged[found.Segments.Count + i] = extraMutes[i];
+                        return merged;
+                    }
+                }
+            }
+
+            return found.Segments;
         }
 
         // Pre-upgrade fallback: reconstruct household snapshot metadata lazily outside _lock (acquires HouseholdMarking.Lock).
         return TryReadHouseholdFallback(itemId, item, config);
     }
 
-    private IReadOnlyList<ClassifiedSegment>? TryLoadFromDiskLocked(Guid itemId)
+    private CachedEntry? TryLoadFromDiskLocked(Guid itemId)
     {
         var root = _rootProvider();
         if (string.IsNullOrEmpty(root))
@@ -190,7 +222,9 @@ public sealed class CleanyfinSegmentIndex
             var bytes = new byte[fs.Length];
             fs.ReadExactly(bytes);
             var doc = JsonSerializer.Deserialize<IndexDocument>(bytes, JsonOptions);
-            return doc is { Version: 1, Segments: not null } ? doc.Segments : null;
+            return doc is { Version: >= 1 and <= CurrentVersion, Segments: not null }
+                ? new CachedEntry(doc.Version, doc.Segments)
+                : null;
         }
         catch (Exception ex)
         {
@@ -213,23 +247,43 @@ public sealed class CleanyfinSegmentIndex
 
         var type = CleanyfinSegmentProvider.EffectiveSegmentType(config?.SegmentType);
         var categories = CleanyfinSegmentProvider.ParseCategories(config?.SegmentCategories);
-        var accepted = CleanyfinSegmentProvider.AcceptClassified(
+        var apiAnnotations = snapshot.Annotations.Select(a => new CleanyfinSegmentProvider.ApiSegment
+        {
+            StartMs = a.StartMs,
+            EndMs = a.EndMs,
+            Category = a.Category,
+            Severity = a.Severity,
+            Action = a.Action,
+        }).ToArray();
+
+        var skips = CleanyfinSegmentProvider.AcceptClassified(
             itemId,
-            snapshot.Annotations.Select(a => new CleanyfinSegmentProvider.ApiSegment
-            {
-                StartMs = a.StartMs,
-                EndMs = a.EndMs,
-                Category = a.Category,
-                Severity = a.Severity,
-                Action = a.Action,
-            }),
+            apiAnnotations,
             item?.RunTimeTicks,
             categories,
             type,
             source: "household",
-            actions: CleanyfinSegmentProvider.LocalSkipActions);
+            actions: CleanyfinSegmentProvider.LocalSkipActions,
+            classifiedAction: CleanyfinSegmentProvider.SkipAction);
 
-        return accepted.Count == 0 ? null : accepted.Select(x => x.Classified).ToArray();
+        var mutes = CleanyfinSegmentProvider.AcceptClassified(
+            itemId,
+            apiAnnotations,
+            item?.RunTimeTicks,
+            categories,
+            type,
+            source: "household",
+            actions: CleanyfinSegmentProvider.LocalMuteActions,
+            classifiedAction: CleanyfinSegmentProvider.MuteAction);
+
+        if (skips.Count == 0 && mutes.Count == 0)
+            return null;
+
+        var combined = new ClassifiedSegment[skips.Count + mutes.Count];
+        int idx = 0;
+        foreach (var s in skips) combined[idx++] = s.Classified;
+        foreach (var m in mutes) combined[idx++] = m.Classified;
+        return combined;
     }
 
     private void TryDeleteStaleDiskFileLocked(string root, string path)
@@ -245,7 +299,7 @@ public sealed class CleanyfinSegmentIndex
         }
     }
 
-    private void CachePutLocked(Guid itemId, IReadOnlyList<ClassifiedSegment> value)
+    private void CachePutLocked(Guid itemId, CachedEntry value)
     {
         if (_cache.Count >= MaxMemoryEntries && !_cache.ContainsKey(itemId))
             _cache.Clear();

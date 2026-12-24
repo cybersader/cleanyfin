@@ -130,6 +130,9 @@ internal sealed class MediaSegmentsActionFilter : IAsyncActionFilter
         var byKey = new Dictionary<(long StartTicks, long EndTicks, MediaSegmentType Type), List<ClassifiedSegment>>();
         foreach (var entry in classified)
         {
+            // Mute entries are served exclusively via the browser live-muting endpoint and never map to MediaSegmentDto skips.
+            if (string.Equals(entry.Action, CleanyfinSegmentProvider.MuteAction, StringComparison.OrdinalIgnoreCase))
+                continue;
             var key = (entry.StartTicks, entry.EndTicks, entry.Type);
             if (!byKey.TryGetValue(key, out var list))
             {

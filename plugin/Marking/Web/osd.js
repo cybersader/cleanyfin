@@ -24,6 +24,101 @@
     syncQueued: false,
   };
 
+  const muteState = {
+    video: null,
+    videoSrc: '',
+    authKey: '',
+    itemId: '',
+    resolvedFromSession: false,
+    lastSessionCheckAt: 0,
+    startOffsetMs: 0,
+    runtimeMs: 0,
+    mutes: [],
+    loadSeq: 0,
+    retryTimer: 0,
+    pollTimer: 0,
+    autoMuted: false,
+    userWantsMuted: false,
+    expectedMuted: null,
+    listeners: null,
+  };
+
+  function parseVideoMediaInfo(src) {
+    const text = String(src ?? '');
+    if (!text) return { itemId: '', startOffsetMs: 0 };
+    const idMatch = text.match(/\/videos\/([0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\//i);
+    const itemId = idMatch ? idMatch[1].replace(/-/g, '').toLowerCase() : '';
+    const ticksMatch = text.match(/[?&]StartTimeTicks=(\d+)/i);
+    const startOffsetMs = ticksMatch ? Math.max(0, Math.round(Number(ticksMatch[1]) / TICKS_PER_MS)) : 0;
+    return { itemId, startOffsetMs };
+  }
+
+  function computePlaybackPositionMs(video, startOffsetMs, runtimeMs) {
+    if (!video || !Number.isFinite(video.currentTime)) return null;
+    let posMs = Math.max(0, video.currentTime * 1000);
+    if (startOffsetMs > 0) {
+      if (!Number.isFinite(video.duration)) {
+        // Progressive FFmpeg transcodes frequently expose Infinity/NaN duration with a zero-based currentTime.
+        posMs += startOffsetMs;
+      } else if (runtimeMs > 0) {
+        const margin = Math.min(2000, startOffsetMs / 2);
+        if (video.duration * 1000 < runtimeMs - margin) {
+          posMs += startOffsetMs;
+        }
+      }
+    }
+    return posMs;
+  }
+
+  function isPositionInMuteSpan(mutes, posMs) {
+    if (!Array.isArray(mutes) || mutes.length === 0 || posMs === null || !Number.isFinite(posMs)) return false;
+    let lo = 0;
+    let hi = mutes.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const span = mutes[mid];
+      if (posMs < span.startMs) {
+        hi = mid - 1;
+      } else if (posMs >= span.endMs) {
+        lo = mid + 1;
+      } else {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function normalizeMuteSpans(raw) {
+    if (!Array.isArray(raw)) return [];
+    const cleaned = [];
+    for (const s of raw) {
+      if (!s || typeof s.startMs !== 'number' || typeof s.endMs !== 'number') continue;
+      if (!Number.isFinite(s.startMs) || !Number.isFinite(s.endMs) || s.endMs <= s.startMs || s.startMs < 0) continue;
+      cleaned.push({ startMs: s.startMs, endMs: s.endMs });
+    }
+    if (cleaned.length <= 1) return cleaned;
+    cleaned.sort((a, b) => (a.startMs - b.startMs) || (a.endMs - b.endMs));
+    // Merge overlapping or touching spans so binary search in isPositionInMuteSpan is always exact.
+    const merged = [cleaned[0]];
+    for (let i = 1; i < cleaned.length; i++) {
+      const prev = merged[merged.length - 1];
+      const next = cleaned[i];
+      if (next.startMs <= prev.endMs) {
+        if (next.endMs > prev.endMs) prev.endMs = next.endMs;
+      } else {
+        merged.push(next);
+      }
+    }
+    return merged;
+  }
+
+  window.__cleanyfinMuteCore = {
+    parseVideoMediaInfo,
+    computePlaybackPositionMs,
+    isPositionInMuteSpan,
+    normalizeMuteSpans,
+  };
+
   function sanitizeHeaderValue(value) {
     return String(value ?? '').replace(/[\r\n"\\\x00-\x1f\x7f]/g, '').slice(0, 200);
   }
@@ -327,6 +422,7 @@
       itemId,
       itemName: active.NowPlayingItem.Name || 'current video',
       atMs,
+      runtimeMs: runtimeMs || 0,
       reportAgeMs,
       observed: {
         sessionPositionMs,
@@ -519,6 +615,288 @@
     return group;
   }
 
+  function ensureMutePill() {
+    let pill = document.getElementById('cleanyfinMutePill');
+    const host = getToastHost();
+    if (!pill) {
+      pill = document.createElement('div');
+      pill.id = 'cleanyfinMutePill';
+      pill.className = 'cleanyfin-mute-pill';
+      pill.setAttribute('role', 'status');
+      pill.setAttribute('aria-live', 'off');
+      pill.dataset.visible = 'false';
+      pill.textContent = 'Muted';
+    }
+    if (host && pill.parentElement !== host) host.appendChild(pill);
+    return pill;
+  }
+
+  function setMutePillVisible(visible) {
+    const existing = document.getElementById('cleanyfinMutePill');
+    if (!visible) {
+      if (existing) existing.dataset.visible = 'false';
+      return;
+    }
+    const pill = ensureMutePill();
+    pill.dataset.visible = 'true';
+  }
+
+  function applyVideoMuted(video, nextMuted) {
+    if (!video || video.muted === nextMuted) return;
+    muteState.expectedMuted = nextMuted;
+    video.muted = nextMuted;
+  }
+
+  function stopMutePolling() {
+    if (muteState.pollTimer) {
+      window.clearInterval(muteState.pollTimer);
+      muteState.pollTimer = 0;
+    }
+  }
+
+  function updateMutePolling() {
+    const v = muteState.video;
+    const shouldPoll = Boolean(v && !v.paused && !v.ended && muteState.mutes.length > 0);
+    if (shouldPoll && !muteState.pollTimer) {
+      muteState.pollTimer = window.setInterval(evaluateLiveMute, 30);
+    } else if (!shouldPoll && muteState.pollTimer) {
+      stopMutePolling();
+    }
+  }
+
+  function releaseAutoMute(video) {
+    if (muteState.autoMuted && video) {
+      muteState.autoMuted = false;
+      applyVideoMuted(video, Boolean(muteState.userWantsMuted));
+    } else {
+      muteState.autoMuted = false;
+    }
+    setMutePillVisible(false);
+  }
+
+  function evaluateLiveMute() {
+    const v = muteState.video;
+    if (!v || muteState.mutes.length === 0 || v.ended) {
+      releaseAutoMute(v);
+      updateMutePolling();
+      return;
+    }
+    const posMs = computePlaybackPositionMs(v, muteState.startOffsetMs, muteState.runtimeMs);
+    const inSpan = !v.paused && isPositionInMuteSpan(muteState.mutes, posMs);
+    if (inSpan) {
+      if (!muteState.autoMuted) {
+        muteState.autoMuted = true;
+      }
+      if (!v.muted) {
+        applyVideoMuted(v, true);
+      }
+      setMutePillVisible(true);
+    } else if (muteState.autoMuted) {
+      releaseAutoMute(v);
+    }
+  }
+
+  function detachMuteVideo() {
+    window.clearTimeout(muteState.retryTimer);
+    muteState.retryTimer = 0;
+    stopMutePolling();
+    const v = muteState.video;
+    if (v && muteState.listeners) {
+      for (const [evt, fn] of Object.entries(muteState.listeners)) {
+        v.removeEventListener(evt, fn);
+      }
+    }
+    releaseAutoMute(v);
+    muteState.video = null;
+    muteState.videoSrc = '';
+    muteState.itemId = '';
+    muteState.resolvedFromSession = false;
+    muteState.lastSessionCheckAt = 0;
+    muteState.startOffsetMs = 0;
+    muteState.runtimeMs = 0;
+    muteState.mutes = [];
+    muteState.listeners = null;
+    muteState.expectedMuted = null;
+    muteState.loadSeq += 1;
+  }
+
+  async function resolveDeviceSessionForMute(ctx) {
+    if (!ctx.deviceId) return null;
+    const res = await apiFetch(ctx, `Sessions?DeviceId=${encodeURIComponent(ctx.deviceId)}`);
+    if (res.status !== 200 || !Array.isArray(res.body)) return null;
+    // Match strictly on this browser's own DeviceId (never adopt another device such as a TV) and skip STALE_MS
+    // so resuming after a long pause still resolves the item cleanly.
+    const active = res.body.find(
+      (s) => s && s.NowPlayingItem && s.DeviceId === ctx.deviceId && String(s.UserId || '').replace(/-/g, '') === ctx.userId,
+    );
+    if (!active) return null;
+    const itemId = String(active.NowPlayingItem.Id || '').replace(/-/g, '').toLowerCase();
+    if (!itemId) return null;
+    const runtimeTicks = active.NowPlayingItem.RunTimeTicks;
+    const runtimeMs = typeof runtimeTicks === 'number' && runtimeTicks > 0 ? Math.round(runtimeTicks / TICKS_PER_MS) : 0;
+    const sessionPositionMs = Math.max(0, Math.round((active.PlayState?.PositionTicks ?? 0) / TICKS_PER_MS));
+    return { itemId, runtimeMs, sessionPositionMs };
+  }
+
+  async function fetchMutesForVideo(ctx, video, seq, attempt = 0) {
+    if (muteState.loadSeq !== seq || muteState.video !== video) return;
+
+    const currentSrc = video.currentSrc || video.src || '';
+    if (!currentSrc) return;
+
+    const parsed = parseVideoMediaInfo(currentSrc);
+    let itemId = parsed.itemId;
+    let startOffsetMs = parsed.startOffsetMs;
+    let runtimeMs = muteState.runtimeMs;
+    let resolvedFromSession = !itemId;
+
+    try {
+      if (!itemId || startOffsetMs > 0) {
+        muteState.lastSessionCheckAt = Date.now();
+        const sess = await resolveDeviceSessionForMute(ctx);
+        if (muteState.loadSeq !== seq || muteState.video !== video) return;
+        if (sess) {
+          if (!itemId) {
+            itemId = sess.itemId;
+            // Detect zero-based transcoded HLS/blob timeline offset if the server reports a much later position.
+            if (sess.sessionPositionMs > 10_000 && Number.isFinite(video.currentTime) && video.currentTime < 15) {
+              const shortDuration = !Number.isFinite(video.duration)
+                || (sess.runtimeMs > 0 && video.duration * 1000 < sess.runtimeMs - 2000);
+              if (shortDuration) {
+                startOffsetMs = Math.max(0, Math.round(sess.sessionPositionMs - video.currentTime * 1000));
+              }
+            }
+          }
+          if (sess.runtimeMs) runtimeMs = sess.runtimeMs;
+        } else if ((!itemId || (startOffsetMs > 0 && !runtimeMs)) && attempt < 3) {
+          const delay = attempt === 0 ? 750 : attempt === 1 ? 1500 : 3000;
+          muteState.retryTimer = window.setTimeout(() => {
+            void fetchMutesForVideo(ctx, video, seq, attempt + 1);
+          }, delay);
+          if (!itemId) return;
+        }
+      }
+
+      if (!itemId) return;
+      const itemChanged = itemId !== muteState.itemId;
+      muteState.itemId = itemId;
+      muteState.resolvedFromSession = resolvedFromSession;
+      muteState.startOffsetMs = startOffsetMs;
+      if (runtimeMs) muteState.runtimeMs = runtimeMs;
+
+      if (!itemChanged && muteState.mutes.length > 0) {
+        evaluateLiveMute();
+        updateMutePolling();
+        return;
+      }
+
+      const res = await apiFetch(ctx, `Cleanyfin/marking/items/${encodeURIComponent(itemId)}/mutes`);
+      if (muteState.loadSeq !== seq || muteState.video !== video) return;
+      if (res.status === 200 && res.body) {
+        muteState.mutes = normalizeMuteSpans(res.body.mutes);
+        evaluateLiveMute();
+        updateMutePolling();
+      }
+    } catch {
+      if (muteState.loadSeq === seq && muteState.video === video && attempt < 2) {
+        muteState.retryTimer = window.setTimeout(() => {
+          void fetchMutesForVideo(ctx, video, seq, attempt + 1);
+        }, attempt === 0 ? 1000 : 2500);
+      }
+    }
+  }
+
+  function findActiveVideoElement() {
+    const osdPage = getActiveOsdPage();
+    if (osdPage) {
+      const inOsd = osdPage.querySelector('video');
+      if (inOsd) return inOsd;
+    }
+    return document.querySelector('video.htmlvideoplayer');
+  }
+
+  function syncLiveMuting(ctx) {
+    const video = findActiveVideoElement();
+    if (!video || !ctx) {
+      if (muteState.video) detachMuteVideo();
+      return;
+    }
+
+    const src = video.currentSrc || video.src || '';
+    const authKey = `${ctx.userId}:${ctx.token}`;
+    if (muteState.video === video && muteState.videoSrc === src && muteState.authKey === authKey) {
+      updateMutePolling();
+      return;
+    }
+
+    detachMuteVideo();
+    muteState.video = video;
+    muteState.videoSrc = src;
+    muteState.authKey = authKey;
+    muteState.userWantsMuted = Boolean(video.muted);
+    muteState.autoMuted = false;
+    muteState.expectedMuted = null;
+
+    const seq = muteState.loadSeq;
+    const onVolumeChange = () => {
+      if (muteState.video !== video) return;
+      if (muteState.expectedMuted !== null && video.muted === muteState.expectedMuted) {
+        muteState.expectedMuted = null;
+        return;
+      }
+      muteState.expectedMuted = null;
+      if (!muteState.autoMuted) {
+        muteState.userWantsMuted = Boolean(video.muted);
+      } else if (!video.muted) {
+        muteState.userWantsMuted = false;
+        evaluateLiveMute();
+      }
+    };
+    const onMediaTick = (evt) => {
+      if (muteState.video !== video) return;
+      const latestSrc = video.currentSrc || video.src || '';
+      if (latestSrc && latestSrc !== muteState.videoSrc) {
+        syncLiveMuting(getApi());
+        return;
+      }
+      if (evt && evt.type === 'playing' && latestSrc) {
+        const needsSessionRefresh = muteState.resolvedFromSession
+          || !muteState.itemId
+          || (muteState.startOffsetMs > 0 && !muteState.runtimeMs);
+        if (needsSessionRefresh && Date.now() - muteState.lastSessionCheckAt >= 1500) {
+          const currentCtx = getApi();
+          if (currentCtx) void fetchMutesForVideo(currentCtx, video, muteState.loadSeq, 0);
+        }
+      }
+      evaluateLiveMute();
+      updateMutePolling();
+    };
+    const onPauseOrEnd = () => {
+      if (muteState.video !== video) return;
+      releaseAutoMute(video);
+      updateMutePolling();
+    };
+
+    muteState.listeners = {
+      play: onMediaTick,
+      playing: onMediaTick,
+      seeking: onMediaTick,
+      seeked: onMediaTick,
+      loadedmetadata: onMediaTick,
+      pause: onPauseOrEnd,
+      ended: onPauseOrEnd,
+      emptied: onPauseOrEnd,
+      volumechange: onVolumeChange,
+    };
+    for (const [evt, fn] of Object.entries(muteState.listeners)) {
+      video.addEventListener(evt, fn);
+    }
+
+    if (src) {
+      void fetchMutesForVideo(ctx, video, seq, 0);
+    }
+  }
+
   function unmountControls() {
     const existing = document.getElementById('cleanyfinOsdGroup');
     if (existing) existing.remove();
@@ -526,6 +904,9 @@
 
   async function syncOsd() {
     state.syncQueued = false;
+    const ctx = getApi();
+    syncLiveMuting(ctx);
+
     const osdPage = getActiveOsdPage();
     if (!osdPage) {
       if (state.spanStart) {
@@ -537,7 +918,6 @@
     const buttonsRow = osdPage.querySelector('.videoOsdBottom .buttons');
     if (!buttonsRow) return;
 
-    const ctx = getApi();
     if (!ctx) {
       unmountControls();
       return;
@@ -600,9 +980,11 @@
   }, true);
 
   document.addEventListener('fullscreenchange', () => {
-    const toast = document.getElementById('cleanyfinOsdToast');
     const host = getToastHost();
-    if (toast && host && toast.parentElement !== host) host.appendChild(toast);
+    for (const id of ['cleanyfinOsdToast', 'cleanyfinMutePill']) {
+      const el = document.getElementById(id);
+      if (el && host && el.parentElement !== host) host.appendChild(el);
+    }
   });
 
   const observer = new MutationObserver(scheduleSync);

@@ -82,8 +82,14 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
     /// </summary>
     internal const string SkipAction = "skip";
 
+    /// <summary>Browser-only live audio mute action; never emitted as a native Jellyfin skip segment.</summary>
+    internal const string MuteAction = "mute";
+
     /// <summary>Annotation actions a household snapshot turns into native skips. A cut becomes a cooperative skip here.</summary>
     internal static readonly IReadOnlySet<string> LocalSkipActions = new HashSet<string>(StringComparer.Ordinal) { "skip", "cut" };
+
+    /// <summary>Annotation action indexed exclusively for browser live audio muting (case-insensitive to match Hub precedence).</summary>
+    internal static readonly IReadOnlySet<string> LocalMuteActions = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { MuteAction };
 
     /// <summary>Segment type used when the setting is empty or not one of <see cref="AllowedSegmentTypes"/>.</summary>
     internal const MediaSegmentType DefaultSegmentType = MediaSegmentType.Commercial;
@@ -157,16 +163,23 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         var type = EffectiveSegmentType(config?.SegmentType);
         var categories = ParseCategories(config?.SegmentCategories);
         var local = LocalSegments(request.ItemId, item, type, categories);
-        var result = new List<MediaSegmentDto>(local.Count);
-        var classified = new List<ClassifiedSegment>(local.Count);
-        var localSpans = new HashSet<(long StartTicks, long EndTicks)>();
-        foreach (var entry in local)
+        var result = new List<MediaSegmentDto>(local.Skips.Count);
+        var classified = new List<ClassifiedSegment>(local.Skips.Count + local.Mutes.Count);
+        var localSkipSpans = new HashSet<(long StartTicks, long EndTicks)>();
+        foreach (var entry in local.Skips)
         {
-            if (localSpans.Add((entry.Dto.StartTicks, entry.Dto.EndTicks)))
+            if (localSkipSpans.Add((entry.Dto.StartTicks, entry.Dto.EndTicks)))
             {
                 result.Add(entry.Dto);
             }
             classified.Add(entry.Classified);
+        }
+
+        var localMuteSpans = new HashSet<(long StartTicks, long EndTicks)>();
+        foreach (var mute in local.Mutes)
+        {
+            localMuteSpans.Add((mute.StartTicks, mute.EndTicks));
+            classified.Add(mute);
         }
 
         var rawApiBase = config is null ? "http://localhost:8080" : config.ApiBaseUrl;
@@ -201,21 +214,33 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             return result;
         }
 
-        var hubSpans = new HashSet<(long StartTicks, long EndTicks)>();
-        foreach (var s in await HubSegments(request.ItemId, item, apiBases, type, categories, useCalibration, subscribedCurators, curatorsOnly, cancellationToken).ConfigureAwait(false))
+        var hubBatch = await HubSegments(request.ItemId, item, apiBases, type, categories, useCalibration, subscribedCurators, curatorsOnly, cancellationToken).ConfigureAwait(false);
+        var hubSkipSpans = new HashSet<(long StartTicks, long EndTicks)>();
+        foreach (var s in hubBatch.Skips)
         {
             var span = (s.Dto.StartTicks, s.Dto.EndTicks);
             // Household published marks always take precedence over community hub segments at the exact same span.
-            if (localSpans.Contains(span))
+            if (localSkipSpans.Contains(span))
             {
                 continue;
             }
 
-            if (hubSpans.Add(span))
+            if (hubSkipSpans.Add(span))
             {
                 result.Add(s.Dto);
             }
             classified.Add(s.Classified);
+        }
+
+        foreach (var m in hubBatch.Mutes)
+        {
+            var span = (m.StartTicks, m.EndTicks);
+            if (localMuteSpans.Contains(span))
+            {
+                continue;
+            }
+
+            classified.Add(m);
         }
 
         // Never overwrite the persisted classification index when the scan/refresh was cancelled: Jellyfin aborts its
@@ -225,7 +250,14 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         return result;
     }
 
-    private IReadOnlyList<(MediaSegmentDto Dto, ClassifiedSegment Classified)> LocalSegments(Guid itemId, BaseItem item, MediaSegmentType type, IReadOnlySet<string>? categories)
+    private readonly record struct SegmentBatch(
+        IReadOnlyList<(MediaSegmentDto Dto, ClassifiedSegment Classified)> Skips,
+        IReadOnlyList<ClassifiedSegment> Mutes)
+    {
+        public static readonly SegmentBatch Empty = new(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>(), Array.Empty<ClassifiedSegment>());
+    }
+
+    private SegmentBatch LocalSegments(Guid itemId, BaseItem item, MediaSegmentType type, IReadOnlySet<string>? categories)
     {
         var read = _household.Read(itemId);
         if (read.Snapshot is not { } snapshot)
@@ -239,7 +271,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                 _logger.LogInformation("cleanyfin: household snapshot for {ItemId} not used ({Refusal})", itemId, read.Refusal);
             }
 
-            return Array.Empty<(MediaSegmentDto, ClassifiedSegment)>();
+            return SegmentBatch.Empty;
         }
 
         // Marks belong to the exact file they were made on. A cheap size check catches a replaced file; the full
@@ -247,26 +279,43 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         if (!string.IsNullOrEmpty(item.Path) && File.Exists(item.Path) && new FileInfo(item.Path).Length != snapshot.Binding.SizeBytes)
         {
             _logger.LogInformation("cleanyfin: household snapshot for {ItemId} not used (FileChanged)", itemId);
-            return Array.Empty<(MediaSegmentDto, ClassifiedSegment)>();
+            return SegmentBatch.Empty;
         }
 
-        return AcceptClassified(
+        var apiSegments = snapshot.Annotations
+            .Select(a => new ApiSegment { StartMs = a.StartMs, EndMs = a.EndMs, Category = a.Category, Severity = a.Severity, Action = a.Action })
+            .ToArray();
+
+        var skips = AcceptClassified(
             itemId,
-            snapshot.Annotations.Select(a => new ApiSegment { StartMs = a.StartMs, EndMs = a.EndMs, Category = a.Category, Severity = a.Severity, Action = a.Action }),
+            apiSegments,
             item.RunTimeTicks,
             categories,
             type,
             source: "household",
-            actions: LocalSkipActions);
+            actions: LocalSkipActions,
+            classifiedAction: SkipAction);
+
+        var mutes = AcceptClassified(
+            itemId,
+            apiSegments,
+            item.RunTimeTicks,
+            categories,
+            type,
+            source: "household",
+            actions: LocalMuteActions,
+            classifiedAction: MuteAction).Select(x => x.Classified).ToArray();
+
+        return new SegmentBatch(skips, mutes);
     }
 
-    private readonly record struct MirrorAttempt(bool Done, IReadOnlyList<(MediaSegmentDto Dto, ClassifiedSegment Classified)> Segments, string? FailureReason, Exception? Error)
+    private readonly record struct MirrorAttempt(bool Done, SegmentBatch Segments, string? FailureReason, Exception? Error)
     {
-        public static MirrorAttempt Terminal(IReadOnlyList<(MediaSegmentDto Dto, ClassifiedSegment Classified)> segments) => new(true, segments, null, null);
-        public static MirrorAttempt RetryNext(string reason, Exception? error = null) => new(false, Array.Empty<(MediaSegmentDto, ClassifiedSegment)>(), reason, error);
+        public static MirrorAttempt Terminal(SegmentBatch segments) => new(true, segments, null, null);
+        public static MirrorAttempt RetryNext(string reason, Exception? error = null) => new(false, SegmentBatch.Empty, reason, error);
     }
 
-    private async Task<IReadOnlyList<(MediaSegmentDto Dto, ClassifiedSegment Classified)>> HubSegments(
+    private async Task<SegmentBatch> HubSegments(
         Guid itemId,
         BaseItem item,
         IReadOnlyList<string> apiBases,
@@ -289,7 +338,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         {
             if (cancellationToken.IsCancellationRequested)
             {
-                return Array.Empty<(MediaSegmentDto, ClassifiedSegment)>();
+                return SegmentBatch.Empty;
             }
 
             var apiBase = apiBases[i];
@@ -326,7 +375,28 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             }
         }
 
-        return Array.Empty<(MediaSegmentDto, ClassifiedSegment)>();
+        return SegmentBatch.Empty;
+    }
+
+    private static SegmentBatch AcceptHubBatch(
+        Guid itemId,
+        IEnumerable<ApiSegment>? segments,
+        long? runTimeTicks,
+        IReadOnlySet<string>? categories,
+        MediaSegmentType type,
+        IReadOnlyList<string> subscribedCurators,
+        bool curatorsOnly,
+        bool requireDurationMatch = false)
+    {
+        var resolvedSkips = ResolveCuratorPrecedence(segments, runTimeTicks, subscribedCurators, curatorsOnly, requireDurationMatch);
+        var skips = AcceptClassified(itemId, resolvedSkips, runTimeTicks, categories, type, source: "hub", actions: null, requireDurationMatch: requireDurationMatch, classifiedAction: SkipAction);
+
+        var resolvedMutes = ResolveCuratorPrecedenceForAction(segments, runTimeTicks, subscribedCurators, curatorsOnly, MuteAction, requireDurationMatch);
+        var mutes = AcceptClassified(itemId, resolvedMutes, runTimeTicks, categories, type, source: "hub", actions: LocalMuteActions, requireDurationMatch: requireDurationMatch, classifiedAction: MuteAction)
+            .Select(x => x.Classified)
+            .ToArray();
+
+        return new SegmentBatch(skips, mutes);
     }
 
     /// <summary>
@@ -370,7 +440,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                     _logger.LogWarning("cleanyfin: hub {Hub} refused segment lookup for {ItemId} with HTTP {Status}; not failing over", apiBase, itemId, status);
                 }
 
-                return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
+                return MirrorAttempt.Terminal(SegmentBatch.Empty);
             }
 
             if (!resp.IsSuccessStatusCode)
@@ -386,13 +456,12 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             parsed?.ByFingerprint?.TryGetValue(fp, out mine);
             if (mine is { Count: > 0 })
             {
-                var resolved = ResolveCuratorPrecedence(mine, item.RunTimeTicks, subscribedCurators, curatorsOnly, requireDurationMatch: true);
-                return MirrorAttempt.Terminal(AcceptClassified(itemId, resolved, item.RunTimeTicks, categories, type, source: "hub", requireDurationMatch: true));
+                return MirrorAttempt.Terminal(AcceptHubBatch(itemId, mine, item.RunTimeTicks, categories, type, subscribedCurators, curatorsOnly, requireDurationMatch: true));
             }
 
             if (!useCalibration)
             {
-                return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
+                return MirrorAttempt.Terminal(SegmentBatch.Empty);
             }
 
             // Fail-safe R04 calibration fallback: requires a known local runtime and an unambiguous
@@ -400,7 +469,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             long? localRuntimeMs = item.RunTimeTicks is > 0 ? item.RunTimeTicks.Value / TimeSpan.TicksPerMillisecond : null;
             if (localRuntimeMs is null)
             {
-                return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
+                return MirrorAttempt.Terminal(SegmentBatch.Empty);
             }
 
             var targetBuckets = new Dictionary<string, Dictionary<string, List<ApiSegment>>>(StringComparer.Ordinal);
@@ -424,7 +493,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                 else if (calV2Status >= 400 && calV2Status < 500)
                 {
                     _logger.LogWarning("cleanyfin: hub {Hub} refused v2 calibration lookup for {ItemId} with HTTP {Status}; not failing over", apiBase, itemId, calV2Status);
-                    return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
+                    return MirrorAttempt.Terminal(SegmentBatch.Empty);
                 }
                 else if (!calV2Resp.IsSuccessStatusCode)
                 {
@@ -449,7 +518,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                 else if (calStatus >= 400 && calStatus < 500)
                 {
                     _logger.LogWarning("cleanyfin: hub {Hub} refused calibration lookup for {ItemId} with HTTP {Status}; not failing over", apiBase, itemId, calStatus);
-                    return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
+                    return MirrorAttempt.Terminal(SegmentBatch.Empty);
                 }
                 else if (!calResp.IsSuccessStatusCode)
                 {
@@ -478,7 +547,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             if (v2FanoutExceeded || v1FanoutExceeded || combinedPrefixes.Count > MaxCalibrationBucketTargetPrefixes)
             {
                 _logger.LogWarning("cleanyfin: calibration bucket {Prefix} exceeded {Cap} target prefixes; failing safe", fpPrefix, MaxCalibrationBucketTargetPrefixes);
-                return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
+                return MirrorAttempt.Terminal(SegmentBatch.Empty);
             }
 
             var fetchFailure = await FetchTargetBucketsAsync(
@@ -495,7 +564,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             if (conflictV2)
             {
                 _logger.LogWarning("cleanyfin: conflicting v2 hub calibrations for {ItemId}; failing safe with no calibrated segments", itemId);
-                return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
+                return MirrorAttempt.Terminal(SegmentBatch.Empty);
             }
 
             if (chosenV2 is not null)
@@ -510,8 +579,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
 
                 var validV2TargetSegs = FilterTargetSegmentsByDuration(v2TargetSegs, chosenV2.TargetDurationMs);
                 var mapped = MapSegments(validV2TargetSegs, chosenV2.Map, localRuntimeMs.Value);
-                var resolvedMapped = ResolveCuratorPrecedence(mapped, item.RunTimeTicks, subscribedCurators, curatorsOnly);
-                return MirrorAttempt.Terminal(AcceptClassified(itemId, resolvedMapped, item.RunTimeTicks, categories, type, source: "hub"));
+                return MirrorAttempt.Terminal(AcceptHubBatch(itemId, mapped, item.RunTimeTicks, categories, type, subscribedCurators, curatorsOnly));
             }
 
             List<ApiCalibration>? candidates = null;
@@ -521,12 +589,12 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             if (conflict)
             {
                 _logger.LogWarning("cleanyfin: conflicting hub calibrations for {ItemId}; failing safe with no calibrated segments", itemId);
-                return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
+                return MirrorAttempt.Terminal(SegmentBatch.Empty);
             }
 
             if (chosen is null)
             {
-                return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
+                return MirrorAttempt.Terminal(SegmentBatch.Empty);
             }
 
             var targetFp = chosen.TargetFingerprint!;
@@ -539,13 +607,12 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
 
             var validTargetSegs = FilterTargetSegmentsByDuration(targetSegs, chosen.TargetDurationMs);
             var shifted = ShiftSegments(validTargetSegs, chosen.OffsetMs);
-            var resolvedShifted = ResolveCuratorPrecedence(shifted, item.RunTimeTicks, subscribedCurators, curatorsOnly);
-            return MirrorAttempt.Terminal(AcceptClassified(itemId, resolvedShifted, item.RunTimeTicks, categories, type, source: "hub"));
+            return MirrorAttempt.Terminal(AcceptHubBatch(itemId, shifted, item.RunTimeTicks, categories, type, subscribedCurators, curatorsOnly));
         }
         catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
         {
             _logger.LogDebug(ex, "cleanyfin: segment lookup cancelled for {ItemId}", itemId);
-            return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
+            return MirrorAttempt.Terminal(SegmentBatch.Empty);
         }
         catch (OperationCanceledException ex)
         {
@@ -588,7 +655,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                     _logger.LogWarning("cleanyfin: hub {Hub} refused calibrated target bucket for {ItemId} with HTTP {Status}; not failing over", apiBase, itemId, targetStatus);
                 }
 
-                return MirrorAttempt.Terminal(Array.Empty<(MediaSegmentDto, ClassifiedSegment)>());
+                return MirrorAttempt.Terminal(SegmentBatch.Empty);
             }
 
             if (!targetResp.IsSuccessStatusCode)
@@ -1015,6 +1082,15 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         long? runTimeTicks,
         IReadOnlyList<string> subscribedCurators,
         bool curatorsOnly,
+        bool requireDurationMatch = false) =>
+        ResolveCuratorPrecedenceForAction(segments, runTimeTicks, subscribedCurators, curatorsOnly, SkipAction, requireDurationMatch);
+
+    internal static IReadOnlyList<ApiSegment> ResolveCuratorPrecedenceForAction(
+        IEnumerable<ApiSegment>? segments,
+        long? runTimeTicks,
+        IReadOnlyList<string> subscribedCurators,
+        bool curatorsOnly,
+        string actionName,
         bool requireDurationMatch = false)
     {
         if (segments is null)
@@ -1044,7 +1120,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         long? runtimeMs = runTimeTicks is > 0 ? runTimeTicks.Value / TimeSpan.TicksPerMillisecond : null;
         const long maxTickableMs = long.MaxValue / TimeSpan.TicksPerMillisecond;
 
-        var items = new List<(ApiSegment Segment, int Tier, bool ValidSkip)>();
+        var items = new List<(ApiSegment Segment, int Tier, bool ValidAction)>();
         foreach (var s in segments)
         {
             if (s is null)
@@ -1052,8 +1128,8 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                 continue;
             }
 
-            bool validSkip = IsStructurallyValidSkipForPrecedence(s, runtimeMs, maxTickableMs, requireDurationMatch);
-            bool endorsed = validSkip && IsEndorsedBySubscribedCurator(s.EndorsedBy, s.EndorsedByIds, subscribedHandles, subscribedKeyIds);
+            bool validAction = IsStructurallyValidActionForPrecedence(s, actionName, runtimeMs, maxTickableMs, requireDurationMatch);
+            bool endorsed = validAction && IsEndorsedBySubscribedCurator(s.EndorsedBy, s.EndorsedByIds, subscribedHandles, subscribedKeyIds);
             int tier = !endorsed ? 0 : (s.CuratorLocked ? 2 : 1);
 
             if (curatorsOnly && tier == 0)
@@ -1061,14 +1137,14 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                 continue;
             }
 
-            items.Add((s, tier, validSkip));
+            items.Add((s, tier, validAction));
         }
 
         var result = new List<ApiSegment>(items.Count);
         for (int i = 0; i < items.Count; i++)
         {
             var current = items[i];
-            if (current.ValidSkip && current.Tier < 2 && !string.IsNullOrEmpty(current.Segment.Category))
+            if (current.ValidAction && current.Tier < 2 && !string.IsNullOrEmpty(current.Segment.Category))
             {
                 bool overridden = false;
                 for (int j = 0; j < items.Count; j++)
@@ -1079,7 +1155,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                     }
 
                     var other = items[j];
-                    if (!other.ValidSkip || other.Tier <= current.Tier)
+                    if (!other.ValidAction || other.Tier <= current.Tier)
                     {
                         continue;
                     }
@@ -1105,9 +1181,9 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         return result;
     }
 
-    private static bool IsStructurallyValidSkipForPrecedence(ApiSegment s, long? runtimeMs, long maxTickableMs, bool requireDurationMatch = false)
+    private static bool IsStructurallyValidActionForPrecedence(ApiSegment s, string actionName, long? runtimeMs, long maxTickableMs, bool requireDurationMatch = false)
     {
-        if (!string.Equals(s.Action, SkipAction, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(s.Action, actionName, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
@@ -1266,7 +1342,8 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         MediaSegmentType type = DefaultSegmentType,
         string source = "hub",
         IReadOnlySet<string>? actions = null,
-        bool requireDurationMatch = false)
+        bool requireDurationMatch = false,
+        string classifiedAction = SkipAction)
     {
         var result = new List<(MediaSegmentDto, ClassifiedSegment)>();
         if (segments is null)
@@ -1335,7 +1412,8 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
                 type,
                 s.Category?.Trim().ToLowerInvariant() ?? string.Empty,
                 s.Severity is >= 0 and <= 3 ? s.Severity : null,
-                source);
+                source,
+                classifiedAction);
             result.Add((dto, classified));
         }
 
