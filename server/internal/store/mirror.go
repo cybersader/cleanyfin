@@ -272,23 +272,27 @@ func (s *Store) ReplaceMirrorData(ctx context.Context, sourceURL string, data Mi
 		}
 	}
 
-	// Guard 2: only the same upstream may confirm removal of the last row,
-	// and a confirmation for one dump must never clear another.
-	emptySegments := len(segs) == 0 && existingSegs > 0
-	emptyTitles := !opts.PreserveTitles && len(titles) == 0 && existingTitles
-	emptyV2 := !opts.PreserveCalibrationsV2 && len(data.CalibrationsV2) == 0 && existingV2
-	upstreamEmpty := opts.TakedownsApplied || opts.EmptyConfirmed
-	if hasMirrorMeta != 0 && ((emptySegments && upstreamEmpty) || (emptyTitles && opts.TitlesEmptyConfirmed) ||
-		(emptyV2 && opts.CalibrationsV2EmptyConfirmed)) {
+	// Guard 2: only the same upstream may confirm removal of the last row or
+	// preserve optional tables during a temporary 404 rollback, and a
+	// confirmation for one dump must never clear another.
+	sameSource := false
+	if hasMirrorMeta != 0 {
 		var previous string
 		if err := tx.QueryRowContext(ctx, `SELECT value FROM mirror_meta WHERE key='source_url'`).Scan(&previous); err != nil {
 			return err
 		}
-		if previous == sourceURL {
-			emptySegments = emptySegments && !upstreamEmpty
-			emptyTitles = emptyTitles && !opts.TitlesEmptyConfirmed
-			emptyV2 = emptyV2 && !opts.CalibrationsV2EmptyConfirmed
-		}
+		sameSource = previous == sourceURL
+	}
+	preserveTitles := opts.PreserveTitles && sameSource
+	preserveV2 := opts.PreserveCalibrationsV2 && sameSource
+	emptySegments := len(segs) == 0 && existingSegs > 0
+	emptyTitles := !preserveTitles && len(titles) == 0 && existingTitles
+	emptyV2 := !preserveV2 && len(data.CalibrationsV2) == 0 && existingV2
+	upstreamEmpty := opts.TakedownsApplied || opts.EmptyConfirmed
+	if sameSource {
+		emptySegments = emptySegments && !upstreamEmpty
+		emptyTitles = emptyTitles && !opts.TitlesEmptyConfirmed
+		emptyV2 = emptyV2 && !opts.CalibrationsV2EmptyConfirmed
 	}
 	if !opts.AllowEmpty && (emptySegments || emptyTitles || emptyV2 || (len(cals) == 0 && existingCals > 0) || (len(curators) == 0 && existingCurs > 0)) {
 		return ErrEmptyMirrorSync
@@ -304,7 +308,7 @@ func (s *Store) ReplaceMirrorData(ctx context.Context, sourceURL string, data Mi
 	if _, err := tx.ExecContext(ctx, `DELETE FROM segment`); err != nil {
 		return err
 	}
-	if !opts.PreserveTitles {
+	if !preserveTitles {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM release_title`); err != nil {
 			return err
 		}
@@ -322,7 +326,7 @@ func (s *Store) ReplaceMirrorData(ctx context.Context, sourceURL string, data Mi
 			}
 		}
 	}
-	if !opts.PreserveCalibrationsV2 {
+	if !preserveV2 {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM calibration_v2`); err != nil {
 			return err
 		}

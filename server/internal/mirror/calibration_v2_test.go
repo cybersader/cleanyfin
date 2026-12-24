@@ -186,6 +186,16 @@ func TestSyncCalibrationV2RollbackAndSnapshotGuards(t *testing.T) {
 			if err := st.ReplaceMirrorData(ctx, "https://other.example", store.MirrorData{Segments: segs}, store.MirrorReplaceOptions{CalibrationsV2EmptyConfirmed: true}); !errors.Is(err, store.ErrEmptyMirrorSync) {
 				t.Fatalf("another source cleared maps: %v", err)
 			}
+			// Switching to a DIFFERENT older hub (404) must NOT preserve the first hub's v2 maps.
+			if err := st.ReplaceMirrorData(ctx, "https://other-legacy.example", store.MirrorData{Segments: segs}, store.MirrorReplaceOptions{PreserveCalibrationsV2: true}); !errors.Is(err, store.ErrEmptyMirrorSync) {
+				t.Fatalf("switching to different legacy source must not silently preserve old hub maps: %v", err)
+			}
+			if err := st.ReplaceMirrorData(ctx, "https://other-legacy.example", store.MirrorData{Segments: segs}, store.MirrorReplaceOptions{PreserveCalibrationsV2: true, AllowEmpty: true}); err != nil {
+				t.Fatalf("explicit allow-empty switch to different legacy source failed: %v", err)
+			}
+			if afterSwitch, _, err := st.DumpCalibrationsV2Page(ctx, "", 10, true); err != nil || len(afterSwitch) != 0 {
+				t.Fatalf("switching to different legacy hub kept first hub's v2 maps: %+v, %v", afterSwitch, err)
+			}
 		})
 	}
 }
