@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
@@ -37,7 +38,7 @@ import java.util.concurrent.atomic.AtomicLong
  * Design principles:
  * - Flat obsidian canvas with hairline dividers (no nested bordered boxes).
  * - Unmistakable D-pad focus: focused button turns crisp pure white (#FFFFFF) with dark text
- *   and gentle 1.04x lift; selected toggles use a calm warm tint so focus never competes.
+ *   and gentle 1.04x lift (see allowFocusGrowth); selected toggles use a calm warm tint so focus never competes.
  * - Concise labels, zero walls of text, white Jellyfin/Wholphin player marks, and a live
  *   grayed-out `http://` / `https://` prefix directly inside the server address input.
  */
@@ -100,6 +101,22 @@ class MainActivity : Activity() {
     private var testMuteActive: Boolean = false
     private var testMuteRestoreUnmute: Boolean = false
 
+    private lateinit var scrollView: ScrollView
+    private lateinit var root: LinearLayout
+    private lateinit var phoneSection: LinearLayout
+    private lateinit var setupSection: LinearLayout
+    private lateinit var settingsRow: LinearLayout
+    private lateinit var settingsButton: TvButton
+    private lateinit var settingsStatusText: TextView
+    private val phonePageButtons = mutableMapOf<PhonePage, TvButton>()
+    private lateinit var phonePageCaption: TextView
+    private lateinit var phoneQrImage: ImageView
+    private lateinit var phoneUrlText: TextView
+    private var phonePage: PhonePage = PhonePage.MARK
+    private var renderedPhoneUrl: String = ""
+    private var settingsExpanded: Boolean = false
+    private var setupWasComplete: Boolean? = null
+
     private var initialFocusApplied: Boolean = false
 
     @Volatile
@@ -111,7 +128,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         store = SecureTokenStore(this)
         recoverOrphanedMuteIfServiceStopped()
-        setContentView(buildUi())
+        setContentView(buildUi().also { allowFocusGrowth(it) })
         refreshUi()
     }
 
@@ -184,7 +201,7 @@ class MainActivity : Activity() {
         BindingCaptureState.isCapturing.set(false)
         BindingCaptureState.onCapturedKey = null
         if (::bindKeyButton.isInitialized) {
-            bindKeyButton.labelView.text = "Pick Button"
+            bindKeyButton.labelView.text = "Choose button"
         }
     }
 
@@ -199,13 +216,14 @@ class MainActivity : Activity() {
         val outer = FrameLayout(this).apply {
             setPadding(dp(44), dp(32), dp(44), dp(44))
         }
+        scrollView = scroll
         scroll.addView(outer)
 
         val maxColWidthPx = minOf(
             dp(700),
             (resources.displayMetrics.widthPixels - dp(88)).coerceAtLeast(dp(320)),
         )
-        val root = LinearLayout(this).apply {
+        root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = FrameLayout.LayoutParams(
                 maxColWidthPx,
@@ -237,14 +255,14 @@ class MainActivity : Activity() {
         val brandTextCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         brandTextCol.addView(
             TextView(this).apply {
-                text = "Cleanyfin Quick-Mark"
+                text = "Cleanyfin"
                 setTextColor(Color.parseColor("#F5F5F7"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
                 setTypeface(typeface, Typeface.BOLD)
             },
         )
         headerSummaryText = TextView(this).apply {
-            setTextColor(Color.parseColor("#8E8E96"))
+            setTextColor(Color.parseColor("#A6A6AE"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             setPadding(0, dp(2), 0, 0)
         }
@@ -293,7 +311,7 @@ class MainActivity : Activity() {
             },
         )
         readyMetaText = TextView(this).apply {
-            setTextColor(Color.parseColor("#8E8E96"))
+            setTextColor(Color.parseColor("#A6A6AE"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setPadding(dp(12), 0, 0, 0)
         }
@@ -304,9 +322,34 @@ class MainActivity : Activity() {
         readySection.addView(launchPlayerRow)
         root.addView(readySection)
 
+        phoneSection = buildPhoneSection()
+        root.addView(phoneSection)
+
+        // Once setup is finished it stays behind this one button.
+        settingsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(16), 0, dp(18))
+        }
+        settingsButton = makeTvButton("Settings") {
+            settingsExpanded = !settingsExpanded
+            refreshUi()
+        }
+        settingsRow.addView(settingsButton.root)
+        settingsStatusText = TextView(this).apply {
+            setTextColor(Color.parseColor("#A6A6AE"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setPadding(dp(16), 0, 0, 0)
+        }
+        settingsRow.addView(settingsStatusText)
+        root.addView(settingsRow)
+
+        setupSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(setupSection)
+
         // ---- 1. Server ----
-        root.addView(makeDivider())
-        val serverSec = makeSection("Server")
+        setupSection.addView(makeDivider())
+        val serverSec = makeSection("1. Jellyfin server")
         val (savedHttps, savedHost) = ServerUrl.splitScheme(store.serverUrl)
         useHttps = savedHttps
 
@@ -365,6 +408,7 @@ class MainActivity : Activity() {
         serverSec.addView(urlBar)
         updateSchemeUi()
 
+        serverSec.addView(makeCaption("This TV's name in Jellyfin. Word muting needs it so that another TV can't mute this one."))
         val filterBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -378,7 +422,7 @@ class MainActivity : Activity() {
             }
         }
         deviceFilterInput = EditText(this).apply {
-            hint = "Device filter: this TV's Jellyfin name (required for live muting)"
+            hint = "Living Room TV"
             inputType = InputType.TYPE_CLASS_TEXT
             isSingleLine = true
             background = null
@@ -396,17 +440,17 @@ class MainActivity : Activity() {
         serverSec.addView(filterBar)
 
         val serverBtnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        saveServerButton = makeTvButton("Save Server") { saveServerSettings() }
+        saveServerButton = makeTvButton("Save") { saveServerSettings() }
         serverBtnRow.addView(saveServerButton.root)
         serverSec.addView(serverBtnRow)
 
         serverErrorText = makeNoteText()
         serverSec.addView(serverErrorText)
-        root.addView(serverSec)
+        setupSection.addView(serverSec)
 
         // ---- 2. Account ----
-        root.addView(makeDivider())
-        val authSec = makeSection("Account")
+        setupSection.addView(makeDivider())
+        val authSec = makeSection("2. Sign in")
         quickConnectCodeText = TextView(this).apply {
             setTextColor(Color.parseColor("#D9B26A"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 34f)
@@ -417,10 +461,10 @@ class MainActivity : Activity() {
         authSec.addView(quickConnectCodeText)
 
         val authRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        signInButton = makeTvButton("Sign In with Quick Connect", iconRes = R.drawable.ic_jellyfin_white) {
+        signInButton = makeTvButton("Sign in with a code", iconRes = R.drawable.ic_jellyfin_white) {
             startQuickConnect()
         }
-        signOutButton = makeTvButton("Sign Out") { signOut() }
+        signOutButton = makeTvButton("Sign out") { signOut() }
         authRow.addView(signInButton.root)
         authRow.addView(spaceX(10))
         authRow.addView(signOutButton.root)
@@ -428,20 +472,27 @@ class MainActivity : Activity() {
 
         authNoteText = makeNoteText()
         authSec.addView(authNoteText)
-        root.addView(authSec)
+        setupSection.addView(authSec)
 
         // ---- 3. Remote Access ----
-        root.addView(makeDivider())
-        val svcSec = makeSection("Remote Access")
+        setupSection.addView(makeDivider())
+        val svcSec = makeSection("3. Allow the remote button")
+        svcSec.addView(
+            makeCaption(
+                "In Android's Accessibility settings, turn on Cleanyfin Quick-Mark. " +
+                    "It listens for the one remote button you choose and cannot read your screen.",
+            ),
+        )
         val svcRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        openAccessibilityButton = makeTvButton("Open Accessibility Settings") { openAccessibilitySettings() }
+        openAccessibilityButton = makeTvButton("Open Accessibility settings") { openAccessibilitySettings() }
         svcRow.addView(openAccessibilityButton.root)
         svcSec.addView(svcRow)
-        root.addView(svcSec)
+        setupSection.addView(svcSec)
 
         // ---- 4. Remote Button & Mode ----
-        root.addView(makeDivider())
-        val keySec = makeSection("Remote Button")
+        setupSection.addView(makeDivider())
+        val keySec = makeSection("4. Choose a remote button")
+        keySec.addView(makeCaption("Pick a button you don't normally use. You will press it while watching to mark a scene."))
         val keyRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -451,13 +502,13 @@ class MainActivity : Activity() {
                 bottomMargin = dp(10)
             }
         }
-        bindKeyButton = makeTvButton("Pick Button") { toggleBindCapture() }
+        bindKeyButton = makeTvButton("Choose button") { toggleBindCapture() }
         clearKeyButton = makeTvButton("Clear") {
             stopButtonCapture()
             store.clearTriggerButton()
             refreshUi()
         }
-        testMarkButton = makeTvButton("Test Mark") { runTestQuickMark() }
+        testMarkButton = makeTvButton("Send a test mark") { runTestQuickMark() }
         keyRow.addView(bindKeyButton.root)
         keyRow.addView(spaceX(10))
         keyRow.addView(clearKeyButton.root)
@@ -466,11 +517,11 @@ class MainActivity : Activity() {
         keySec.addView(keyRow)
 
         val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        modeModalButton = makeTvButton("Quick-Mark Menu") {
+        modeModalButton = makeTvButton("Show a menu") {
             store.triggerMode = SecureTokenStore.MODE_MODAL
             refreshUi()
         }
-        modeInstantButton = makeTvButton("Silent Instant Mark") {
+        modeInstantButton = makeTvButton("Mark instantly") {
             store.triggerMode = SecureTokenStore.MODE_INSTANT
             refreshUi()
         }
@@ -480,18 +531,18 @@ class MainActivity : Activity() {
         keySec.addView(modeRow)
 
         modeCaptionText = TextView(this).apply {
-            setTextColor(Color.parseColor("#8E8E96"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextColor(Color.parseColor("#A6A6AE"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             setPadding(0, dp(8), 0, 0)
         }
         keySec.addView(modeCaptionText)
 
         keyNoteText = makeNoteText()
         keySec.addView(keyNoteText)
-        root.addView(keySec)
+        setupSection.addView(keySec)
 
         // Optional section: Live Profanity Muting (Experimental)
-        root.addView(makeDivider())
+        setupSection.addView(makeDivider())
         val muteSec = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(16), 0, dp(18))
@@ -508,14 +559,14 @@ class MainActivity : Activity() {
         }
         muteHeader.addView(
             TextView(this).apply {
-                text = "Live Profanity Muting (Experimental)"
+                text = "Mute words on this TV (experimental)"
                 setTextColor(Color.parseColor("#F5F5F7"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
                 setTypeface(typeface, Typeface.BOLD)
             },
         )
         liveMuteStatusValue = TextView(this).apply {
-            setTextColor(Color.parseColor("#8E8E96"))
+            setTextColor(Color.parseColor("#A6A6AE"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             gravity = Gravity.END
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -541,10 +592,10 @@ class MainActivity : Activity() {
         liveMuteOnButton = makeTvButton("On") {
             store.liveMuteEnabled = true
             LiveMuteBridge.notifyConfigChanged()
-            setNote(liveMuteNoteText, "Live muting enabled. Start a movie in Wholphin or Jellyfin TV to test.", isError = false)
+            setNote(liveMuteNoteText, "Word muting is on. Start a movie that has muted words marked to try it.", isError = false)
             refreshUi()
         }
-        testMuteButton = makeTvButton("Test TV Mute (2s)") { runTestTvMute() }
+        testMuteButton = makeTvButton("Test a 2-second mute") { runTestTvMute() }
         muteToggleRow.addView(liveMuteOffButton.root)
         muteToggleRow.addView(spaceX(10))
         muteToggleRow.addView(liveMuteOnButton.root)
@@ -558,15 +609,15 @@ class MainActivity : Activity() {
         }
         padRow.addView(
             TextView(this).apply {
-                text = "Timing cushion"
-                setTextColor(Color.parseColor("#8E8E96"))
+                text = "Mute a little early and late"
+                setTextColor(Color.parseColor("#A6A6AE"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
                 setPadding(0, 0, dp(12), 0)
             },
         )
-        pad0Button = makeTvButton("0 ms") { setLiveMutePad(0L) }
-        pad250Button = makeTvButton("250 ms") { setLiveMutePad(250L) }
-        pad500Button = makeTvButton("500 ms") { setLiveMutePad(500L) }
+        pad0Button = makeTvButton("0 s") { setLiveMutePad(0L) }
+        pad250Button = makeTvButton("0.25 s") { setLiveMutePad(250L) }
+        pad500Button = makeTvButton("0.5 s") { setLiveMutePad(500L) }
         padRow.addView(pad0Button.root)
         padRow.addView(spaceX(10))
         padRow.addView(pad250Button.root)
@@ -575,15 +626,15 @@ class MainActivity : Activity() {
         muteSec.addView(padRow)
 
         liveMuteCaptionText = TextView(this).apply {
-            setTextColor(Color.parseColor("#8E8E96"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextColor(Color.parseColor("#A6A6AE"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             setPadding(0, dp(8), 0, 0)
         }
         muteSec.addView(liveMuteCaptionText)
 
         liveMuteNoteText = makeNoteText()
         muteSec.addView(liveMuteNoteText)
-        root.addView(muteSec)
+        setupSection.addView(muteSec)
 
         return scroll
     }
@@ -636,7 +687,7 @@ class MainActivity : Activity() {
             },
         )
         val valueTv = TextView(this).apply {
-            setTextColor(Color.parseColor("#8E8E96"))
+            setTextColor(Color.parseColor("#A6A6AE"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             gravity = Gravity.END
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -650,6 +701,7 @@ class MainActivity : Activity() {
     private fun makeTvButton(
         label: String,
         iconRes: Int? = null,
+        onFocused: (() -> Unit)? = null,
         onClick: () -> Unit,
     ): TvButton {
         val container = LinearLayout(this).apply {
@@ -681,9 +733,15 @@ class MainActivity : Activity() {
 
         container.setOnFocusChangeListener { v, hasFocus ->
             applyTvButtonVisual(btn, focused = hasFocus)
-            val scale = if (hasFocus) 1.04f else 1.0f
+            // Wide buttons grow by the same few pixels as small ones, not by a full 4%.
+            val scale = if (hasFocus) 1f + minOf(0.04f, dp(8).toFloat() / v.width.coerceAtLeast(1)) else 1f
             v.animate().scaleX(scale).scaleY(scale).setDuration(90L).start()
             v.elevation = if (hasFocus) dp(6).toFloat() else 0f
+            // Keep the focused button and its heading clear of the edges, which some TVs crop.
+            if (hasFocus) {
+                v.post { v.requestRectangleOnScreen(Rect(0, -dp(80), v.width, v.height + dp(48))) }
+                onFocused?.invoke()
+            }
         }
         container.setOnClickListener {
             if (container.isEnabled) onClick()
@@ -712,6 +770,13 @@ class MainActivity : Activity() {
         }
         btn.labelView.setTextColor(fg)
         btn.iconView?.setColorFilter(fg)
+    }
+
+    private fun makeCaption(caption: String): TextView = TextView(this).apply {
+        text = caption
+        setTextColor(Color.parseColor("#A6A6AE"))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+        setPadding(0, 0, 0, dp(10))
     }
 
     private fun makeNoteText(): TextView = TextView(this).apply {
@@ -799,7 +864,7 @@ class MainActivity : Activity() {
         }
 
         if (!BindingCaptureState.isCapturing.get()) {
-            bindKeyButton.labelView.text = "Pick Button"
+            bindKeyButton.labelView.text = "Choose button"
         }
         setTvButtonEnabled(clearKeyButton, hasButton)
         setTvButtonEnabled(testMarkButton, signedIn && hasServer)
@@ -807,10 +872,13 @@ class MainActivity : Activity() {
         setTvButtonSelected(modeModalButton, isModalMode)
         setTvButtonSelected(modeInstantButton, !isModalMode)
         modeCaptionText.text = if (isModalMode) {
-            "Tap opens Quick-Mark Menu, hold opens Phone Remote QR."
+            "Press the button to open a small menu over the movie. Hold it to show a QR code for your phone."
         } else {
-            "Tap marks silently, hold opens Quick-Mark Menu."
+            "Press the button to mark that moment without a menu. Hold it to open the menu."
         }
+
+        settingsButton.labelView.text = if (settingsExpanded) "Hide settings" else "Settings"
+        settingsStatusText.text = if (store.liveMuteEnabled) "Word muting on this TV is on." else "Word muting on this TV is off."
 
         val stepDone = listOf(hasServer, signedIn, svcActive, hasButton)
         updateStepDots(stepDone)
@@ -818,14 +886,17 @@ class MainActivity : Activity() {
 
         if (doneCount == 4) {
             val who = store.userName.ifBlank { "Signed in" }
-            headerSummaryText.text = "Press ${currentBoundKeyLabel()} while watching"
-            readyMetaText.text = "${currentBoundKeyLabel()}, $who"
+            headerSummaryText.text = "Press ${currentBoundKeyLabel().substringBefore(" (code")} on your remote while watching to mark a scene."
+            readyMetaText.text = "Signed in as $who"
             populateLaunchButtons()
             readySection.visibility = View.VISIBLE
         } else {
             readySection.visibility = View.GONE
-            headerSummaryText.text = "$doneCount of 4 steps ready"
+            headerSummaryText.text = "Mark scenes to skip or mute while you watch. Setup: $doneCount of 4 steps done."
         }
+
+        updateLayoutForSetup(complete = doneCount == 4, hasServer = hasServer)
+        updatePhoneQr()
 
         val liveMuteOn = store.liveMuteEnabled
         val hasTargetDevice = store.targetDeviceName.isNotBlank()
@@ -837,12 +908,112 @@ class MainActivity : Activity() {
         setTvButtonSelected(pad250Button, padMs == 250L)
         setTvButtonSelected(pad500Button, padMs == 500L)
         val liveText = LiveMuteBridge.liveStatus.ifBlank { if (liveMuteOn) "On" else "Off" }
-        liveMuteStatusValue.text = if (liveMuteOn) "$liveText (${padMs} ms)" else "Off"
+        liveMuteStatusValue.text = if (liveMuteOn) liveText else "Off"
         liveMuteCaptionText.text = when {
-            !svcActive -> "Enable the Accessibility service above and sign in to use live TV muting."
-            !hasTargetDevice -> "Enter this TV's Jellyfin Device filter in Step 1 (for example Living Room TV) and click Save before turning on live muting, so playback on another device never mutes this TV."
-            else -> "Mutes Android TV media audio over marked mute spans for the signed-in account's /cleanyfin/profiles rules across Wholphin and Jellyfin TV. Raw HDMI Dolby/DTS passthrough cannot be muted by Android; switch TV audio output to PCM if sound does not mute."
+            !svcActive -> "Finish steps 1 to 3 first."
+            !hasTargetDevice -> "Enter this TV's name in step 1 and select Save first."
+            else -> "Mutes the words marked for the signed-in person. If the test doesn't silence your sound, change the TV's audio output to PCM, because Android can't mute Dolby or DTS sent straight to a soundbar or receiver."
         }
+    }
+
+    /**
+     * Finished setup: launch buttons, phone pages, then a Settings button that reveals the steps.
+     * Unfinished setup: the steps come first, and the phone pages follow once a server is saved.
+     */
+    private fun updateLayoutForSetup(complete: Boolean, hasServer: Boolean) {
+        val justFinished = setupWasComplete == false && complete
+        setupWasComplete = complete
+        if (justFinished) settingsExpanded = false
+
+        settingsRow.visibility = if (complete) View.VISIBLE else View.GONE
+        setupSection.visibility = if (!complete || settingsExpanded) View.VISIBLE else View.GONE
+        phoneSection.visibility = if (hasServer) View.VISIBLE else View.GONE
+
+        val phoneIsFirst = root.indexOfChild(phoneSection) < root.indexOfChild(setupSection)
+        if (phoneIsFirst != complete) {
+            root.removeView(phoneSection)
+            val index = if (complete) root.indexOfChild(settingsRow) else root.childCount
+            root.addView(phoneSection, index)
+        }
+        if (justFinished) focusPrimaryAction()
+    }
+
+    private fun buildPhoneSection(): LinearLayout {
+        val sec = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        sec.addView(makeDivider())
+        sec.addView(
+            TextView(this).apply {
+                text = "Open on your phone or computer"
+                setTextColor(Color.parseColor("#F5F5F7"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+                setTypeface(typeface, Typeface.BOLD)
+                setPadding(0, dp(16), 0, dp(12))
+            },
+        )
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(18))
+        }
+        val left = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(28)
+            }
+        }
+        for (page in PhonePage.entries) {
+            val btn = makeTvButton(page.label, onFocused = { showPhonePage(page) }) { showPhonePage(page) }
+            btn.root.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(8) }
+            phonePageButtons[page] = btn
+            left.addView(btn.root)
+        }
+        // Three lines are reserved so the page doesn't shift as focus moves between buttons.
+        phonePageCaption = makeCaption("").apply { minLines = 3 }
+        left.addView(phonePageCaption)
+        row.addView(left)
+
+        val right = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(dp(270), LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        phoneQrImage = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(176), dp(176))
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        right.addView(phoneQrImage)
+        phoneUrlText = TextView(this).apply {
+            setTextColor(Color.parseColor("#D9B26A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, 0)
+        }
+        right.addView(phoneUrlText)
+        row.addView(right)
+        sec.addView(row)
+        return sec
+    }
+
+    private fun showPhonePage(page: PhonePage) {
+        phonePage = page
+        updatePhoneQr()
+    }
+
+    private fun updatePhoneQr() {
+        for ((page, btn) in phonePageButtons) setTvButtonSelected(btn, page == phonePage)
+        phonePageCaption.text = phonePage.description
+        if (store.serverUrl.isBlank()) return
+        val url = phonePage.urlFor(store.serverUrl)
+        if (url == renderedPhoneUrl) return
+        renderedPhoneUrl = url
+        phoneUrlText.text = url
+        val bitmap = QrEncoder.renderBitmap(url, targetSizePx = dp(176))
+        phoneQrImage.setImageBitmap(bitmap)
+        phoneQrImage.contentDescription = "QR code for $url"
+        phoneQrImage.visibility = if (bitmap != null) View.VISIBLE else View.GONE
     }
 
     private fun populateLaunchButtons() {
@@ -867,7 +1038,7 @@ class MainActivity : Activity() {
                 ?: continue
             addedLabels.add(label)
             if (addedAny) launchPlayerRow.addView(spaceX(10))
-            val btn = makeTvButton("Open $label", iconRes = iconRes) {
+            val btn = makeTvButton("Open $label", iconRes = iconRes, onFocused = ::scrollToTop) {
                 try {
                     startActivity(intent)
                 } catch (_: Exception) {
@@ -879,9 +1050,14 @@ class MainActivity : Activity() {
             addedAny = true
         }
         if (addedAny) launchPlayerRow.addView(spaceX(10))
-        val homeBtn = makeTvButton("TV Home") { goHome() }
+        val homeBtn = makeTvButton("TV home", onFocused = ::scrollToTop) { goHome() }
         launchPlayerRow.addView(homeBtn.root)
-        if (previouslyFocusedLabel == "TV Home") homeBtn.root.requestFocus()
+        if (previouslyFocusedLabel == "TV home") homeBtn.root.requestFocus()
+    }
+
+    /** The launch buttons are the first thing to focus, so show the heading above them too. */
+    private fun scrollToTop() {
+        scrollView.post { scrollView.smoothScrollTo(0, 0) }
     }
 
     private fun goHome() {
@@ -1003,7 +1179,7 @@ class MainActivity : Activity() {
                     setTvButtonEnabled(signInButton, true)
                     quickConnectCodeText.text = formattedCode
                     quickConnectCodeText.visibility = View.VISIBLE
-                    setNote(authNoteText, "Approve this code in Jellyfin -> Quick Connect.", isError = false)
+                    setNote(authNoteText, "On your phone or computer, open Jellyfin, go to your user menu, select Quick Connect and enter this code.", isError = false)
                 }
                 scheduleQuickConnectPoll(gen, serverUrl, initiated.secret, deviceName, deviceId)
             } catch (ex: Exception) {
@@ -1099,7 +1275,7 @@ class MainActivity : Activity() {
         }
         BindingCaptureState.onCapturedKey = { code, scan -> handleCapturedButton(code, scan) }
         BindingCaptureState.isCapturing.set(true)
-        bindKeyButton.labelView.text = "Press Remote Button..."
+        bindKeyButton.labelView.text = "Press a remote button..."
         setNote(keyNoteText, "Press an unused remote key (Back cancels).", isError = false)
     }
 

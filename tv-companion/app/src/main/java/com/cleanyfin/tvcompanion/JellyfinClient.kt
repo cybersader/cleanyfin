@@ -148,7 +148,7 @@ class JellyfinClient(
 
         internal fun friendlyRefusalMessage(code: String): String = when (code) {
             "NoActiveSession" -> "No active TV playback"
-            "AmbiguousSession" -> "Two TVs playing: set Device filter"
+            "AmbiguousSession" -> "Two TVs playing: enter this TV's name in Settings"
             "StaleSession" -> "Playback clock stale, try again"
             "FilteredItemNotSupported" -> "Filtered edition cannot be marked"
             "NotPermitted", "UnknownMember", "SecondReviewerRequired" -> "Not allowed to mark in this household"
@@ -673,7 +673,7 @@ class JellyfinClient(
     ): TvClockOutcome {
         val trimmed = targetDeviceName.trim()
         if (trimmed.isEmpty()) {
-            return TvClockOutcome.Refused("DeviceNameRequired", "Set Device filter first")
+            return TvClockOutcome.Refused("DeviceNameRequired", "Enter this TV's name in Settings first")
         }
         val encoded = URLEncoder.encode(trimmed, StandardCharsets.UTF_8.name())
         val resp = try {

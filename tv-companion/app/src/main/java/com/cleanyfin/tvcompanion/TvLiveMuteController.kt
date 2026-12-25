@@ -154,7 +154,7 @@ class TvLiveMuteController(
 
             if (targetDevice.isEmpty()) {
                 stopLocked(shutdownExecutors = false)
-                LiveMuteBridge.liveStatus = "Set Device filter in Step 1 first"
+                LiveMuteBridge.liveStatus = "Enter this TV's name in Settings first"
                 return
             }
 
@@ -386,7 +386,7 @@ class TvLiveMuteController(
                 LiveMuteBridge.liveStatus = when {
                     !store.liveMuteEnabled -> "Off"
                     !store.hasStoredTokenFor(serverUrl) -> "Waiting for sign-in"
-                    else -> "Set Device filter in Step 1 first"
+                    else -> "Enter this TV's name in Settings first"
                 }
                 return
             }
