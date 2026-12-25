@@ -293,7 +293,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             return Refuse("SessionManagerUnavailable", 503);
 
         var snapshots = mgr.Sessions
-            .Where(s => s.NowPlayingItem is not null && s.UserId == user)
+            .Where(s => s.NowPlayingItem is not null && (req.AnyViewer || s.UserId == user))
             .Select(s =>
             {
                 var itemId = s.NowPlayingItem!.Id.ToString("N");
@@ -317,7 +317,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             .ToArray();
 
         var actor = "jf:user:" + user.ToString("N");
-        var plan = QuickCapture.SelectAndBuild(snapshots, user, actor, h.ServerRef, req, now);
+        var plan = QuickCapture.SelectAndBuild(snapshots, user, actor, h.ServerRef, req, now, () => IsHouseholdAdmin(h, user));
         if (plan.Refusal is not null || plan.Session is null || plan.Capture is null)
             return Refuse(plan.Refusal ?? "NoActiveSession", plan.StatusCode);
 
@@ -1890,6 +1890,9 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         });
     }
 
+    private bool IsHouseholdAdmin(HouseholdMarking? h, Guid user) =>
+        ProfileAccessOverride?.Invoke(user).IsAdmin ?? h!.IsAdmin(user);
+
     private (bool IsAdmin, IReadOnlyList<ProfileUserInfo> Users) ResolveProfileAccess(HouseholdMarking? h, Guid user)
     {
         if (ProfileAccessOverride is not null)
@@ -2001,10 +2004,21 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     /// <summary>
     /// Returns the disjoint, sorted millisecond spans that should be muted live in Jellyfin Web for the signed-in
     /// viewer on <paramref name="itemId"/>. Strictly per-user, whole-item visibility checked, and <c>no-store</c>.
+    /// An administrator may pass <paramref name="viewer"/> to get another person's spans, so that a TV signed in once
+    /// can apply the rules of whoever is watching.
     /// </summary>
     [HttpGet("items/{itemId}/mutes")]
-    public async Task<IActionResult> GetItemMutes(string itemId) => await Act(null, (h, user) =>
+    public async Task<IActionResult> GetItemMutes(string itemId, [FromQuery] string? viewer = null) => await Act(null, (h, caller) =>
     {
+        var user = caller;
+        if (!string.IsNullOrWhiteSpace(viewer))
+        {
+            if (!Guid.TryParse(viewer, out user) || user == Guid.Empty)
+                return Refuse("UnknownViewer", 400);
+            if (user != caller && !IsHouseholdAdmin(h, caller))
+                return Refuse("AdminRequired", 403);
+        }
+
         if (!Guid.TryParse(itemId, out var guid) || guid == Guid.Empty)
             return Refuse("UnknownItem", 404);
 
@@ -2077,9 +2091,10 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     /// Uses non-automated <see cref="ISessionManager.PlaybackProgress"/> samples recorded by <see cref="TvPlaybackClock"/>
     /// (avoiding Jellyfin's synthetic +1 s/s <c>PositionTicks</c> double-count and whole-second HTTP <c>Date</c> headers)
     /// and strictly requires matching <paramref name="deviceName"/> so playback on another device never mutes the TV.
+    /// With <c>viewers=anyone</c>, an administrator follows whoever is watching there; <c>viewerId</c> says who it is.
     /// </summary>
     [HttpGet("tv-clock")]
-    public async Task<IActionResult> GetTvClock([FromQuery] string? deviceName = null) => await Act(null, (_, user) =>
+    public async Task<IActionResult> GetTvClock([FromQuery] string? deviceName = null, [FromQuery] string? viewers = null) => await Act(null, (h, user) =>
     {
         var now = ClockOverride is not null ? ClockOverride() : DateTimeOffset.UtcNow;
         var nowMs = now.ToUnixTimeMilliseconds();
@@ -2090,26 +2105,26 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         if (sessionManager is null)
             return Refuse("NoActiveSession", 404);
 
-        var ownPlaying = sessionManager.Sessions
-            .Where(s => s is not null && s.UserId == user && s.NowPlayingItem is not null)
-            .ToArray();
-
-        var matches = ownPlaying
-            .Where(s => string.Equals(s.DeviceName?.Trim(), targetDevice, StringComparison.OrdinalIgnoreCase))
-            .ToArray();
-
-        if (matches.Length == 0)
-            return Refuse("NoActiveSession", 404);
-        if (matches.Length > 1)
+        var playing = sessionManager.Sessions.Where(s => s is not null && s.NowPlayingItem is not null).ToArray();
+        var snapshots = playing.Select(s => new PlayingSessionSnapshot(
+            s.Id ?? string.Empty, s.UserId, s.DeviceId ?? string.Empty, s.DeviceName ?? string.Empty,
+            s.NowPlayingItem!.Id.ToString("N"), string.Empty, 0, 0, s.PlayState?.IsPaused == true,
+            s.LastPlaybackCheckIn == default ? null
+                : new DateTimeOffset(DateTime.SpecifyKind(s.LastPlaybackCheckIn, DateTimeKind.Utc)))).ToArray();
+        var (refusal, matches) = QuickCapture.Candidates(snapshots, user, null, targetDevice,
+            string.Equals(viewers, "anyone", StringComparison.Ordinal), () => IsHouseholdAdmin(h, user), now);
+        if (refusal is not null)
+            return Refuse(refusal, refusal == "NoActiveSession" ? 404 : 409);
+        if (matches.Count > 1)
             return Refuse("AmbiguousSession", 409);
 
-        var active = matches[0];
+        var active = playing[Array.IndexOf(snapshots, matches[0])];
         var item = active.NowPlayingItem!;
         var itemId = item.Id;
         var runtimeMs = item.RunTimeTicks is > 0 ? item.RunTimeTicks.Value / TimeSpan.TicksPerMillisecond : 0L;
         var paused = active.PlayState?.IsPaused == true;
 
-        var progressSample = PlaybackClock?.TryGetLatestForSession(active.Id, user, itemId);
+        var progressSample = PlaybackClock?.TryGetLatestForSession(active.Id, active.UserId, itemId);
         long positionMs;
         long reportedAtMs;
         string clockSource;
@@ -2148,6 +2163,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             ["paused"] = paused,
             ["runtimeMs"] = runtimeMs,
             ["deviceName"] = active.DeviceName ?? targetDevice,
+            ["viewerId"] = active.UserId.ToString("N"),
             ["clockSource"] = clockSource,
         });
     });

@@ -68,3 +68,6 @@ Per-viewer filter profiles (Kids, Teens, Adults/Unfiltered, and custom per-accou
 
 **R18 — An update never weakens an account's filtering by itself (owner decision 2026-12-24).**
 Every account keeps the household default, which applies every skip, until an admin picks a profile for it. Matching accounts to **Kids** or **Teens** from their Jellyfin parental rating limit is off until an admin turns it on at `/cleanyfin/profiles`, because both presets ignore milder marks. *Why:* in an upgrade test from `v0.2.0`, a teen account silently went from 7 skips to 5. *Replaces:* the automatic matching that PR #72 switched on by default. *Source:* owner decision (2026-12-24).
+
+**R19 — A shared TV can follow whoever is watching, as a setting (owner decision 2026-12-25).**
+The Google TV app has a setting for whose movies it works on: **Anyone on this TV** (the default) or **Only my account**. Following someone else needs a Jellyfin administrator sign-in and the TV's Jellyfin name, so it never acts on another room. Marks belong to the signed-in administrator, and muting always uses the watcher's own profile. *Why:* families switch Jellyfin accounts on one TV, and the remote button and word muting silently did nothing for everyone but the signed-in account. *Source:* owner decision (2026-12-25).

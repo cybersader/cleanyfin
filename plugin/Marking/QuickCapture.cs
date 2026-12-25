@@ -140,26 +140,63 @@ internal static class QuickCapture
             ? session with { PositionMs = report.PositionMs, LastPlaybackCheckIn = DateTimeOffset.FromUnixTimeMilliseconds(report.ReportedAtMs) }
             : session with { PositionAlreadyAdvanced = true };
 
+    /// <summary>
+    /// Picks the playing sessions a TV request may act on. A caller always gets their own playback. With
+    /// <paramref name="anyViewer"/>, an administrator also gets whoever is watching on the one named TV, so a shared TV
+    /// works when the family switches accounts. The name is required for that, so another room is never picked by accident.
+    /// </summary>
+    internal static (string? Refusal, IReadOnlyList<PlayingSessionSnapshot> Matches) Candidates(
+        IReadOnlyList<PlayingSessionSnapshot> sessions,
+        Guid userId,
+        string? deviceId,
+        string? deviceName,
+        bool anyViewer,
+        Func<bool> isAdmin,
+        DateTimeOffset nowUtc)
+    {
+        var here = sessions
+            .Where(s => !string.IsNullOrWhiteSpace(s.ItemId))
+            .Where(s => deviceId is null || string.Equals(s.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+            .Where(s => deviceName is null || string.Equals(s.DeviceName?.Trim(), deviceName, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        var own = here.Where(s => s.UserId == userId).ToArray();
+        if (!anyViewer)
+            return (own.Length == 0 ? "NoActiveSession" : null, own);
+        if (!isAdmin())
+            return (own.Length == 0 ? "AdminRequired" : null, own);
+        if (deviceId is null && deviceName is null)
+            return (own.Length > 0 ? null : here.Length > 0 ? "DeviceNameRequired" : "NoActiveSession", own);
+
+        // A player that crashed or switched accounts can leave its old session behind for a while.
+        var live = here.Length > 1 ? here.Where(s => !IsStale(s, nowUtc)).ToArray() : here;
+        var matches = live.Length > 0 ? live : here;
+
+        // Two TVs can share a default name. The caller's own playback then wins, as it did before this setting existed.
+        if (matches.Length > 1 && matches.Where(s => s.UserId == userId).ToArray() is { Length: 1 } mine)
+            matches = mine;
+        return (matches.Length == 0 ? "NoActiveSession" : null, matches);
+    }
+
+    private static bool IsStale(PlayingSessionSnapshot s, DateTimeOffset nowUtc) =>
+        s.LastPlaybackCheckIn is not { } at || nowUtc - at > (s.IsPaused ? PausedStaleThreshold : StaleThreshold);
+
     internal static QuickCapturePlan SelectAndBuild(
         IReadOnlyList<PlayingSessionSnapshot> sessions,
         Guid userId,
         string actor,
         string serverRef,
         QuickCaptureRequest request,
-        DateTimeOffset nowUtc)
+        DateTimeOffset nowUtc,
+        Func<bool>? isAdmin = null)
     {
-        var matches = sessions
-            .Where(s => s.UserId == userId && !string.IsNullOrWhiteSpace(s.ItemId))
-            .Where(s => request.DeviceId is null || string.Equals(s.DeviceId, request.DeviceId, StringComparison.OrdinalIgnoreCase))
-            .Where(s => request.DeviceName is null || string.Equals(s.DeviceName, request.DeviceName, StringComparison.OrdinalIgnoreCase))
-            .ToArray();
-
-        if (matches.Length == 0)
+        var (refusal, matches) = Candidates(sessions, userId, request.DeviceId, request.DeviceName, request.AnyViewer,
+            isAdmin ?? (() => false), nowUtc);
+        if (refusal is not null)
         {
-            return new QuickCapturePlan("NoActiveSession", 409, null, null, 0);
+            return new QuickCapturePlan(refusal, 409, null, null, 0);
         }
 
-        if (matches.Length > 1)
+        if (matches.Count > 1)
         {
             return new QuickCapturePlan("AmbiguousSession", 409, null, null, 0);
         }

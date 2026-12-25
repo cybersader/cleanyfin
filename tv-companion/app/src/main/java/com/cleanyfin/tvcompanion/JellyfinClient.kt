@@ -35,6 +35,7 @@ class JellyfinClient(
         const val TICKS_PER_MS = 10_000L
         const val STALE_PLAYING_MS = 60_000L
         const val STALE_PAUSED_MS = 5 * 60_000L
+        private const val MAX_TV_NAMES = 6
         const val REACTION_MS = 5_000L
         const val AFTER_MS = 1_500L
         const val MAX_WINDOW_MS = 600_000L
@@ -148,7 +149,9 @@ class JellyfinClient(
 
         internal fun friendlyRefusalMessage(code: String): String = when (code) {
             "NoActiveSession" -> "No active TV playback"
-            "AmbiguousSession" -> "Two TVs playing: enter this TV's name in Settings"
+            "AdminRequired" -> "Sign in as an administrator to follow everyone"
+            "DeviceNameRequired" -> "Choose this TV's name in Settings first"
+            "AmbiguousSession" -> "Two TVs playing: choose this TV's name in Settings"
             "StaleSession" -> "Playback clock stale, try again"
             "FilteredItemNotSupported" -> "Filtered edition cannot be marked"
             "NotPermitted", "UnknownMember", "SecondReviewerRequired" -> "Not allowed to mark in this household"
@@ -165,6 +168,8 @@ class JellyfinClient(
             userId: String,
             targetDeviceName: String?,
             serverNowMs: Long,
+            anyViewer: Boolean = false,
+            isAdmin: Boolean = false,
         ): ActivePlaybackOutcome {
             val arr = try {
                 JSONArray(sessionsJson)
@@ -173,17 +178,35 @@ class JellyfinClient(
             }
             val normUser = userId.replace("-", "").lowercase(Locale.US)
             val filterDevice = targetDeviceName?.trim().orEmpty()
-            val matches = ArrayList<JSONObject>()
+            var matches = ArrayList<JSONObject>()
+            val others = ArrayList<JSONObject>()
             for (i in 0 until arr.length()) {
                 val s = arr.optJSONObject(i) ?: continue
                 if (s.optJSONObject("NowPlayingItem") == null) continue
-                val sUser = s.optString("UserId", "").replace("-", "").lowercase(Locale.US)
-                if (sUser != normUser) continue
+                val sUser = userIdOf(s)
                 if (filterDevice.isNotEmpty()) {
-                    val sDev = s.optString("DeviceName", "")
+                    val sDev = s.text("DeviceName")
                     if (!sDev.equals(filterDevice, ignoreCase = true)) continue
                 }
-                matches.add(s)
+                (if (sUser == normUser) matches else others).add(s)
+            }
+            // Same rules as the server's QuickCapture.Candidates.
+            if (anyViewer) {
+                val refusal = when {
+                    !isAdmin -> if (matches.isEmpty()) "AdminRequired" else null
+                    filterDevice.isEmpty() -> if (matches.isEmpty() && others.isNotEmpty()) "DeviceNameRequired" else null
+                    else -> {
+                        matches.addAll(others)
+                        if (matches.size > 1) {
+                            val live = matches.filterTo(ArrayList()) { isLive(it, serverNowMs) }
+                            if (live.isNotEmpty()) matches = live
+                            val mine = matches.filterTo(ArrayList()) { userIdOf(it) == normUser }
+                            if (matches.size > 1 && mine.size == 1) matches = mine
+                        }
+                        null
+                    }
+                }
+                if (refusal != null) return ActivePlaybackOutcome.Refused(refusal, friendlyRefusalMessage(refusal))
             }
             if (matches.isEmpty()) {
                 return ActivePlaybackOutcome.Refused("NoActiveSession", friendlyRefusalMessage("NoActiveSession"))
@@ -232,6 +255,46 @@ class JellyfinClient(
                     runtimeMs = runtimeMs,
                 ),
             )
+        }
+
+        /** Android's optString returns the text "null" for a JSON null, unlike the library the unit tests use. */
+        private fun JSONObject.text(key: String): String = if (isNull(key)) "" else optString(key, "").trim()
+
+        private fun userIdOf(session: JSONObject): String =
+            session.text("UserId").replace("-", "").lowercase(Locale.US)
+
+        private fun isLive(session: JSONObject, serverNowMs: Long): Boolean {
+            val at = try {
+                Instant.parse(session.optString("LastPlaybackCheckIn", "")).toEpochMilli()
+            } catch (_: Exception) {
+                return false
+            }
+            val paused = session.optJSONObject("PlayState")?.optBoolean("IsPaused", false) ?: false
+            return serverNowMs - at <= if (paused) STALE_PAUSED_MS else STALE_PLAYING_MS
+        }
+
+        /** TV and player names Jellyfin has seen recently, playing ones first, for picking this TV from a list. */
+        internal fun parseTvNames(sessionsJson: String): List<TvName> {
+            val arr = try {
+                JSONArray(sessionsJson)
+            } catch (_: Exception) {
+                return emptyList()
+            }
+            return (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                .filter { it.text("DeviceName").isNotBlank() && !it.text("Client").contains("Cleanyfin", ignoreCase = true) }
+                .sortedWith(
+                    compareByDescending<JSONObject> { it.optJSONObject("NowPlayingItem") != null }
+                        .thenByDescending { it.text("LastActivityDate") },
+                )
+                .map {
+                    TvName(
+                        name = it.text("DeviceName"),
+                        app = it.text("Client"),
+                        playing = it.optJSONObject("NowPlayingItem") != null,
+                    )
+                }
+                .distinctBy { it.name.lowercase(Locale.US) }
+                .take(MAX_TV_NAMES)
         }
 
         internal fun parseTvClockResponse(statusCode: Int, body: String): TvClockOutcome {
@@ -293,6 +356,7 @@ class JellyfinClient(
                     paused = json.optBoolean("paused", false),
                     runtimeMs = maxOf(0L, json.optLong("runtimeMs", 0L)),
                     clockSource = json.optString("clockSource", "session"),
+                    viewerId = json.text("viewerId").ifBlank { null },
                 ),
             )
         }
@@ -401,7 +465,10 @@ class JellyfinClient(
         val actor: String,
         val userId: String,
         val mayMark: Boolean,
+        val isAdmin: Boolean = false,
     )
+
+    data class TvName(val name: String, val app: String, val playing: Boolean)
 
     data class ActivePlaybackSnapshot(
         val itemId: String,
@@ -431,6 +498,7 @@ class JellyfinClient(
         val paused: Boolean,
         val runtimeMs: Long,
         val clockSource: String,
+        val viewerId: String? = null,
     )
 
     sealed class TvClockOutcome {
@@ -563,6 +631,7 @@ class JellyfinClient(
         clientDeviceName: String,
         clientDeviceId: String,
         category: String? = null,
+        anyViewer: Boolean = false,
     ): QuickCaptureOutcome {
         val payload = JSONObject().put("mode", mode)
         val trimmedTarget = targetDeviceName?.trim().orEmpty()
@@ -571,6 +640,9 @@ class JellyfinClient(
         }
         if (!category.isNullOrBlank()) {
             payload.put("category", category)
+        }
+        if (anyViewer) {
+            payload.put("viewers", "anyone")
         }
         val resp = try {
             request(
@@ -584,7 +656,12 @@ class JellyfinClient(
         } catch (_: Exception) {
             return QuickCaptureOutcome.TransientError("Could not reach Jellyfin")
         }
-        return parseQuickCaptureResponse(resp.code, resp.body, mode)
+        val outcome = parseQuickCaptureResponse(resp.code, resp.body, mode)
+        if (anyViewer && outcome is QuickCaptureOutcome.Refused && outcome.code == "UnknownField") {
+            // A plugin from before this setting only knows the signed-in account.
+            return quickCapture(serverUrl, token, mode, targetDeviceName, clientDeviceName, clientDeviceId, category)
+        }
+        return outcome
     }
 
     fun fetchMarkingIdentity(
@@ -634,7 +711,9 @@ class JellyfinClient(
         if (actor.isBlank() || serverRef.isBlank() || userId.isBlank()) {
             return MarkingIdentityOutcome.TransientError("Missing marking identity")
         }
-        return MarkingIdentityOutcome.Ok(MarkingIdentity(serverRef, actor, userId, mayMark))
+        val roles = json.optJSONArray("roles")
+        val isAdmin = roles != null && (0 until roles.length()).any { roles.optString(it) == "admin" }
+        return MarkingIdentityOutcome.Ok(MarkingIdentity(serverRef, actor, userId, mayMark, isAdmin))
     }
 
     fun fetchActivePlayback(
@@ -644,6 +723,8 @@ class JellyfinClient(
         targetDeviceName: String?,
         clientDeviceName: String,
         clientDeviceId: String,
+        anyViewer: Boolean = false,
+        isAdmin: Boolean = false,
     ): ActivePlaybackOutcome {
         val resp = try {
             request(
@@ -661,7 +742,26 @@ class JellyfinClient(
         if (resp.code == 403) return ActivePlaybackOutcome.Refused("NotPermitted", "Not allowed to read playback sessions")
         if (resp.code !in 200..299) return ActivePlaybackOutcome.Error("Could not read sessions (HTTP ${resp.code})")
         val serverNow = if (resp.serverDateMs > 0L) resp.serverDateMs else System.currentTimeMillis()
-        return selectActivePlayback(resp.body, userId, targetDeviceName, serverNow)
+        return selectActivePlayback(resp.body, userId, targetDeviceName, serverNow, anyViewer, isAdmin)
+    }
+
+    sealed class TvNamesOutcome {
+        data class Ok(val names: List<TvName>) : TvNamesOutcome()
+        data class Failed(val message: String) : TvNamesOutcome()
+    }
+
+    fun fetchTvNames(serverUrl: String, token: String, clientDeviceName: String, clientDeviceId: String): TvNamesOutcome {
+        val resp = try {
+            request("GET", "$serverUrl/Sessions", clientDeviceName, clientDeviceId, token = token, jsonBody = null)
+        } catch (_: Exception) {
+            return TvNamesOutcome.Failed("Could not reach Jellyfin.")
+        }
+        return when (resp.code) {
+            in 200..299 -> TvNamesOutcome.Ok(parseTvNames(resp.body))
+            401 -> TvNamesOutcome.Failed("Your sign-in expired. Sign in again above.")
+            403 -> TvNamesOutcome.Failed("This account can't list TVs. Sign in as an administrator, or type the name.")
+            else -> TvNamesOutcome.Failed("Jellyfin couldn't list TVs (error ${resp.code}).")
+        }
     }
 
     fun fetchTvClock(
@@ -670,16 +770,17 @@ class JellyfinClient(
         targetDeviceName: String,
         clientDeviceName: String,
         clientDeviceId: String,
+        anyViewer: Boolean = false,
     ): TvClockOutcome {
         val trimmed = targetDeviceName.trim()
         if (trimmed.isEmpty()) {
-            return TvClockOutcome.Refused("DeviceNameRequired", "Enter this TV's name in Settings first")
+            return TvClockOutcome.Refused("DeviceNameRequired", "Choose this TV's name in Settings first")
         }
         val encoded = URLEncoder.encode(trimmed, StandardCharsets.UTF_8.name())
         val resp = try {
             request(
                 method = "GET",
-                urlStr = "$serverUrl/Cleanyfin/marking/tv-clock?deviceName=$encoded",
+                urlStr = "$serverUrl/Cleanyfin/marking/tv-clock?deviceName=$encoded" + if (anyViewer) "&viewers=anyone" else "",
                 deviceName = clientDeviceName,
                 deviceId = clientDeviceId,
                 token = token,
@@ -697,6 +798,7 @@ class JellyfinClient(
         itemId: String,
         clientDeviceName: String,
         clientDeviceId: String,
+        viewerId: String? = null,
     ): ItemMutesOutcome {
         val cleanId = itemId.replace("-", "").trim()
         if (cleanId.isEmpty()) return ItemMutesOutcome.Unavailable("Missing item id")
@@ -704,7 +806,8 @@ class JellyfinClient(
         val resp = try {
             request(
                 method = "GET",
-                urlStr = "$serverUrl/Cleanyfin/marking/items/$encodedId/mutes",
+                urlStr = "$serverUrl/Cleanyfin/marking/items/$encodedId/mutes" +
+                    if (viewerId != null) "?viewer=" + URLEncoder.encode(viewerId, StandardCharsets.UTF_8.name()) else "",
                 deviceName = clientDeviceName,
                 deviceId = clientDeviceId,
                 token = token,

@@ -783,6 +783,20 @@ public sealed class ViewerProfilesTests : IDisposable
             Assert.Equal(0, doc.RootElement.GetProperty("mutes").GetArrayLength());
         }
 
+        // 5b. An administrator's TV gets the watcher's spans, not the administrator's own; nobody else may ask.
+        MarkingController ForViewer(bool admin) => NewMutesController(FakeAuth.Person(adult), profileStore, index,
+            (who, _) => (movie, who == kid.Id ? 10 : null), config, admin);
+        var tvCtrl = ForViewer(admin: true);
+        var tvRes = await Results.Run(await tvCtrl.GetItemMutes(itemId.ToString("N"), kid.Id.ToString("N")), tvCtrl.HttpContext);
+        Assert.Equal(200, tvRes.Status);
+        using (var doc = JsonDocument.Parse(tvRes.Body))
+            Assert.Equal(3, doc.RootElement.GetProperty("mutes").GetArrayLength());
+        var nosyCtrl = ForViewer(admin: false);
+        var nosyRes = await Results.Run(await nosyCtrl.GetItemMutes(itemId.ToString("N"), kid.Id.ToString("N")), nosyCtrl.HttpContext);
+        Assert.Equal(403, nosyRes.Status);
+        var selfCtrl = ForViewer(admin: false);
+        Assert.Equal(200, (await Results.Run(await selfCtrl.GetItemMutes(itemId.ToString("N"), adult.Id.ToString("N")), selfCtrl.HttpContext)).Status);
+
         // 6. Corrupt profiles file fails safe by returning all mute spans.
         File.WriteAllText(Path.Combine(_tempDir, ViewerProfileStore.FileName), "{corrupt");
         var corruptCtrl = NewMutesController(FakeAuth.Person(adult), new ViewerProfileStore(() => _tempDir), index, (_, _) => (movie, null), config);
@@ -950,13 +964,15 @@ public sealed class ViewerProfilesTests : IDisposable
         ViewerProfileStore store,
         CleanyfinSegmentIndex index,
         Func<Guid, Guid, (Video? Video, int? MaxParentalRatingScore)> access,
-        PluginConfiguration config)
+        PluginConfiguration config,
+        bool isAdmin = false)
     {
         var ctx = Results.NewContext();
         return new MarkingController(auth, profileStore: store, segmentIndex: index)
         {
             ControllerContext = new ControllerContext { HttpContext = ctx },
             MuteAccessOverride = access,
+            ProfileAccessOverride = _ => (isAdmin, []),
             ConfigurationOverride = () => config,
         };
     }

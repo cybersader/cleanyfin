@@ -32,7 +32,7 @@ public sealed record FilterImportPreviewRequest(string Content, string? Format);
 /// <summary>Batch creation of proposed marks from human-vetted imported .mcf or .edl entries.</summary>
 public sealed record FilterImportMarksRequest(string Format, ImmutableArray<MarkEdit> Marks, string Origin = "external");
 
-public sealed record QuickCaptureRequest(string? DeviceId, string? DeviceName, string? Category, string Mode);
+public sealed record QuickCaptureRequest(string? DeviceId, string? DeviceName, string? Category, string Mode, bool AnyViewer = false);
 
 /// <summary>
 /// Strict, closed request bodies for a household store's HTTP surface (slice 2). They carry values only: never an
@@ -146,12 +146,13 @@ public static class MarkingRequests
             return MarkingResult<QuickCaptureRequest>.Allow(new(null, null, null, "both"));
         return Bounded(utf8, root =>
         {
-            var f = Object(root, "?deviceId", "?deviceName", "?category", "?mode");
+            var f = Object(root, "?deviceId", "?deviceName", "?category", "?mode", "?viewers");
             var deviceId = OptionalTextOrEmpty(f, "deviceId", 128);
             var deviceName = OptionalTextOrEmpty(f, "deviceName", 128);
             var category = Optional(f, "category") is { } c ? OneOf(c, QuickCaptureCategories, MarkingRefusal.UnknownCategory) : null;
             var mode = Optional(f, "mode") is { } m ? OneOf(m, ["mark", "handoff", "both"]) : "both";
-            return new QuickCaptureRequest(deviceId, deviceName, category, mode);
+            var anyViewer = Optional(f, "viewers") is { } v && OneOf(v, ["own", "anyone"]) == "anyone";
+            return new QuickCaptureRequest(deviceId, deviceName, category, mode, anyViewer);
         });
     }
 

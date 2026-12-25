@@ -37,6 +37,7 @@ class SecureTokenStore(context: Context) {
         private const val KEY_USER_NAME = "user_name"
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_TARGET_DEVICE_NAME = "target_device_name"
+        private const val KEY_FOLLOW_ANY_VIEWER = "follow_any_viewer"
         private const val KEY_TRIGGER_KEY_CODE = "trigger_key_code"
         private const val KEY_TRIGGER_SCAN_CODE = "trigger_scan_code"
         private const val KEY_TRIGGER_MODE = "trigger_mode"
@@ -162,6 +163,11 @@ class SecureTokenStore(context: Context) {
     var targetDeviceName: String
         get() = configPrefs.getString(KEY_TARGET_DEVICE_NAME, "").orEmpty()
         set(value) = configPrefs.edit().putString(KEY_TARGET_DEVICE_NAME, value.trim()).apply()
+
+    /** Follow whoever is watching on this TV (needs an administrator sign-in), or only the signed-in account. */
+    var followAnyViewer: Boolean
+        get() = configPrefs.getBoolean(KEY_FOLLOW_ANY_VIEWER, true)
+        set(value) = configPrefs.edit().putBoolean(KEY_FOLLOW_ANY_VIEWER, value).apply()
 
     var triggerKeyCode: Int
         get() = configPrefs.getInt(KEY_TRIGGER_KEY_CODE, KeyBindingPolicy.UNBOUND)

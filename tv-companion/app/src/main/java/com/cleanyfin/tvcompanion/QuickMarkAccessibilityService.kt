@@ -355,6 +355,8 @@ class QuickMarkAccessibilityService : AccessibilityService() {
                     targetDeviceName = deviceNameFilter,
                     clientDeviceName = clientDeviceName,
                     clientDeviceId = clientDeviceId,
+                    anyViewer = store.followAnyViewer,
+                    isAdmin = identity.isAdmin,
                 )
                 val snap = when (sessOutcome) {
                     is JellyfinClient.ActivePlaybackOutcome.Found -> sessOutcome.snapshot
@@ -366,7 +368,7 @@ class QuickMarkAccessibilityService : AccessibilityService() {
                         return@execute
                     }
                     is JellyfinClient.ActivePlaybackOutcome.Refused -> {
-                        modal.updateStatus(sessOutcome.message, isError = true)
+                        modal.updateStatus(refusalText(sessOutcome.code, sessOutcome.message), isError = true)
                         return@execute
                     }
                     is JellyfinClient.ActivePlaybackOutcome.Error -> {
@@ -490,7 +492,7 @@ class QuickMarkAccessibilityService : AccessibilityService() {
                 }
 
                 is JellyfinClient.QuickCaptureOutcome.Refused ->
-                    overlay.show(outcome.message, isError = true, durationMs = CornerOverlay.HANDOFF_DURATION_MS)
+                    overlay.show(refusalText(outcome.code, outcome.message), isError = true, durationMs = CornerOverlay.HANDOFF_DURATION_MS)
 
                 is JellyfinClient.QuickCaptureOutcome.TransientError ->
                     overlay.show(outcome.message, isError = true, durationMs = CornerOverlay.HANDOFF_DURATION_MS)
@@ -517,6 +519,7 @@ class QuickMarkAccessibilityService : AccessibilityService() {
             clientDeviceName = clientDeviceName,
             clientDeviceId = clientDeviceId,
             category = category,
+            anyViewer = store.followAnyViewer,
         )
 
         if (outcome is JellyfinClient.QuickCaptureOutcome.TransientError &&
@@ -536,9 +539,23 @@ class QuickMarkAccessibilityService : AccessibilityService() {
                     clientDeviceName = clientDeviceName,
                     clientDeviceId = clientDeviceId,
                     category = category,
+                    anyViewer = store.followAnyViewer,
                 )
             }
         }
         return outcome
+    }
+
+    /** Says which TV or account Cleanyfin looked at, so a wrong setting is visible in the message itself. */
+    private fun refusalText(code: String, fallback: String): String {
+        if (code != "NoActiveSession") return fallback
+        val tv = store.targetDeviceName
+        val person = store.userName
+        return when {
+            store.followAnyViewer && tv.isNotBlank() -> "Nothing is playing on $tv"
+            person.isNotBlank() && tv.isNotBlank() -> "$person isn't playing anything on $tv"
+            person.isNotBlank() -> "$person isn't playing anything"
+            else -> fallback
+        }
     }
 }

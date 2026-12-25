@@ -88,6 +88,24 @@ internal sealed class HouseholdMarking(IUserManager users, ILibraryManager libra
         }
     }
 
+    /// <summary>
+    /// Whether this person is a household administrator, without opening the marking store: the TV app asks every few
+    /// seconds. An unreadable governance file means no, so a damaged file never stops someone's own playback.
+    /// </summary>
+    internal bool IsAdmin(Guid user)
+    {
+        try
+        {
+            return File.Exists(Path.Combine(Root, "governance.json"))
+                ? LoadGovernance().Governance.Find(UserRef(user))?.Roles.Contains(Roles.Admin) == true
+                : users.GetUserById(user)?.HasPermission(PermissionKind.IsAdministrator) == true;
+        }
+        catch (Exception e) when (e is StoreUnreadable or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     private (Governance Governance, string Source) LoadGovernance()
     {
         var path = Path.Combine(Root, "governance.json");

@@ -72,6 +72,39 @@ public sealed class QuickCaptureTests
         Assert.Equal(9_000, unreported.Capture!.Window.BeforeMs);
     }
 
+    [Fact]
+    public void AnyoneOnThisTvNeedsAnAdministratorAndANamedTvAndNeverPicksAnotherRoom()
+    {
+        var bobHere = Session(Bob, "sess-b", "dev-tv", "GoogleTV", 60_000, paused: false, checkIn: Now.AddSeconds(-1));
+        var bobElsewhere = Session(Bob, "sess-c", "dev-den", "Den TV", 5_000, paused: false, checkIn: Now.AddSeconds(-1));
+        QuickCapturePlan Mark(string? tv, bool anyone, bool admin, params PlayingSessionSnapshot[] playing) =>
+            QuickCapture.SelectAndBuild(playing, Alice, "jf:user:alice", "srv:1",
+                new QuickCaptureRequest(null, tv, null, "mark", anyone), Now, () => admin);
+
+        // Alice's remote marks Bob's movie on this TV, and the mark still belongs to Alice.
+        var plan = Mark("googletv", true, true, bobHere, bobElsewhere);
+        Assert.Null(plan.Refusal);
+        Assert.Equal("sess-b", plan.Session!.SessionId);
+        Assert.Equal("jf:user:alice", plan.Capture!.Author);
+
+        Assert.Equal("NoActiveSession", Mark("googletv", false, true, bobHere).Refusal);
+        Assert.Equal("AdminRequired", Mark("googletv", true, false, bobHere).Refusal);
+        Assert.Equal("DeviceNameRequired", Mark(null, true, true, bobElsewhere).Refusal);
+        Assert.Equal("NoActiveSession", Mark("googletv", true, true, bobElsewhere).Refusal);
+
+        // Own playback keeps working without a TV name, and for people who aren't administrators.
+        var alice = Session(Alice, "sess-a", "dev-tv", "GoogleTV", 1_000, paused: false, checkIn: Now.AddSeconds(-1));
+        Assert.Equal("sess-a", Mark(null, true, true, alice, bobElsewhere).Session!.SessionId);
+        Assert.Equal("sess-a", Mark("googletv", true, false, alice, bobHere).Session!.SessionId);
+
+        // A leftover session from before an account switch doesn't block the live one; with two live
+        // ones the caller's own wins, and two other people's are refused.
+        var leftover = alice with { LastPlaybackCheckIn = Now.AddMinutes(-3) };
+        Assert.Equal("sess-b", Mark("googletv", true, true, leftover, bobHere).Session!.SessionId);
+        Assert.Equal("sess-a", Mark("googletv", true, true, alice, bobHere).Session!.SessionId);
+        Assert.Equal("AmbiguousSession", Mark("googletv", true, true, bobHere, bobHere with { SessionId = "sess-d" }).Refusal);
+    }
+
     private sealed class FixedTime(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
