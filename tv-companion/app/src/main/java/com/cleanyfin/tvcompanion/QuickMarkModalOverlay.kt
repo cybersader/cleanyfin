@@ -188,7 +188,7 @@ class QuickMarkModalOverlay(private val context: Context) {
 
             actionsCol.addView(makeDivider())
 
-            val phoneBtn = makeModalButton("Phone Remote & Editor (QR)") {
+            val phoneBtn = makeModalButton("Open on phone (QR code)") {
                 showQrPanel(phoneUrl, "Arming phone handoff...")
                 callbacks.onOpenPhoneQr()
             }
@@ -216,7 +216,7 @@ class QuickMarkModalOverlay(private val context: Context) {
 
             qrCol.addView(
                 TextView(context).apply {
-                    text = "Phone Remote"
+                    text = "Open on your phone"
                     setTextColor(Color.parseColor("#F5F5F7"))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
                     setTypeface(typeface, Typeface.BOLD)
@@ -239,7 +239,7 @@ class QuickMarkModalOverlay(private val context: Context) {
                     FrameLayout.LayoutParams.MATCH_PARENT,
                 )
                 scaleType = ImageView.ScaleType.FIT_CENTER
-                contentDescription = "QR code to open Cleanyfin Phone Remote"
+                contentDescription = "QR code to open Cleanyfin on your phone"
             }
             qrImageView = qrImg
             qrWhiteFrame.addView(qrImg)
@@ -263,6 +263,7 @@ class QuickMarkModalOverlay(private val context: Context) {
             qrStatusText = qrStatus
             qrCol.addView(qrStatus)
 
+            allowFocusGrowth(container)
             applySpanState(openSpan)
             if (expandQrInitially) {
                 showQrPanel(phoneUrl, "Arming phone handoff...")

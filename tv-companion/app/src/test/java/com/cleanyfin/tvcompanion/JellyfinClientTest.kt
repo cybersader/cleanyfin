@@ -134,7 +134,7 @@ class JellyfinClientTest {
         assertTrue(noSess is JellyfinClient.QuickCaptureOutcome.Refused && noSess.message.contains("No active"))
 
         val ambig = JellyfinClient.parseQuickCaptureResponse(409, """{"refusal":"AmbiguousSession"}""", "mark")
-        assertTrue(ambig is JellyfinClient.QuickCaptureOutcome.Refused && ambig.message.contains("Device filter"))
+        assertTrue(ambig is JellyfinClient.QuickCaptureOutcome.Refused && ambig.message.contains("TV's name"))
 
         val rate = JellyfinClient.parseQuickCaptureResponse(429, """{"refusal":"RateLimited"}""", "mark")
         assertTrue(rate is JellyfinClient.QuickCaptureOutcome.Refused && rate.code == "RateLimited")

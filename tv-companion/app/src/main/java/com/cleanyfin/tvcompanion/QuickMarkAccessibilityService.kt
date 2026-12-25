@@ -279,12 +279,12 @@ class QuickMarkAccessibilityService : AccessibilityService() {
             when (outcome) {
                 is JellyfinClient.QuickCaptureOutcome.HandoffArmed -> {
                     val atText = outcome.atMs?.let { " ${JellyfinClient.formatTimestampMs(it)}" }.orEmpty()
-                    modal.updateQrStatus("Ready — scan to mark or edit$atText on phone", isError = false)
+                    modal.updateQrStatus("Scan to mark or edit$atText on your phone", isError = false)
                 }
 
                 is JellyfinClient.QuickCaptureOutcome.Marked,
                 is JellyfinClient.QuickCaptureOutcome.AlreadyMarked,
-                -> modal.updateQrStatus("Marked — scan to open Phone Remote", isError = false)
+                -> modal.updateQrStatus("Marked. Scan to continue on your phone.", isError = false)
 
                 is JellyfinClient.QuickCaptureOutcome.AuthExpired -> {
                     openSpan = null
@@ -295,7 +295,7 @@ class QuickMarkAccessibilityService : AccessibilityService() {
                 is JellyfinClient.QuickCaptureOutcome.Refused -> {
                     if (outcome.code == "NoActiveSession") {
                         // Still show the scannable QR cleanly when nothing is playing yet.
-                        modal.updateQrStatus("Scan to open marking remote on phone", isError = false)
+                        modal.updateQrStatus("Scan to mark scenes from your phone", isError = false)
                     } else {
                         modal.updateQrStatus(outcome.message, isError = true)
                     }
