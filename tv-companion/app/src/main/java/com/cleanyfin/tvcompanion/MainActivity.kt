@@ -378,7 +378,7 @@ class MainActivity : Activity() {
             }
         }
         deviceFilterInput = EditText(this).apply {
-            hint = "TV name filter (optional, only if 2 TVs play at once)"
+            hint = "Device filter: this TV's Jellyfin name (required for live muting)"
             inputType = InputType.TYPE_CLASS_TEXT
             isSingleLine = true
             background = null
