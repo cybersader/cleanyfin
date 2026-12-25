@@ -1891,7 +1891,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     }
 
     private bool IsHouseholdAdmin(HouseholdMarking? h, Guid user) =>
-        ProfileAccessOverride?.Invoke(user).IsAdmin ?? h!.Use(user, s => s.Roles.Contains(Roles.Admin));
+        ProfileAccessOverride?.Invoke(user).IsAdmin ?? h!.IsAdmin(user);
 
     private (bool IsAdmin, IReadOnlyList<ProfileUserInfo> Users) ResolveProfileAccess(HouseholdMarking? h, Guid user)
     {

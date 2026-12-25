@@ -170,6 +170,10 @@ internal static class QuickCapture
         // A player that crashed or switched accounts can leave its old session behind for a while.
         var live = here.Length > 1 ? here.Where(s => !IsStale(s, nowUtc)).ToArray() : here;
         var matches = live.Length > 0 ? live : here;
+
+        // Two TVs can share a default name. The caller's own playback then wins, as it did before this setting existed.
+        if (matches.Length > 1 && matches.Where(s => s.UserId == userId).ToArray() is { Length: 1 } mine)
+            matches = mine;
         return (matches.Length == 0 ? "NoActiveSession" : null, matches);
     }
 

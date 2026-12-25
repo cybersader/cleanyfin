@@ -149,7 +149,7 @@ class JellyfinClient(
 
         internal fun friendlyRefusalMessage(code: String): String = when (code) {
             "NoActiveSession" -> "No active TV playback"
-            "AdminRequired" -> "Only an administrator can mark for everyone"
+            "AdminRequired" -> "Sign in as an administrator to follow everyone"
             "DeviceNameRequired" -> "Choose this TV's name in Settings first"
             "AmbiguousSession" -> "Two TVs playing: choose this TV's name in Settings"
             "StaleSession" -> "Playback clock stale, try again"
@@ -183,9 +183,9 @@ class JellyfinClient(
             for (i in 0 until arr.length()) {
                 val s = arr.optJSONObject(i) ?: continue
                 if (s.optJSONObject("NowPlayingItem") == null) continue
-                val sUser = s.optString("UserId", "").replace("-", "").lowercase(Locale.US)
+                val sUser = userIdOf(s)
                 if (filterDevice.isNotEmpty()) {
-                    val sDev = s.optString("DeviceName", "").trim()
+                    val sDev = s.text("DeviceName")
                     if (!sDev.equals(filterDevice, ignoreCase = true)) continue
                 }
                 (if (sUser == normUser) matches else others).add(s)
@@ -200,6 +200,8 @@ class JellyfinClient(
                         if (matches.size > 1) {
                             val live = matches.filterTo(ArrayList()) { isLive(it, serverNowMs) }
                             if (live.isNotEmpty()) matches = live
+                            val mine = matches.filterTo(ArrayList()) { userIdOf(it) == normUser }
+                            if (matches.size > 1 && mine.size == 1) matches = mine
                         }
                         null
                     }
@@ -255,6 +257,12 @@ class JellyfinClient(
             )
         }
 
+        /** Android's optString returns the text "null" for a JSON null, unlike the library the unit tests use. */
+        private fun JSONObject.text(key: String): String = if (isNull(key)) "" else optString(key, "").trim()
+
+        private fun userIdOf(session: JSONObject): String =
+            session.text("UserId").replace("-", "").lowercase(Locale.US)
+
         private fun isLive(session: JSONObject, serverNowMs: Long): Boolean {
             val at = try {
                 Instant.parse(session.optString("LastPlaybackCheckIn", "")).toEpochMilli()
@@ -273,15 +281,15 @@ class JellyfinClient(
                 return emptyList()
             }
             return (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
-                .filter { it.optString("DeviceName", "").isNotBlank() && !it.optString("Client", "").contains("Cleanyfin", ignoreCase = true) }
+                .filter { it.text("DeviceName").isNotBlank() && !it.text("Client").contains("Cleanyfin", ignoreCase = true) }
                 .sortedWith(
                     compareByDescending<JSONObject> { it.optJSONObject("NowPlayingItem") != null }
-                        .thenByDescending { it.optString("LastActivityDate", "") },
+                        .thenByDescending { it.text("LastActivityDate") },
                 )
                 .map {
                     TvName(
-                        name = it.optString("DeviceName", "").trim(),
-                        app = it.optString("Client", ""),
+                        name = it.text("DeviceName"),
+                        app = it.text("Client"),
                         playing = it.optJSONObject("NowPlayingItem") != null,
                     )
                 }
@@ -348,7 +356,7 @@ class JellyfinClient(
                     paused = json.optBoolean("paused", false),
                     runtimeMs = maxOf(0L, json.optLong("runtimeMs", 0L)),
                     clockSource = json.optString("clockSource", "session"),
-                    viewerId = json.optString("viewerId", "").ifBlank { null },
+                    viewerId = json.text("viewerId").ifBlank { null },
                 ),
             )
         }
@@ -737,14 +745,23 @@ class JellyfinClient(
         return selectActivePlayback(resp.body, userId, targetDeviceName, serverNow, anyViewer, isAdmin)
     }
 
-    /** Null when Jellyfin can't be reached or refuses. */
-    fun fetchTvNames(serverUrl: String, token: String, clientDeviceName: String, clientDeviceId: String): List<TvName>? {
+    sealed class TvNamesOutcome {
+        data class Ok(val names: List<TvName>) : TvNamesOutcome()
+        data class Failed(val message: String) : TvNamesOutcome()
+    }
+
+    fun fetchTvNames(serverUrl: String, token: String, clientDeviceName: String, clientDeviceId: String): TvNamesOutcome {
         val resp = try {
             request("GET", "$serverUrl/Sessions", clientDeviceName, clientDeviceId, token = token, jsonBody = null)
         } catch (_: Exception) {
-            return null
+            return TvNamesOutcome.Failed("Could not reach Jellyfin.")
         }
-        return if (resp.code in 200..299) parseTvNames(resp.body) else null
+        return when (resp.code) {
+            in 200..299 -> TvNamesOutcome.Ok(parseTvNames(resp.body))
+            401 -> TvNamesOutcome.Failed("Your sign-in expired. Sign in again above.")
+            403 -> TvNamesOutcome.Failed("This account can't list TVs. Sign in as an administrator, or type the name.")
+            else -> TvNamesOutcome.Failed("Jellyfin couldn't list TVs (error ${resp.code}).")
+        }
     }
 
     fun fetchTvClock(

@@ -182,7 +182,7 @@ class JellyfinClientTest {
         assertEquals("NoActiveSession", code(follow("Another room", anyone = true, admin = true)))
 
         val names = JellyfinClient.parseTvNames(
-            """[{"DeviceName":"Phone","Client":"Web","LastActivityDate":"2026-12-20T20:00:09Z"},
+            """[{"DeviceName":null,"Client":"Web"},{"DeviceName":"Phone","Client":"Web","LastActivityDate":"2026-12-20T20:00:09Z"},
                 {"DeviceName":"GoogleTV1","Client":"Wholphin","NowPlayingItem":{"Id":"1"},"LastActivityDate":"2026-12-20T20:00:01Z"},
                 {"DeviceName":"googletv1","Client":"Web","LastActivityDate":"2026-12-20T19:00:00Z"},
                 {"DeviceName":"Cleanyfin (box)","Client":"Cleanyfin TV Companion"}]""",

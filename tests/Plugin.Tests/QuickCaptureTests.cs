@@ -97,10 +97,12 @@ public sealed class QuickCaptureTests
         Assert.Equal("sess-a", Mark(null, true, true, alice, bobElsewhere).Session!.SessionId);
         Assert.Equal("sess-a", Mark("googletv", true, false, alice, bobHere).Session!.SessionId);
 
-        // A leftover session from before an account switch doesn't block the live one; two live ones are still refused.
+        // A leftover session from before an account switch doesn't block the live one; with two live
+        // ones the caller's own wins, and two other people's are refused.
         var leftover = alice with { LastPlaybackCheckIn = Now.AddMinutes(-3) };
         Assert.Equal("sess-b", Mark("googletv", true, true, leftover, bobHere).Session!.SessionId);
-        Assert.Equal("AmbiguousSession", Mark("googletv", true, true, alice, bobHere).Refusal);
+        Assert.Equal("sess-a", Mark("googletv", true, true, alice, bobHere).Session!.SessionId);
+        Assert.Equal("AmbiguousSession", Mark("googletv", true, true, bobHere, bobHere with { SessionId = "sess-d" }).Refusal);
     }
 
     private sealed class FixedTime(DateTimeOffset now) : TimeProvider

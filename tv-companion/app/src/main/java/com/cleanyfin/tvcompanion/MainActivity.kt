@@ -1184,6 +1184,7 @@ class MainActivity : Activity() {
                 store.serverUrl = normalized.normalized
                 if (changedServer) {
                     authGeneration.incrementAndGet()
+                    clearTvNameList()
                     cancelQuickConnectPoll()
                     store.clearToken()
                     if (!oldToken.isNullOrBlank()) {
@@ -1316,6 +1317,7 @@ class MainActivity : Activity() {
         val deviceName = store.clientDeviceName()
         val deviceId = store.getOrCreateDeviceId()
         store.clearToken()
+        clearTvNameList()
         LiveMuteBridge.notifyConfigChanged()
         setNote(authNoteText, "", isError = false)
         refreshUi()
@@ -1347,38 +1349,57 @@ class MainActivity : Activity() {
     private fun saveTvName(name: String) {
         store.targetDeviceName = name
         deviceFilterInput.setText(store.targetDeviceName)
-        // Move focus first: hiding the focused list button would throw focus to the top of the screen.
-        findTvButton.root.requestFocus()
-        tvNameList.visibility = View.GONE
+        clearTvNameList()
         setNote(tvNameNoteText, if (name.isBlank()) "Name cleared." else "Saved.", isError = false)
         LiveMuteBridge.notifyConfigChanged()
         refreshUi()
     }
 
+    /** Removing a focused button makes Android jump to the top of the screen, so focus moves first. */
+    private fun clearTvNameList() {
+        if (tvNameList.hasFocus() && !findTvButton.root.requestFocus()) deviceFilterInput.requestFocus()
+        tvNameList.visibility = View.GONE
+        tvNameList.removeAllViews()
+        setNote(tvNameNoteText, "", isError = false)
+    }
+
     private fun findTvNames() {
         val serverUrl = store.serverUrl
+        val gen = authGeneration.get()
+        setTvButtonEnabled(findTvButton, false)
         setNote(tvNameNoteText, "Asking Jellyfin...", isError = false)
         ioExecutor.execute {
             val token = store.loadToken(serverUrl)
-            val names = if (token.isNullOrBlank()) {
-                null
+            val outcome = if (token.isNullOrBlank()) {
+                JellyfinClient.TvNamesOutcome.Failed("Sign in above first.")
             } else {
                 client.fetchTvNames(serverUrl, token, store.clientDeviceName(), store.getOrCreateDeviceId())
             }
-            runOnUiThread { showTvNames(names) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                setTvButtonEnabled(findTvButton, store.hasStoredTokenFor(store.serverUrl))
+                // Signed out or changed server meanwhile: these names belong to the old one.
+                if (authGeneration.get() == gen) showTvNames(outcome)
+            }
         }
     }
 
-    private fun showTvNames(names: List<JellyfinClient.TvName>?) {
-        tvNameList.removeAllViews()
-        tvNameList.visibility = if (names.isNullOrEmpty()) View.GONE else View.VISIBLE
-        when {
-            names == null -> setNote(tvNameNoteText, "Could not reach Jellyfin.", isError = true)
-            names.isEmpty() ->
-                setNote(tvNameNoteText, "Jellyfin hasn't seen this TV yet. Start a movie here, then try again.", isError = false)
-            else -> setNote(tvNameNoteText, "Pick this TV. If you're unsure, start a movie here first and look for \"playing now\".", isError = false)
+    private fun showTvNames(outcome: JellyfinClient.TvNamesOutcome) {
+        clearTvNameList()
+        val names = when (outcome) {
+            is JellyfinClient.TvNamesOutcome.Failed -> {
+                setNote(tvNameNoteText, outcome.message, isError = true)
+                return
+            }
+            is JellyfinClient.TvNamesOutcome.Ok -> outcome.names
         }
-        for (tv in names.orEmpty()) {
+        if (names.isEmpty()) {
+            setNote(tvNameNoteText, "Jellyfin hasn't seen this TV yet. Start a movie here, then try again.", isError = false)
+            return
+        }
+        setNote(tvNameNoteText, "Pick this TV. If you're unsure, start a movie here first and look for \"playing now\".", isError = false)
+        tvNameList.visibility = View.VISIBLE
+        for (tv in names) {
             val detail = listOf(tv.app, if (tv.playing) "playing now" else "").filter { it.isNotBlank() }.joinToString(", ")
             val btn = makeTvButton(if (detail.isBlank()) tv.name else "${tv.name} ($detail)") { saveTvName(tv.name) }
             btn.root.layoutParams = LinearLayout.LayoutParams(
