@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetSocketAddress
@@ -189,6 +190,9 @@ class JellyfinClientTest {
         )
         assertEquals(listOf("GoogleTV1", "Phone"), names.map { it.name })
         assertTrue(names.first().playing)
+        assertEquals("GoogleTV1", JellyfinClient.ownTvName(names, " googletv1 "))
+        assertNull(JellyfinClient.ownTvName(names, "GoogleTV"))
+        assertNull(JellyfinClient.ownTvName(names, null))
 
         // Build strict capture-v1 span JSON.
         val spanJson = JellyfinClient.buildSpanCaptureJson(

@@ -106,6 +106,8 @@ class MainActivity : Activity() {
     private lateinit var phoneSection: LinearLayout
     private lateinit var setupSection: LinearLayout
     private lateinit var settingsRow: LinearLayout
+    private lateinit var tvNameSection: LinearLayout
+    private lateinit var keySection: LinearLayout
     private lateinit var settingsButton: TvButton
     private lateinit var settingsStatusText: TextView
     private val phonePageButtons = mutableMapOf<PhonePage, TvButton>()
@@ -115,6 +117,8 @@ class MainActivity : Activity() {
     private lateinit var findTvButton: TvButton
     private lateinit var tvNameNoteText: TextView
     private lateinit var tvNameList: LinearLayout
+    private val tvNameButtons = mutableMapOf<String, TvButton>()
+    private var tvNamesLookedUpFor: Long = -1L
     private lateinit var anyViewerButton: TvButton
     private lateinit var ownViewerButton: TvButton
     private lateinit var viewerCaptionText: TextView
@@ -134,7 +138,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         store = SecureTokenStore(this)
         recoverOrphanedMuteIfServiceStopped()
-        setContentView(buildUi().also { allowFocusGrowth(it) })
+        setContentView(withMoreBelowCue(buildUi().also { allowFocusGrowth(it) }))
         refreshUi()
     }
 
@@ -218,6 +222,10 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.parseColor("#0E0E10"))
             isFillViewport = true
             descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+            // Content fades out where the page continues. ScrollView also keeps the focused
+            // button clear of the faded strip, so the "More below" label never covers it.
+            isVerticalFadingEdgeEnabled = true
+            setFadingEdgeLength(dp(76))
         }
         val outer = FrameLayout(this).apply {
             setPadding(dp(44), dp(32), dp(44), dp(44))
@@ -340,6 +348,9 @@ class MainActivity : Activity() {
         settingsButton = makeTvButton("Settings") {
             settingsExpanded = !settingsExpanded
             refreshUi()
+            // Bring the settings themselves into view, not just the button that opened them.
+            if (settingsExpanded) findTvNames()
+            if (settingsExpanded) scrollView.post { scrollView.smoothScrollTo(0, settingsRow.top - dp(44)) }
         }
         settingsRow.addView(settingsButton.root)
         settingsStatusText = TextView(this).apply {
@@ -515,9 +526,11 @@ class MainActivity : Activity() {
         keyNoteText = makeNoteText()
         keySec.addView(keyNoteText)
         setupSection.addView(keySec)
+        keySection = keySec
 
         // ---- This TV: its name, and whose movies count ----
-        setupSection.addView(makeDivider())
+        tvNameSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        tvNameSection.addView(makeDivider())
         val tvSec = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(16), 0, dp(18))
@@ -531,7 +544,12 @@ class MainActivity : Activity() {
                 setPadding(0, 0, 0, dp(10))
             },
         )
-        tvSec.addView(makeCaption("The name Jellyfin uses for this TV. Cleanyfin only acts on this one, so another room can't be marked or muted by mistake."))
+        tvSec.addView(makeCaption("Pick the name Jellyfin uses for this TV. Cleanyfin only acts on this one, so another room can't be marked or muted by mistake."))
+        tvNameList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        tvSec.addView(tvNameList)
         val filterBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -545,7 +563,7 @@ class MainActivity : Activity() {
             }
         }
         deviceFilterInput = EditText(this).apply {
-            hint = "Living Room TV"
+            hint = "Name shown in Jellyfin"
             inputType = InputType.TYPE_CLASS_TEXT
             isSingleLine = true
             background = null
@@ -560,22 +578,33 @@ class MainActivity : Activity() {
             }
         }
         filterBar.addView(deviceFilterInput)
-        tvSec.addView(filterBar)
 
         val tvNameRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        findTvButton = makeTvButton("Find this TV") { findTvNames() }
+        findTvButton = makeTvButton("Look again") { findTvNames() }
         tvNameRow.addView(findTvButton.root)
         tvNameRow.addView(spaceX(10))
-        tvNameRow.addView(makeTvButton("Save name") { saveTvName(deviceFilterInput.text?.toString().orEmpty()) }.root)
-        tvSec.addView(tvNameRow)
-        tvNameNoteText = makeNoteText()
-        tvSec.addView(tvNameNoteText)
-        tvNameList = LinearLayout(this).apply {
+        // Typing on a remote is the fallback, so the field stays out of the way until asked for.
+        val typeRow = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, dp(12), 0, 0)
             visibility = View.GONE
         }
-        tvSec.addView(tvNameList)
+        tvNameRow.addView(
+            makeTvButton("Type a name") {
+                val opening = typeRow.visibility != View.VISIBLE
+                typeRow.visibility = if (opening) View.VISIBLE else View.GONE
+                if (opening) deviceFilterInput.requestFocus()
+            }.root,
+        )
+        tvSec.addView(tvNameRow)
+        typeRow.addView(filterBar)
+        typeRow.addView(
+            makeTvButton("Save name") { saveTvName(deviceFilterInput.text?.toString().orEmpty()) }.root,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+        tvSec.addView(typeRow)
+        tvNameNoteText = makeNoteText()
+        tvSec.addView(tvNameNoteText)
 
         tvSec.addView(makeCaption("Whose movies Cleanyfin works on").apply { setPadding(0, dp(16), 0, dp(8)) })
         val viewerRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -587,7 +616,8 @@ class MainActivity : Activity() {
         tvSec.addView(viewerRow)
         viewerCaptionText = makeCaption("").apply { setPadding(0, dp(8), 0, 0) }
         tvSec.addView(viewerCaptionText)
-        setupSection.addView(tvSec)
+        tvNameSection.addView(tvSec)
+        setupSection.addView(tvNameSection)
 
         // Optional section: Live Profanity Muting (Experimental)
         setupSection.addView(makeDivider())
@@ -928,7 +958,11 @@ class MainActivity : Activity() {
         }
 
         settingsButton.labelView.text = if (settingsExpanded) "Hide settings" else "Settings"
-        settingsStatusText.text = if (store.liveMuteEnabled) "Word muting on this TV is on." else "Word muting on this TV is off."
+        settingsStatusText.text = when {
+            store.targetDeviceName.isBlank() -> "Open this to choose which TV this is."
+            store.liveMuteEnabled -> "Word muting on this TV is on."
+            else -> "Word muting on this TV is off."
+        }
 
         val stepDone = listOf(hasServer, signedIn, svcActive, hasButton)
         updateStepDots(stepDone)
@@ -952,13 +986,18 @@ class MainActivity : Activity() {
         val hasTargetDevice = store.targetDeviceName.isNotBlank()
         val anyViewer = store.followAnyViewer
         setTvButtonEnabled(findTvButton, signedIn)
+        for ((name, btn) in tvNameButtons) {
+            setTvButtonSelected(btn, name.equals(store.targetDeviceName, ignoreCase = true))
+        }
+        // Once per sign-in, look without being asked, so the choice is ready or already made.
+        if (signedIn && tvNamesLookedUpFor != authGeneration.get()) findTvNames()
         setTvButtonSelected(anyViewerButton, anyViewer)
         setTvButtonSelected(ownViewerButton, !anyViewer)
         val me = store.userName.ifBlank { "the signed-in account" }
         viewerCaptionText.text = when {
             !anyViewer -> "Marking and word muting only work while $me is the one watching."
             !hasTargetDevice -> "Choose this TV's name above to turn this on. Until then, only movies played by $me count."
-            else -> "The remote button marks whatever is playing here, and word muting uses the watcher's own rules. Sign in above with a Jellyfin administrator account."
+            else -> "The remote button marks whatever is playing here, and word muting uses the watcher's own rules. The account signed in to Cleanyfin must be a Jellyfin administrator."
         }
         val padMs = store.liveMutePadMs
         setTvButtonSelected(liveMuteOffButton, !liveMuteOn)
@@ -995,7 +1034,49 @@ class MainActivity : Activity() {
             val index = if (complete) root.indexOfChild(settingsRow) else root.childCount
             root.addView(phoneSection, index)
         }
+
+        // Choosing this TV needs a sign-in, so it follows the steps until they're done and leads after.
+        val tvIsFirst = setupSection.indexOfChild(tvNameSection) == 0
+        if (tvIsFirst != complete) {
+            setupSection.removeView(tvNameSection)
+            setupSection.addView(tvNameSection, if (complete) 0 else setupSection.indexOfChild(keySection) + 1)
+        }
         if (justFinished) focusPrimaryAction()
+    }
+
+    /** TVs show no scroll bar until you scroll, so say plainly when the page continues below. */
+    private fun withMoreBelowCue(content: View): View {
+        val frame = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#0E0E10")) }
+        frame.addView(content)
+        val cue = TextView(this).apply {
+            text = "More below  \u25BE"
+            setTextColor(Color.parseColor("#F5F5F7"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(dp(16), dp(6), dp(16), dp(6))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(Color.parseColor("#2C2C32"))
+            }
+            visibility = View.INVISIBLE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.END,
+            ).apply {
+                bottomMargin = dp(20)
+                rightMargin = dp(44)
+            }
+        }
+        frame.addView(cue)
+        val update = {
+            // The page's own bottom margin is not worth pointing at.
+            val hidden = scrollView.getChildAt(0).height - scrollView.height - scrollView.scrollY
+            val wanted = if (hidden > dp(44)) View.VISIBLE else View.INVISIBLE
+            if (cue.visibility != wanted) cue.visibility = wanted
+        }
+        scrollView.setOnScrollChangeListener { _, _, _, _, _ -> update() }
+        scrollView.viewTreeObserver.addOnGlobalLayoutListener { update() }
+        return frame
     }
 
     private fun buildPhoneSection(): LinearLayout {
@@ -1349,7 +1430,6 @@ class MainActivity : Activity() {
     private fun saveTvName(name: String) {
         store.targetDeviceName = name
         deviceFilterInput.setText(store.targetDeviceName)
-        clearTvNameList()
         setNote(tvNameNoteText, if (name.isBlank()) "Name cleared." else "Saved.", isError = false)
         LiveMuteBridge.notifyConfigChanged()
         refreshUi()
@@ -1360,12 +1440,14 @@ class MainActivity : Activity() {
         if (tvNameList.hasFocus() && !findTvButton.root.requestFocus()) deviceFilterInput.requestFocus()
         tvNameList.visibility = View.GONE
         tvNameList.removeAllViews()
+        tvNameButtons.clear()
         setNote(tvNameNoteText, "", isError = false)
     }
 
     private fun findTvNames() {
         val serverUrl = store.serverUrl
         val gen = authGeneration.get()
+        tvNamesLookedUpFor = gen
         setTvButtonEnabled(findTvButton, false)
         setNote(tvNameNoteText, "Asking Jellyfin...", isError = false)
         ioExecutor.execute {
@@ -1397,16 +1479,32 @@ class MainActivity : Activity() {
             setNote(tvNameNoteText, "Jellyfin hasn't seen this TV yet. Start a movie here, then try again.", isError = false)
             return
         }
-        setNote(tvNameNoteText, "Pick this TV. If you're unsure, start a movie here first and look for \"playing now\".", isError = false)
+        // Player apps usually report the name set in Android, so a match needs no picking.
+        val own = JellyfinClient.ownTvName(names, Settings.Global.getString(contentResolver, "device_name"))
+        val chooseOwn = own != null && !store.hasChosenTvName()
         tvNameList.visibility = View.VISIBLE
-        for (tv in names) {
+        for (tv in names.sortedByDescending { it.name == own }) {
             val detail = listOf(tv.app, if (tv.playing) "playing now" else "").filter { it.isNotBlank() }.joinToString(", ")
             val btn = makeTvButton(if (detail.isBlank()) tv.name else "${tv.name} ($detail)") { saveTvName(tv.name) }
             btn.root.layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { bottomMargin = dp(8) }
+            tvNameButtons[tv.name] = btn
             tvNameList.addView(btn.root)
+        }
+        allowFocusGrowth(tvNameList)
+        if (chooseOwn) {
+            saveTvName(own.orEmpty())
+            setNote(tvNameNoteText, "Chosen for you, because it matches this TV's name in Android settings.", isError = false)
+        } else {
+            val saved = store.targetDeviceName
+            if (saved.isNotBlank() && names.none { it.name.equals(saved, ignoreCase = true) }) {
+                setNote(tvNameNoteText, "Jellyfin doesn't list a TV called \"$saved\" right now. If you typed it, pick a name above instead.", isError = true)
+            } else if (saved.isBlank()) {
+                setNote(tvNameNoteText, "If you're unsure, start a movie here, then select Look again and pick the one marked \"playing now\".", isError = false)
+            }
+            refreshUi()
         }
     }
 
