@@ -9,6 +9,10 @@ public sealed class QuickCaptureRequestTests
     [Fact]
     public void EmptyBodyDefaultsToBothModeAndStrictParserRejectsBadFields()
     {
+        Assert.True(MarkingRequests.ParseQuickCapture(Encoding.UTF8.GetBytes("""{"viewers":"anyone"}""")).Value!.AnyViewer);
+        Assert.False(MarkingRequests.ParseQuickCapture(Encoding.UTF8.GetBytes("""{"viewers":"own"}""")).Value!.AnyViewer);
+        Assert.False(MarkingRequests.ParseQuickCapture(Encoding.UTF8.GetBytes("""{"viewers":"all"}""")).Accepted);
+
         var empty = MarkingRequests.ParseQuickCapture(ReadOnlyMemory<byte>.Empty);
         Assert.True(empty.Accepted);
         Assert.Equal("both", empty.Value!.Mode);

@@ -91,6 +91,7 @@ class TvLiveMuteController(
     private var cachedUserId: String? = null
     private var cachedServerUrl: String? = null
     private var cachedItemId: String? = null
+    private var cachedViewerId: String? = null
     private var cachedRawMutes: List<LiveMuteEngine.MuteSpan> = emptyList()
     private var cachedProfileName: String = ""
     private var cachedMutesFetchedAtMs: Long = 0L
@@ -154,7 +155,7 @@ class TvLiveMuteController(
 
             if (targetDevice.isEmpty()) {
                 stopLocked(shutdownExecutors = false)
-                LiveMuteBridge.liveStatus = "Enter this TV's name in Settings first"
+                LiveMuteBridge.liveStatus = "Choose this TV's name in Settings first"
                 return
             }
 
@@ -386,7 +387,7 @@ class TvLiveMuteController(
                 LiveMuteBridge.liveStatus = when {
                     !store.liveMuteEnabled -> "Off"
                     !store.hasStoredTokenFor(serverUrl) -> "Waiting for sign-in"
-                    else -> "Enter this TV's name in Settings first"
+                    else -> "Choose this TV's name in Settings first"
                 }
                 return
             }
@@ -418,6 +419,7 @@ class TvLiveMuteController(
             targetDeviceName = targetDevice,
             clientDeviceName = clientDeviceName,
             clientDeviceId = clientDeviceId,
+            anyViewer = store.followAnyViewer,
         )
 
         when (clockOutcome) {
@@ -430,6 +432,7 @@ class TvLiveMuteController(
                     serverUrl = serverUrl,
                     token = token,
                     itemId = snap.itemId,
+                    viewerId = snap.viewerId,
                     itemName = snap.itemName,
                     positionMs = snap.positionMs,
                     paused = snap.paused,
@@ -526,6 +529,7 @@ class TvLiveMuteController(
                     serverUrl = serverUrl,
                     token = token,
                     itemId = snap.itemId,
+                    viewerId = null,
                     itemName = snap.itemName,
                     positionMs = snap.atMs,
                     paused = snap.paused,
@@ -558,6 +562,7 @@ class TvLiveMuteController(
         serverUrl: String,
         token: String,
         itemId: String,
+        viewerId: String?,
         itemName: String,
         positionMs: Long,
         paused: Boolean,
@@ -571,11 +576,17 @@ class TvLiveMuteController(
         val needFetchMutes: Boolean
         synchronized(lock) {
             if (closed || expectedGen != generation) return
+            // The next person may have different rules for the same movie.
+            if (cachedViewerId != viewerId) {
+                cachedViewerId = viewerId
+                cachedItemId = null
+                cachedRawMutes = emptyList()
+            }
             needFetchMutes = cachedItemId != itemId || (nowElapsed - cachedMutesFetchedAtMs) >= MUTES_REFRESH_MS
         }
 
         if (needFetchMutes) {
-            when (val muteOutcome = client.fetchItemMutes(serverUrl, token, itemId, clientDeviceName, clientDeviceId)) {
+            when (val muteOutcome = client.fetchItemMutes(serverUrl, token, itemId, clientDeviceName, clientDeviceId, viewerId)) {
                 is JellyfinClient.ItemMutesOutcome.Ok -> {
                     synchronized(lock) {
                         if (closed || expectedGen != generation) return

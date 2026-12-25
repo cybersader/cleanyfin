@@ -170,6 +170,26 @@ class JellyfinClientTest {
         val stale = JellyfinClient.selectActivePlayback(sessions, "aaaabbbb", null, staleNow)
         assertTrue(stale is JellyfinClient.ActivePlaybackOutcome.Refused && stale.code == "StaleSession")
 
+        // Someone else is watching on this TV: only an administrator who chose "anyone" and named the TV may follow them.
+        fun follow(tv: String?, anyone: Boolean, admin: Boolean) =
+            JellyfinClient.selectActivePlayback(sessions, "someoneelse", tv, nowMs, anyone, admin)
+        fun code(o: JellyfinClient.ActivePlaybackOutcome) = (o as? JellyfinClient.ActivePlaybackOutcome.Refused)?.code
+        val tvName = org.json.JSONArray(sessions).getJSONObject(0).getString("DeviceName")
+        assertTrue(follow(tvName, anyone = true, admin = true) is JellyfinClient.ActivePlaybackOutcome.Found)
+        assertEquals("NoActiveSession", code(follow(tvName, anyone = false, admin = true)))
+        assertEquals("AdminRequired", code(follow(tvName, anyone = true, admin = false)))
+        assertEquals("DeviceNameRequired", code(follow(null, anyone = true, admin = true)))
+        assertEquals("NoActiveSession", code(follow("Another room", anyone = true, admin = true)))
+
+        val names = JellyfinClient.parseTvNames(
+            """[{"DeviceName":"Phone","Client":"Web","LastActivityDate":"2026-12-20T20:00:09Z"},
+                {"DeviceName":"GoogleTV1","Client":"Wholphin","NowPlayingItem":{"Id":"1"},"LastActivityDate":"2026-12-20T20:00:01Z"},
+                {"DeviceName":"googletv1","Client":"Web","LastActivityDate":"2026-12-20T19:00:00Z"},
+                {"DeviceName":"Cleanyfin (box)","Client":"Cleanyfin TV Companion"}]""",
+        )
+        assertEquals(listOf("GoogleTV1", "Phone"), names.map { it.name })
+        assertTrue(names.first().playing)
+
         // Build strict capture-v1 span JSON.
         val spanJson = JellyfinClient.buildSpanCaptureJson(
             ref = "cap:test123",
