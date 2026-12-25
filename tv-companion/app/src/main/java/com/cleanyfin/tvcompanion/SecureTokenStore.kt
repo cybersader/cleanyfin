@@ -164,6 +164,9 @@ class SecureTokenStore(context: Context) {
         get() = configPrefs.getString(KEY_TARGET_DEVICE_NAME, "").orEmpty()
         set(value) = configPrefs.edit().putString(KEY_TARGET_DEVICE_NAME, value.trim()).apply()
 
+    /** True once a name was saved, even an empty one, so an automatic match never replaces a choice. */
+    fun hasChosenTvName(): Boolean = configPrefs.contains(KEY_TARGET_DEVICE_NAME)
+
     /** Follow whoever is watching on this TV (needs an administrator sign-in), or only the signed-in account. */
     var followAnyViewer: Boolean
         get() = configPrefs.getBoolean(KEY_FOLLOW_ANY_VIEWER, true)

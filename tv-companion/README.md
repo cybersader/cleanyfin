@@ -27,7 +27,7 @@ Once all four steps are done, the app opens on a short start screen and keeps th
 
 Under **This TV** in Settings:
 
-1. Start a movie on this TV, return to Cleanyfin and select **Find this TV**. Pick the entry marked "playing now". You can also type the name. Give each TV its own name in Android settings: if two share one and both are playing, Cleanyfin follows only your own account or refuses to guess.
+1. Check the highlighted name. Cleanyfin lists the names Jellyfin knows, and chooses one for you when it matches this TV's name in Android settings. If none is highlighted, start a movie on this TV, select **Look again** and pick the entry marked "playing now". **Type a name** is there as a fallback. Give each TV its own name in Android settings: if two share one and both are playing, Cleanyfin follows only your own account or refuses to guess, and if only the other TV is playing, Cleanyfin would act on that one.
 2. Choose whose movies Cleanyfin works on:
    - **Anyone on this TV** is the default. The remote button marks whatever is playing here, and word muting uses the watcher's own rules. Sign in to Cleanyfin with a Jellyfin administrator account.
    - **Only my account** ignores movies played by anyone else.

@@ -274,6 +274,12 @@ class JellyfinClient(
         }
 
         /** TV and player names Jellyfin has seen recently, playing ones first, for picking this TV from a list. */
+        /** The listed name equal to this TV's own Android name, if any. Never a partial match. */
+        internal fun ownTvName(names: List<TvName>, androidName: String?): String? {
+            val own = androidName?.trim().orEmpty()
+            return if (own.isEmpty()) null else names.firstOrNull { it.name.trim().equals(own, ignoreCase = true) }?.name
+        }
+
         internal fun parseTvNames(sessionsJson: String): List<TvName> {
             val arr = try {
                 JSONArray(sessionsJson)
@@ -758,7 +764,7 @@ class JellyfinClient(
         }
         return when (resp.code) {
             in 200..299 -> TvNamesOutcome.Ok(parseTvNames(resp.body))
-            401 -> TvNamesOutcome.Failed("Your sign-in expired. Sign in again above.")
+            401 -> TvNamesOutcome.Failed("Your sign-in expired. Sign in again in step 2.")
             403 -> TvNamesOutcome.Failed("This account can't list TVs. Sign in as an administrator, or type the name.")
             else -> TvNamesOutcome.Failed("Jellyfin couldn't list TVs (error ${resp.code}).")
         }
