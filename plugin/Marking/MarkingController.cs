@@ -302,7 +302,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                 DateTimeOffset? checkIn = s.LastPlaybackCheckIn == default
                     ? null
                     : new DateTimeOffset(DateTime.SpecifyKind(s.LastPlaybackCheckIn, DateTimeKind.Utc));
-                return new PlayingSessionSnapshot(
+                return QuickCapture.WithPlayerReport(new PlayingSessionSnapshot(
                     s.Id ?? string.Empty,
                     s.UserId,
                     s.DeviceId ?? string.Empty,
@@ -312,7 +312,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                     posMs,
                     runtimeMs,
                     s.PlayState?.IsPaused ?? false,
-                    checkIn);
+                    checkIn), PlaybackClock);
             })
             .ToArray();
 

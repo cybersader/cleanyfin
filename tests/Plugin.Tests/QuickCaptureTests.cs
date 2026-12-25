@@ -51,6 +51,33 @@ public sealed class QuickCaptureTests
     }
 
     [Fact]
+    public void ElapsedTimeIsCountedOnceWhenJellyfinHasAlreadyAdvancedTheSessionPosition()
+    {
+        // The player reported 120.0 s four seconds ago; Jellyfin's one-second timer has since moved the session to 124.0 s.
+        var advanced = Session(Alice, "sess-1", "dev-tv", "Living Room TV", 124_000, paused: false, checkIn: Now.AddSeconds(-4));
+        QuickCapturePlan Build(TvPlaybackClock? clock) => QuickCapture.SelectAndBuild(
+            [QuickCapture.WithPlayerReport(advanced, clock)], Alice, "jf:user:alice", "srv:1",
+            new QuickCaptureRequest(null, null, null, "mark"), Now);
+
+        using var clock = new TvPlaybackClock(sessions: null, new FixedTime(Now.AddSeconds(-4)));
+        clock.RecordProgress("sess-1", Alice, "Living Room TV", Guid.Parse(advanced.ItemId), "Movie",
+            120_000 * TimeSpan.TicksPerMillisecond, paused: false, isAutomated: false, runTimeTicks: null);
+        var reported = Build(clock);
+        Assert.Equal(124_000, reported.AtMs);
+        Assert.Equal(120_000, reported.Capture!.Observed!.SessionPositionMs);
+
+        // With no recorded report, the advanced session position is used as is and the search window still widens.
+        var unreported = Build(null);
+        Assert.Equal(124_000, unreported.AtMs);
+        Assert.Equal(9_000, unreported.Capture!.Window.BeforeMs);
+    }
+
+    private sealed class FixedTime(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    [Fact]
     public void EnforcesUserIsolationDisambiguationStalenessAndDeterministic2SecondDedupe()
     {
         var bobSession = Session(Bob, "s-bob", "dev-bob", "Bedroom TV", 50_000, false, Now.AddSeconds(-2));

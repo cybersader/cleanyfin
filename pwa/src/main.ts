@@ -292,7 +292,8 @@ async function poll(): Promise<void> {
       itemId: active.NowPlayingItem.Id,
       mediaSourceId: active.PlayState?.MediaSourceId ?? active.NowPlayingItem.Id,
       positionMs: Math.round((active.PlayState?.PositionTicks ?? 0) / TICKS_PER_MS),
-      // Position is as old as the TV app's last report, not as old as this poll.
+      polledAtMs: polledAt,
+      // How long ago the TV app last confirmed its position: only widens the search window.
       reportedAtMs: Number.isFinite(checkIn) && checkIn <= polledAt ? checkIn : polledAt,
       paused: active.PlayState?.IsPaused ?? false,
     };

@@ -62,7 +62,7 @@ When **In-player Web OSD marking** is enabled in Cleanyfin plugin settings (on b
    - Authenticated as a real Jellyfin user (API keys are refused with `403 NotAPerson`).
    - Reads the signed-in user's active playback session from Jellyfin's `ISessionManager`.
    - Refuses `409 AmbiguousSession` if two TVs are playing without a `deviceId`/`deviceName` filter, and refuses `409 StaleSession` if the last playback report is older than 60 seconds.
-   - Projects the timestamp forward from `PositionTicks` plus report age (never when paused), widens the capture search window (`beforeMs = 5000 + ageMs`, `afterMs = 1500`), and deduplicates accidental double-presses within a 2-second bucket.
+   - Projects the timestamp forward from the player's own last progress report plus its age (never when paused). If no report has been recorded yet, it uses Jellyfin's `PositionTicks` as is, because Jellyfin already advances that value every second. It then widens the capture search window (`beforeMs = 5000 + ageMs`, `afterMs = 1500`), and deduplicates accidental double-presses within a 2-second bucket.
    - Rate-limited to 15 requests per minute per user (`429 RateLimited`).
 2. **Per-user 3-minute TV-to-phone handoff (`GET` / `DELETE /Cleanyfin/marking/handoff`):**
    - When `mode` is `"both"` or `"handoff"`, Cleanyfin stores an ephemeral 3-minute intent keyed strictly to that user ID.

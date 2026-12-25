@@ -515,8 +515,6 @@ class TvLiveMuteController(
             targetDeviceName = targetDevice,
             clientDeviceName = clientDeviceName,
             clientDeviceId = clientDeviceId,
-            // Jellyfin advances PlayState.PositionTicks by +1s/s internally without updating LastPlaybackCheckIn.
-            addReportAge = false,
         )
         when (sessOutcome) {
             is JellyfinClient.ActivePlaybackOutcome.Found -> {

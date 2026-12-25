@@ -74,6 +74,8 @@ Shipped and CI-tested across both Jellyfin `10.11` (.NET 9) and `12.4` (.NET 10)
 **Remaining unfinished work:**
 
 - **Real-world household dogfooding:** End-to-end movie-night testing across Jellyfin `12.4`, Jellyfin Web OSD and live Web muting, per-viewer profiles across Kids/Teens/Adults accounts, Wholphin on Google TV, the signed Google TV Quick-Mark APK and its experimental live profanity muting prototype, the embedded Go Hub Web UI, and real-world evaluation of the provisional 15-second local review audio preview (R16), fixing ergonomic rough edges found in daily viewing.
+- **Slow first check for TV live muting:** While nothing is playing, the Google TV companion looks for playback only every 5 seconds, so a marked word in the first few seconds after pressing play can be heard.
+- **Quick-Mark menu with a real remote:** Nobody has opened the Google TV Quick-Mark menu with a remote button on a screen yet; only its code paths are tested.
 - **Public database and pipeline readiness:** Remaining open items before operating a public community Hub: evaluation of local word-tightening and acoustic alignment after testing the provisional R16 boundary, public hosting with U.S. DMCA §512 agent hygiene, ClearPlay post-2015 patent freedom-to-operate check, and Jellyfin FLOSS naming check (`team@jellyfin.org`).
 - **Catalog and release polish:** Evaluate native Go cross-compilation in `server/Dockerfile` to speed up multi-arch releases and cut `v0.2.1` / `v0.3.0` once household dogfooding checks pass.
 

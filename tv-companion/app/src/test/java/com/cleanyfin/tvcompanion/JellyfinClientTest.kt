@@ -161,8 +161,8 @@ class JellyfinClientTest {
         assertTrue(found is JellyfinClient.ActivePlaybackOutcome.Found)
         val snap = (found as JellyfinClient.ActivePlaybackOutcome.Found).snapshot
         assertEquals("11112222", snap.itemId)
-        // 120_000 ms + 5_000 ms elapsed since check-in = 125_000 ms.
-        assertEquals(125_000L, snap.atMs)
+        // Jellyfin already advanced PositionTicks, so the 5 s check-in age must not be added on top.
+        assertEquals(120_000L, snap.atMs)
         assertEquals(5_000L, snap.reportAgeMs)
 
         // Stale playing session (>60s) is refused.
@@ -186,11 +186,33 @@ class JellyfinClientTest {
         assertEquals("span", obj.getString("kind"))
         assertEquals("hotkey", obj.getString("surface"))
         assertEquals(100_000L, obj.getLong("atMs"))
-        assertEquals(125_000L, obj.getLong("endAtMs"))
+        assertEquals(120_000L, obj.getLong("endAtMs"))
+        assertEquals(6_500L, obj.getJSONObject("window").getLong("afterMs"))
         assertEquals("violence", obj.getString("category"))
         assertEquals("11112222", obj.getJSONObject("target").getString("mediaSourceId"))
 
         assertEquals("02:05", JellyfinClient.formatTimestampMs(125_000L))
         assertEquals("1:02:05", JellyfinClient.formatTimestampMs(3_725_000L))
+    }
+
+    @Test
+    fun sceneSpanPositionDoesNotDriftBetweenPlayerReports() {
+        // Shape measured on Jellyfin 10.11.11: one report at 2 s, then only PositionTicks keeps advancing.
+        val checkInMs = java.time.Instant.parse("2026-12-20T20:00:02Z").toEpochMilli()
+        fun at(positionMs: Long, nowMs: Long, paused: Boolean = false): JellyfinClient.ActivePlaybackSnapshot {
+            val sessions = """
+                [{ "UserId": "u1", "DeviceName": "LivingRoomTV", "LastPlaybackCheckIn": "2026-12-20T20:00:02Z",
+                   "NowPlayingItem": { "Id": "m1", "Name": "Synthetic", "RunTimeTicks": 250000000 },
+                   "PlayState": { "PositionTicks": ${positionMs * JellyfinClient.TICKS_PER_MS}, "IsPaused": $paused } }]
+            """.trimIndent()
+            val found = JellyfinClient.selectActivePlayback(sessions, "u1", "LivingRoomTV", nowMs)
+            return (found as JellyfinClient.ActivePlaybackOutcome.Found).snapshot
+        }
+        for (elapsedMs in listOf(0L, 5_000L, 9_000L)) {
+            assertEquals(2_000L + elapsedMs, at(2_000L + elapsedMs, checkInMs + elapsedMs).atMs)
+        }
+        // Still clamped to the runtime, and a paused session adds no drift allowance.
+        assertEquals(25_000L, at(26_000L, checkInMs + 24_000L).atMs)
+        assertEquals(0L, at(2_000L, checkInMs + 9_000L, paused = true).reportAgeMs)
     }
 }

@@ -28,10 +28,14 @@ export function newCaptureRef(nowMs, random = Math.random) {
   return `cap:${nowMs.toString(36)}${tail}`;
 }
 
-/** The session position is whatever the TV app last reported; add the time since then while it plays. */
+/**
+ * Jellyfin keeps advancing a playing session's position between player reports, so it is current as of our poll.
+ * Add only the time since that poll: adding the report's age would count it twice. The age widens the window.
+ */
 export function estimate(report, nowMs) {
   const reportAgeMs = Math.max(0, nowMs - report.reportedAtMs);
-  const atMs = Math.max(0, Math.round(report.paused ? report.positionMs : report.positionMs + reportAgeMs));
+  const sincePollMs = report.paused ? 0 : Math.max(0, nowMs - report.polledAtMs);
+  const atMs = Math.max(0, Math.round(report.positionMs + sincePollMs));
   return {
     atMs,
     reportAgeMs,

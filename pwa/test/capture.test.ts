@@ -8,13 +8,22 @@ const report: SessionReport = {
   itemId: '11111111111111111111111111111111',
   mediaSourceId: '11111111111111111111111111111111',
   positionMs: 5000,
+  polledAtMs: reportedAtMs,
   reportedAtMs,
   paused: false,
 };
 const REF = /^[A-Za-z0-9][A-Za-z0-9:._-]*$/;
 
 describe('capture-v1 from a session report', () => {
-  test('a press adds the age of the last report while playing and widens the window by it', () => {
+  test('a press adds only the time since the poll, and the report age only widens the window', () => {
+    // The player reported at 5 s. Jellyfin advanced that to 14 s by the poll 9 s later; the press came 0.5 s after it.
+    const polled = { ...report, positionMs: 14_000, polledAtMs: reportedAtMs + 9000 };
+    const p = pointCapture(polled, reportedAtMs + 9500, 'cap:test0');
+    expect(p.atMs).toBe(14_500);
+    expect(p.window).toEqual({ beforeMs: REACTION_MS + 9500, afterMs: AFTER_MS });
+  });
+
+  test('a press 2 s after a poll that coincides with a report', () => {
     const c = pointCapture(report, reportedAtMs + 2000, 'cap:test1', 'violence');
     expect(c.atMs).toBe(7000);
     expect(c.window).toEqual({ beforeMs: REACTION_MS + 2000, afterMs: AFTER_MS });
