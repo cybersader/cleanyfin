@@ -12,6 +12,7 @@ const report: pwa.SessionReport = {
   itemId: '11111111111111111111111111111111',
   mediaSourceId: '11111111111111111111111111111111',
   positionMs: 5000,
+  polledAtMs: reportedAtMs,
   reportedAtMs,
   paused: false,
 };
@@ -24,6 +25,7 @@ describe('plugin capture page and PWA build identical capture-v1', () => {
   });
 
   for (const [name, r, age] of [['playing', report, 2300], ['paused', { ...report, paused: true }, 9000],
+    ['polled long after the report', { ...report, positionMs: 14_000, polledAtMs: reportedAtMs + 9000 }, 9500],
     ['stale report', { ...report, reportedAtMs: reportedAtMs - 700_000 }, 0]] as const) {
     test(`point and span (${name})`, () => {
       const now = reportedAtMs + age;
