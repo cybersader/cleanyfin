@@ -6,7 +6,7 @@ sidebar:
 ---
 
 :::note[Where decisions live]
-Settled architectural and product decisions (`R01` through `R17`) are recorded in [Decisions (resolved)](/cleanyfin/project/decisions/), and current delivery progress lives in [Roadmap](/cleanyfin/project/roadmap/). This page tracks only the genuinely open calls that still need an owner decision, legal review, or operational proof, followed by a short reference index of earlier questions that are now resolved.
+Settled architectural and product decisions (`R01` through `R18`) are recorded in [Decisions (resolved)](/cleanyfin/project/decisions/), and current delivery progress lives in [Roadmap](/cleanyfin/project/roadmap/). This page tracks only the genuinely open calls that still need an owner decision, legal review, or operational proof, followed by a short reference index of earlier questions that are now resolved.
 :::
 
 ## Open architectural, product, and launch questions

@@ -123,8 +123,10 @@ internal static class ViewerProfileResolver
     internal static ViewerProfilesConfig DefaultConfig() => new(
         Version: CurrentVersion,
         DefaultProfileId: HouseholdDefaultId,
+        // Off until an admin turns it on: Kids and Teens skip less than the household default, so an update must never
+        // move an account there by itself (R18).
         ParentalFallback: new ParentalRatingFallback(
-            Enabled: true,
+            Enabled: false,
             KidsMaxScore: DefaultKidsMaxScore,
             KidsProfileId: KidsId,
             TeensMaxScore: DefaultTeensMaxScore,

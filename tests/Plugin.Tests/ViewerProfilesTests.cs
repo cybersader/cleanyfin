@@ -45,6 +45,26 @@ public sealed class ViewerProfilesTests : IDisposable
 
     // ---------------- resolution & parental-rating fallback ----------------
 
+    /// <summary>The defaults with the parental-rating rule switched on, as an admin would.</summary>
+    private static ViewerProfilesConfig RatingRuleOn()
+    {
+        var config = ViewerProfileResolver.DefaultConfig();
+        return config with { ParentalFallback = config.ParentalFallback with { Enabled = true } };
+    }
+
+    [Theory]
+    [InlineData(7)]
+    [InlineData(14)]
+    [InlineData(null)]
+    public void UntilAnAdminChoosesOtherwiseEveryAccountKeepsTheHouseholdDefault(int? score)
+    {
+        var resolved = ViewerProfileResolver.Resolve(ViewerProfileResolver.DefaultConfig(), Guid.NewGuid(), score);
+
+        Assert.Equal("household-default", resolved.EffectiveProfileId);
+        foreach (var category in CoreCategories.All)
+            Assert.True(ViewerProfileResolver.ShouldFilter(resolved, category, 0));
+    }
+
     [Theory]
     [InlineData(0, "kids", ViewerProfileResolver.SourceParentalRating)]
     [InlineData(7, "kids", ViewerProfileResolver.SourceParentalRating)]
@@ -55,7 +75,7 @@ public sealed class ViewerProfilesTests : IDisposable
     [InlineData(null, "household-default", ViewerProfileResolver.SourceHouseholdDefault)]
     public void AutoModeMapsJellyfinParentalRatingScoreToKidsTeensOrDefault(int? score, string expectedProfileId, string expectedSource)
     {
-        var config = ViewerProfileResolver.DefaultConfig();
+        var config = RatingRuleOn();
         var userId = Guid.NewGuid();
 
         var resolved = ViewerProfileResolver.Resolve(config, userId, score);
@@ -67,7 +87,7 @@ public sealed class ViewerProfilesTests : IDisposable
     [Fact]
     public void DisablingParentalFallbackSendsAutoUsersToHouseholdDefault()
     {
-        var baseCfg = ViewerProfileResolver.DefaultConfig();
+        var baseCfg = RatingRuleOn();
         var config = baseCfg with
         {
             ParentalFallback = baseCfg.ParentalFallback with { Enabled = false },
@@ -84,7 +104,7 @@ public sealed class ViewerProfilesTests : IDisposable
     {
         var kidId = Guid.NewGuid();
         var teenId = Guid.NewGuid();
-        var baseCfg = ViewerProfileResolver.DefaultConfig();
+        var baseCfg = RatingRuleOn();
         var customRules = CoreCategories.All
             .Select(c => new ViewerProfileRule(c, Filter: c == "gore", MinimumSeverity: 1))
             .ToArray();
@@ -113,7 +133,7 @@ public sealed class ViewerProfilesTests : IDisposable
     [Fact]
     public void CustomParentalThresholdsAndCustomProfilesAreConfigurable()
     {
-        var baseCfg = ViewerProfileResolver.DefaultConfig();
+        var baseCfg = RatingRuleOn();
         var familyPreset = new ViewerProfilePreset(
             "family-movie-night",
             "Family Movie Night",
@@ -140,7 +160,7 @@ public sealed class ViewerProfilesTests : IDisposable
     [Fact]
     public void ShouldFilterEnforcesSeverityBoundsAndFailSafeBehavior()
     {
-        var config = ViewerProfileResolver.DefaultConfig();
+        var config = RatingRuleOn();
         var kids = ViewerProfileResolver.Resolve(config, Guid.NewGuid(), 10);
         var teens = ViewerProfileResolver.Resolve(config, Guid.NewGuid(), 13);
         var adults = ViewerProfileResolver.Resolve(config with { DefaultProfileId = "adults" }, Guid.NewGuid(), null);
@@ -220,7 +240,7 @@ public sealed class ViewerProfilesTests : IDisposable
     [Fact]
     public void ValidationRejectsDanglingReferencesAndInvalidScores()
     {
-        var baseCfg = ViewerProfileResolver.DefaultConfig();
+        var baseCfg = RatingRuleOn();
 
         Assert.Equal("InvalidParentalScore", ViewerProfileResolver.ValidateAndNormalize(baseCfg with
         {
@@ -305,7 +325,7 @@ public sealed class ViewerProfilesTests : IDisposable
         var adult = Results.NewUser("Adult");
 
         var profileStore = new ViewerProfileStore(() => _tempDir);
-        var cfg = ViewerProfileResolver.DefaultConfig();
+        var cfg = RatingRuleOn();
         cfg = cfg with
         {
             Users = new Dictionary<string, UserProfileAssignment>
@@ -380,6 +400,7 @@ public sealed class ViewerProfilesTests : IDisposable
         // Note: segment-index directory does NOT exist (pre-upgrade scenario).
         var index = new CleanyfinSegmentIndex(() => markingRoot, household);
         var profileStore = new ViewerProfileStore(() => markingRoot);
+        Assert.Null(profileStore.Save(RatingRuleOn()).Error);
 
         var teen = Results.NewUser("Teen");
         teen.MaxParentalRatingScore = 13;
@@ -419,7 +440,7 @@ public sealed class ViewerProfilesTests : IDisposable
     [Fact]
     public void MultiCategorySameSpanKeepsSkipIfAnyCategoryMatchesProfile()
     {
-        var cfg = ViewerProfileResolver.DefaultConfig();
+        var cfg = RatingRuleOn();
         var teens = ViewerProfileResolver.Resolve(cfg, Guid.NewGuid(), 13);
         var seg = new MediaSegmentDto { ItemId = Guid.NewGuid(), Type = MediaSegmentType.Commercial, StartTicks = 1000, EndTicks = 5000 };
         var classified = new ClassifiedSegment[]
@@ -438,6 +459,7 @@ public sealed class ViewerProfilesTests : IDisposable
     public async Task ProfilesApiEnforcesPersonAuthAdminOnlyWritesAndZeroUserLeakage()
     {
         var store = new ViewerProfileStore(() => _tempDir);
+        Assert.Null(store.Save(RatingRuleOn()).Error);
         var adminUser = Results.NewUser("Parent");
         var kidUser = Results.NewUser("Kid");
         kidUser.MaxParentalRatingScore = 10;
@@ -467,7 +489,7 @@ public sealed class ViewerProfilesTests : IDisposable
         }
 
         // Non-admin write attempts are refused with 403 NotPermitted.
-        var validBody = ViewerProfileResolver.Serialize(ViewerProfileResolver.DefaultConfig());
+        var validBody = ViewerProfileResolver.Serialize(RatingRuleOn());
         var viewerPutCtrl = NewProfileController(FakeAuth.Person(kidUser), store, id => (false, [new(id, "Kid", false, 10)]), validBody);
         var viewerPutRes = await Results.Run(await viewerPutCtrl.PutProfilesConfig(), viewerPutCtrl.HttpContext);
         Assert.Equal(403, viewerPutRes.Status);
@@ -486,7 +508,7 @@ public sealed class ViewerProfilesTests : IDisposable
             Assert.Equal(2, doc.RootElement.GetProperty("users").GetArrayLength());
         }
 
-        var nextCfg = ViewerProfileResolver.DefaultConfig() with
+        var nextCfg = RatingRuleOn() with
         {
             Users = new Dictionary<string, UserProfileAssignment>
             {
@@ -562,7 +584,7 @@ public sealed class ViewerProfilesTests : IDisposable
         }
 
         // 1. Audit failure aborts BEFORE commit: live config stays untouched and no .tmp files remain.
-        var cfgA = ViewerProfileResolver.DefaultConfig() with { DefaultProfileId = "adults" };
+        var cfgA = RatingRuleOn() with { DefaultProfileId = "adults" };
         var failingAuditCtrl = NewProfileController(
             FakeAuth.Person(adminUser),
             store,
@@ -604,7 +626,7 @@ public sealed class ViewerProfilesTests : IDisposable
             FakeAuth.Person(adminUser),
             store,
             _ => (true, allUsers),
-            ViewerProfileResolver.Serialize(ViewerProfileResolver.DefaultConfig()),
+            ViewerProfileResolver.Serialize(RatingRuleOn()),
             expectedRev: rev0);
         var stalePutRes = await Results.Run(await stalePut.PutProfilesConfig(), stalePut.HttpContext);
         Assert.Equal(409, stalePutRes.Status);
@@ -633,7 +655,7 @@ public sealed class ViewerProfilesTests : IDisposable
             users[Guid.NewGuid().ToString("N")] = new UserProfileAssignment(ViewerProfileResolver.ModeCustom, null, customRules);
         }
 
-        var cfg = ViewerProfileResolver.DefaultConfig() with { Users = users };
+        var cfg = RatingRuleOn() with { Users = users };
         var (saved, _, err) = store.Save(cfg);
         Assert.Null(err);
         Assert.NotNull(saved);
@@ -694,7 +716,7 @@ public sealed class ViewerProfilesTests : IDisposable
             StartTicks = 120_000L * TimeSpan.TicksPerMillisecond,
             EndTicks = 121_500L * TimeSpan.TicksPerMillisecond,
         };
-        var adultProfile = ViewerProfileResolver.Resolve(ViewerProfileResolver.DefaultConfig() with { DefaultProfileId = "adults" }, Guid.NewGuid(), null);
+        var adultProfile = ViewerProfileResolver.Resolve(RatingRuleOn() with { DefaultProfileId = "adults" }, Guid.NewGuid(), null);
         var classified = index.GetForItem(itemId, movie, config)!;
         Assert.Single(MediaSegmentsActionFilter.FilterSegments([foreignSegAtMuteTicks], classified, adultProfile));
 
@@ -704,7 +726,7 @@ public sealed class ViewerProfilesTests : IDisposable
         var teen = Results.NewUser("Teen");
         teen.MaxParentalRatingScore = 13;
         var adult = Results.NewUser("Adult");
-        var cfg = ViewerProfileResolver.DefaultConfig() with
+        var cfg = RatingRuleOn() with
         {
             Users = new Dictionary<string, UserProfileAssignment>
             {

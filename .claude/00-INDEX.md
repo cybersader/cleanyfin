@@ -40,6 +40,6 @@ Start with [the project entry point](../docs/src/content/docs/start-here.md), th
 | [31-TRADEOFFS](31-TRADEOFFS.md) | [Trade-offs](../docs/src/content/docs/project/tradeoffs.md) |
 | [32-UPKEEP-LEDGER](32-UPKEEP-LEDGER.md) | [The maintained upkeep ledger](../docs/src/content/docs/project/upkeep-ledger.md) |
 | [40-QUESTIONS-OPEN](40-QUESTIONS-OPEN.md) | [Open questions](../docs/src/content/docs/project/open-questions.md) |
-| [41-QUESTIONS-RESOLVED](41-QUESTIONS-RESOLVED.md) | Preserved historical delivery and marking-governance register; public product decisions R01–R17 live in the docs decision record |
+| [41-QUESTIONS-RESOLVED](41-QUESTIONS-RESOLVED.md) | Preserved historical delivery and marking-governance register; public product decisions R01–R18 live in the docs decision record |
 
 The [research corpus index](../knowledge-base/README.md) distinguishes source snapshots, proposals, measured evidence, and living guides. Preserve cited paths and dated history; correct wrong guidance rather than deleting files for their age.

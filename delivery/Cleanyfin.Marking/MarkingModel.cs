@@ -118,6 +118,11 @@ public sealed record MarkProvenance(ImmutableArray<string> From, string Method, 
 public static class MarkReviewFlags
 {
     public static readonly ImmutableArray<string> All = [ProfanityScanner.FlagHomograph, ProfanityScanner.FlagSdh, ProfanityScanner.FlagSpeakerPrefix];
+
+    private const string RefPrefix = "flag:";
+    internal static string ToRef(string flag) => RefPrefix + flag;
+    internal static string? FromRef(string reference) =>
+        reference.StartsWith(RefPrefix, StringComparison.Ordinal) && All.Contains(reference[RefPrefix.Length..]) ? reference[RefPrefix.Length..] : null;
 }
 
 public static class MarkLicenses

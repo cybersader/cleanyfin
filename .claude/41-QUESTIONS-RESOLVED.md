@@ -4,7 +4,7 @@
 
 | Record | Scope and identifier meaning |
 |---|---|
-| [Public product decisions R01–R17](../docs/src/content/docs/project/decisions.md) | This is the maintained owner-intent record. Public product R16 is the provisional local-only review audio preview, limited to 15 seconds and subject to evaluation. Public product R17 deprioritizes routine per-movie temporary unlock requests. |
+| [Public product decisions R01–R18](../docs/src/content/docs/project/decisions.md) | This is the maintained owner-intent record. Public product R16 is the provisional local-only review audio preview, limited to 15 seconds and subject to evaluation. Public product R17 deprioritizes routine per-movie temporary unlock requests. |
 | Historical R01–R15 below | These preserve July research decisions and dated October corrections. Consult the maintained product record for intent and current code and artifacts for implementation status. |
 | Historical delivery and marking-governance R16 onward below | These preserve household plugin storage (historical R16), the single-reviewer workflow (historical R17), non-pausing capture (historical R18), and playback-lab measurement gates (historical R19–R24 and later refinements R26/R27), with their related receipts. These identifiers belong to this historical register and must be qualified when cited; they are distinct from public product R16 and R17. |
 
