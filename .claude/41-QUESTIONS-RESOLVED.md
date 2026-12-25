@@ -152,6 +152,16 @@ Locked 2026-11-25 (owner decision after the R22/R23 sweep found no Dolby layout 
 
 ---
 
+Locked 2026-11-26 (owner answer in the [faint echo decision dialog](t3-thread://v2/c9bd2e20-d8f9-45de-b0d4-30086d5bfb6d/bf5c8388-c0c3-41e4-a80a-0284ccce8171); clarifies what counts as marked for R24, not an R22/R23 seam waiver):
+
+**R25 — Inaudible Dolby transform smear is not marked material.** Asked “At some MKV skips, the first ~5 ms of kept sound can carry a faint, backwards echo of the marked sound next to it (a side effect of Dolby's compression, not marked sound being played). Should that count as marked?”, the owner chose “OK if inaudible (Recommended) — I'll measure how loud the echo is and make you a clip. If it's below hearing level, MKV Dolby counts as passing, and the docs say so. If it's audible, it counts as marked.”
+
+The exception is only for the marked-correlated component smeared by the codec into proven kept material after a history-less decoder restart, never for a presented frame or sample from a marked position. To credit the exception, require a verified bound at **every** join: both peak and RMS no higher than **−90 dBFS** and at least **60 dB below** the same measure of the same channel of kept sound over the same samples. A nonzero echo with silent kept sound fails the relative test. Assume full scale produces at most **80 dB SPL at the listener, combined across speakers**, with no additional gain; the absolute screen puts the component at or below −10 dB SPL at that gain, below the sensitive-region reference free-field threshold in ISO 389-7:2019 (*Reference threshold of hearing under free-field and diffuse-field listening conditions*). The relative screen adds a conservative masking margin; it is not a claim to model individual hearing or to work at higher gain. An inconclusive measurement, inadequate precision or an echo exceeding either bound does not earn the exception. Audible smear counts as marked. Do not infer audibility from a failed screen alone or extend this rule to platform/codec tuples that were not measured.
+
+The measurement behind this rule was not merged. In the desktop sweep all six Matroska Dolby layouts failed the screen (worst echo −39.9 dBFS peak), and MP4 E-AC-3 passed. The receipts and tools are on branch `feat/r24-admission` ([closed PR #32](https://github.com/cybersader/cleanyfin/pull/32)). No eligibility rows were installed.
+
+---
+
 Locked 2026-11-26 (owner answer in the [TV sound floor dialog](t3-thread://v2/c9bd2e20-d8f9-45de-b0d4-30086d5bfb6d/bf5c8388-c0c3-41e4-a80a-0284ccce8171)):
 
 **R26 — On Google TV, the test tier's marked-sound gate is proven to a 10 ms floor.** Asked "On the TV, we can prove no marked sound played down to 10 ms (shorter than a syllable, about a click). The desktop proof is still sample-level. Is a 10 ms floor good enough for the TV test mode?", the owner chose "Yes, 10 ms is fine for test mode (Recommended) — TV runs count as a sound pass when nothing of 10 ms or more got through. Anything the test can't identify still blocks a pass. The desktop keeps the sample-level proof."
