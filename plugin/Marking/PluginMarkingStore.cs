@@ -102,7 +102,7 @@ internal sealed class PluginMarkingStore : InMemoryMarkingStore
         AppendLine(_captures, Encoding.UTF8.GetString(MarkingDocuments.WriteCapture(capture)));
 
     protected override void OnMarkLine(Mark mark) =>
-        AppendLine(_marks, Encoding.UTF8.GetString(MarkingDocuments.WriteMark(mark)));
+        AppendLine(_marks, Encoding.UTF8.GetString(MarkingDocuments.WriteStoredMark(mark)));
 
     private void NoLinks(string path)
     {

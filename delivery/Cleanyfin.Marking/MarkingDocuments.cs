@@ -115,11 +115,13 @@ public static class MarkingDocuments
         var p = Object(f["provenance"], "from", "method", "by", "license", "?flags");
         var from = Array(p["from"], 64).Select(Reference).ToImmutableArray();
         Check(from.Distinct(StringComparer.Ordinal).Count() == from.Length, MarkingRefusal.DuplicateReference);
-        ImmutableArray<string> flags = default;
+        // Stored lines carry review flags as "flag:" references (WriteStoredMark). A "flags" field is read too: development
+        // builds between v0.2.0 and the next release stored one.
+        var flagged = from.Select(MarkReviewFlags.FromRef).OfType<string>();
         if (Optional(p, "flags") is { } pf)
-        {
-            flags = Array(pf, 8).Select(fl => OneOf(fl, MarkReviewFlags.All)).Distinct(StringComparer.Ordinal).ToImmutableArray();
-        }
+            flagged = flagged.Concat(Array(pf, 8).Select(fl => OneOf(fl, MarkReviewFlags.All)));
+        var flags = flagged.Distinct(StringComparer.Ordinal).ToImmutableArray();
+        from = from.RemoveAll(r => MarkReviewFlags.FromRef(r) is not null);
         string? subcategory = null;
         if (Optional(f, "subcategory") is { } s)
         {
@@ -145,6 +147,19 @@ public static class MarkingDocuments
         Check(m.ContentSha256 == m.ComputeContentSha256(), MarkingRefusal.DigestMismatch);
         Check(m.State != "accepted" || (m.IsComplete && m.BoundsSource == Mark.ReviewerBounds), MarkingRefusal.IncompleteMark);
     }
+
+    /// <summary>
+    /// One line of <c>marks.jsonl</c>. v0.2.0 refuses its whole record over one unknown field, so review flags are stored as
+    /// <c>provenance.from</c> references, which it accepts and ignores. That keeps going back to v0.2.0 possible.
+    /// </summary>
+    public static byte[] WriteStoredMark(Mark m) => WriteMark(m.Provenance.Flags.IsDefaultOrEmpty ? m : m with
+    {
+        Provenance = m.Provenance with
+        {
+            From = m.Provenance.From.AddRange(m.Provenance.Flags.Select(MarkReviewFlags.ToRef)),
+            Flags = default,
+        },
+    });
 
     public static byte[] WriteMark(Mark m) => Write(Compact, w =>
     {

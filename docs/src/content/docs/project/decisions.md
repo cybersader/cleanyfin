@@ -1,11 +1,11 @@
 ---
 title: Decisions (resolved)
-description: The public decision log (R01 through R17), each with its rationale, source, and dated evolution notes.
+description: The public decision log (R01 through R18), each with its rationale, source, and dated evolution notes.
 sidebar:
   order: 6
 ---
 
-> This is Cleanyfin's public architectural and product decision log (`R01` through `R17`). Each entry records the decision, its rationale, and its source. Where later implementation or owner calls refined an earlier entry, a dated evolution note appears directly beneath it. Unresolved product, legal, and longer-term enforcement calls live in [Open Questions](/cleanyfin/project/open-questions/), and active delivery work lives in [Roadmap](/cleanyfin/project/roadmap/).
+> This is Cleanyfin's public architectural and product decision log (`R01` through `R18`). Each entry records the decision, its rationale, and its source. Where later implementation or owner calls refined an earlier entry, a dated evolution note appears directly beneath it. Unresolved product, legal, and longer-term enforcement calls live in [Open Questions](/cleanyfin/project/open-questions/), and active delivery work lives in [Roadmap](/cleanyfin/project/roadmap/).
 
 :::note[Numbering note for repository contributors]
 The internal repository file `.claude/41-QUESTIONS-RESOLVED.md` preserves an earlier historical delivery and playback-lab decision register (`R16` through `R27` in that file cover household plugin storage, single-reviewer workflow, non-pausing capture, and playback-lab measurement gates). That historical register uses a separate numbering sequence from public product decisions **R16** (provisional local review audio preview) and **R17** (deprioritizing routine per-movie unlock requests) recorded below.
@@ -65,3 +65,6 @@ Clarifies R01 without relaxing its external or fixed-copy boundary: Cleanyfin st
 
 **R17 — Routine per-movie temporary unlocks deprioritized (owner decision 2026-12-24).**
 Per-viewer filter profiles (Kids, Teens, Adults/Unfiltered, and custom per-account rules at `/cleanyfin/profiles`) are the primary household mechanism for giving different family members different rules on the same server. Viewer-initiated "ask for a bypass" or routine temporary per-movie unlock flows are out of scope for the core experience because unlocks should be rare rather than a normal viewer workflow. *Replaces:* earlier vision framing that treated per-movie bypass requests as a routine household feature. *Source:* owner decision (2026-12-24).
+
+**R18 — An update never weakens an account's filtering by itself (owner decision 2026-12-24).**
+Every account keeps the household default, which applies every skip, until an admin picks a profile for it. Matching accounts to **Kids** or **Teens** from their Jellyfin parental rating limit is off until an admin turns it on at `/cleanyfin/profiles`, because both presets ignore milder marks. *Why:* in an upgrade test from `v0.2.0`, a teen account silently went from 7 skips to 5. *Replaces:* the automatic matching that PR #72 switched on by default. *Source:* owner decision (2026-12-24).

@@ -275,6 +275,18 @@ public sealed class SubtitleProfanityTests
         Assert.True(reparsedFlagged.Accepted);
         Assert.Equal(["homograph", "speaker-prefix"], reparsedFlagged.Value!.Provenance.Flags.ToArray());
 
+        // The stored line holds only the fields v0.2.0 knows, so going back never locks a household out of its marks.
+        var stored = MarkingDocuments.WriteStoredMark(flaggedMark.Value!);
+        using (var line = System.Text.Json.JsonDocument.Parse(stored))
+        {
+            var provenance = line.RootElement.GetProperty("provenance");
+            Assert.Equal(["from", "method", "by", "license"], provenance.EnumerateObject().Select(p => p.Name));
+            Assert.Equal(["flag:homograph", "flag:speaker-prefix"], provenance.GetProperty("from").EnumerateArray().Select(r => r.GetString()));
+        }
+        var reopened = MarkingDocuments.ParseMark(stored).Value!;
+        Assert.Equal(["homograph", "speaker-prefix"], reopened.Provenance.Flags.ToArray());
+        Assert.Empty(reopened.Provenance.From);
+
         // SDH bracket matches are flagged "sdh" (and "homograph" when applicable), while spoken hits outside brackets are not flagged "sdh".
         var sdhCues = new[]
         {
