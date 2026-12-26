@@ -7,7 +7,7 @@ word_timestamps=True) ONLY on +/-2.5s audio slices around flagged cues to tighte
 windows down to exact spoken-word bounds (~45 ms pad).
 
 Outputs metadata-only MovieContentFilter 1.1.0 (.mcf) and/or Kodi/MPlayer (.edl) files ready to import into
-/cleanyfin/review or play directly in Kodi/MPlayer. Never persists subtitle dialogue text in outputs.
+/cleanyfin/tools or play directly in Kodi/MPlayer. Never persists subtitle dialogue text in outputs.
 """
 
 from __future__ import annotations

@@ -104,7 +104,7 @@ CLEANYFIN_MIRROR_SOURCE=https://your-upstream-hub.example.org \
 ### 4. Mark from the couch or browser
 
 - **Jellyfin Web:** Click the Cleanyfin icon in the video player bar or press `Shift+M` (quick mark) and `Shift+S` (start/end scene span).
-- **Phone or computer:** Scan the QR code in Jellyfin's Cleanyfin plugin settings to open `/cleanyfin` for 1-tap marking, or `/cleanyfin/review` to trim bounds, compare subtitles, vote on Hub segments, and publish skips.
+- **Phone or computer:** Scan the QR code in Jellyfin's Cleanyfin plugin settings to open `/cleanyfin` for 1-tap marking, `/cleanyfin/review` to trim, approve and turn on the scenes you marked, or `/cleanyfin/tools` to scan subtitles, import and export filters, and share with a Hub.
 - **Android TV / Google TV:** Sideload the **Cleanyfin Quick-Mark** APK from [GitHub Releases](https://github.com/cybersader/cleanyfin/releases) to bind a spare remote button to an on-screen Quick-Mark menu (with offline QR phone handoff) or silent instant marking. See [On-TV Quick-Mark & Phone Handoff](https://cybersader.github.io/cleanyfin/design/tv-quick-mark/).
 
 ## What's shipped
