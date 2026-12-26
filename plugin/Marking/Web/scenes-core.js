@@ -15,12 +15,15 @@ export const STATE_LABELS = { check: 'To check', approved: 'Approved', on: 'Turn
 
 export const DEFAULT_SEVERITY = 2;
 export const MIN_SELECTION_MS = 100;
-export const VIEW_MS = 30_000;
 export const MAX_VIEW_MS = 20 * 60_000;
 export const PREVIEW_PAD_MS = 3000;
 const MAX_LEAD_MS = 60_000;
 const SNAP_PX = 10;
-const HANDLE_PX = 18;
+export const HANDLE_PX = 18;
+// Room beside the scene when the strip settles: a quarter of the scene, and never less than 3 seconds.
+const CONTEXT_MS = 3000;
+const CONTEXT = 0.25;
+const PRESS_NEAR_MS = 15_000;
 const TOUCH_PX = 44;
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -28,9 +31,9 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // ---------------- times ----------------
 
-/** 1:05:19, or 1:05:19.5 with tenths. Tenths are rounded, so a cut at 14.98 reads 15.0. */
+/** 1:05:19, or 1:05:19.5 with tenths. Both start from the same rounded tenth, so 14.98 reads 0:15 and 0:15.0. */
 export function clock(ms, tenths = false) {
-  const t = tenths ? Math.round(Math.max(0, ms) / 100) : Math.floor(Math.max(0, ms) / 1000) * 10;
+  const t = Math.round(Math.max(0, ms) / 100);
   const s = Math.floor(t / 10);
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
@@ -139,10 +142,12 @@ export function turnOnLabel(t) {
   return t.turnOff ? `Turn off ${plural(t.turnOff, 'dropped scene')}` : '';
 }
 
-export function listHeading(t, total) {
+export function listHeading(t, total, fileKnown = true) {
   if (total === 0) return { head: 'No scenes in this movie yet', sub: 'Press your Cleanyfin button on the TV remote during the movie, or use Mark on your phone.' };
   if (t.toCheck) return { head: `${plural(t.toCheck, 'scene')} to check`, sub: null };
   if (t.turnOn || t.turnOff) return { head: 'All scenes are checked', sub: 'One step left: turn them on with the button below.' };
+  // Without a checked file nothing is claimed about what the TV does.
+  if (!fileKnown) return { head: 'All scenes are checked', sub: '' };
   return { head: 'All scenes are checked', sub: t.on ? 'The approved scenes are turned on.' : 'None of them are used.' };
 }
 
@@ -179,23 +184,25 @@ export function exactValues(scene, v) {
 
 const length = (durationMs) => (durationMs > 0 ? durationMs : Number.MAX_SAFE_INTEGER);
 
-function place(from, span, durationMs) {
-  const max = length(durationMs);
-  const size = Math.min(span, max);
-  const a = clamp(from, 0, max - size);
-  return { a, b: a + size };
-}
-
-/** About 30 s around the selection, more when it is longer; the press stays in sight when it is near. */
-export function fitView({ startMs, endMs, pressMs = null, durationMs = null }) {
+/**
+ * The scene as large as it can be while both handles keep room to move outwards, so a thumb can place them finely. A press
+ * close by stays in sight. The view may begin before the movie does: that keeps the handle of a scene at 0:00 away from the
+ * screen's edge, where a phone takes a swipe as Back.
+ */
+export function fitView({ startMs, endMs, pressMs = null }) {
   let lo = startMs;
   let hi = endMs;
-  if (Number.isFinite(pressMs) && Math.max(hi, pressMs) - Math.min(lo, pressMs) <= Math.max(VIEW_MS * 0.8, (hi - lo) * 1.5)) {
+  if (Number.isFinite(pressMs) && Math.max(hi, pressMs) - Math.min(lo, pressMs) <= Math.max(PRESS_NEAR_MS, (hi - lo) * 1.5)) {
     lo = Math.min(lo, pressMs);
     hi = Math.max(hi, pressMs);
   }
-  const span = Math.max(VIEW_MS, (hi - lo) * 1.6);
-  return place((lo + hi) / 2 - span / 2, span, durationMs);
+  const room = Math.max(CONTEXT_MS, (hi - lo) * CONTEXT);
+  return { a: lo - room, b: hi + room };
+}
+
+/** Whether a finished drag left a view worth keeping: both handles with room around them, and the scene not lost in it. */
+export function settled(view, fit, startMs, endMs) {
+  return reachable(view, startMs, endMs) && fit.b - fit.a >= (view.b - view.a) * 0.6;
 }
 
 export const toFraction = (view, ms) => (ms - view.a) / (view.b - view.a);
@@ -203,16 +210,18 @@ export const toMs = (view, fraction) => view.a + fraction * (view.b - view.a);
 
 /** Shows more of the movie on one side while a handle is held at that edge. The other side stays, so both handles do. */
 export function growView(view, side, byMs, durationMs = null) {
-  const room = Math.max(0, MAX_VIEW_MS - (view.b - view.a));
-  const by = Math.min(byMs, room);
-  return side < 0 ? { a: Math.max(0, view.a - by), b: view.b } : { a: view.a, b: Math.min(length(durationMs), view.b + by) };
+  const span = view.b - view.a;
+  const by = Math.min(byMs, Math.max(0, MAX_VIEW_MS - span));
+  // It stops a little past the end of the movie, so the handle can still be put exactly there.
+  const past = span * 0.15;
+  return side < 0 ? { a: Math.min(view.a, Math.max(-past, view.a - by)), b: view.b }
+    : { a: view.a, b: Math.max(view.b, Math.min(length(durationMs) + past, view.b + by)) };
 }
 
-/** Whether both ends sit comfortably inside the view (an end of the movie counts as inside). */
-export function reachable(view, startMs, endMs, durationMs = null) {
-  const pad = (view.b - view.a) * 0.08;
-  return (startMs - view.a >= pad || view.a <= 0) && (view.b - endMs >= pad || view.b >= length(durationMs)) &&
-    startMs >= view.a && endMs <= view.b;
+/** Whether both ends sit far enough inside the view to be taken hold of again. */
+export function reachable(view, startMs, endMs) {
+  const pad = (view.b - view.a) * 0.14;
+  return startMs - view.a >= pad && view.b - endMs >= pad;
 }
 
 /** Moves one end, keeping it inside the movie and on its own side of the other end. */
@@ -323,6 +332,9 @@ export function fileNote(detail) {
   if (e.state === 'queued' || e.state === 'verifying') {
     const done = e.bytesTotal > 0 ? `, ${Math.floor((100 * e.bytesDone) / e.bytesTotal)}% done` : '';
     return { busy: true, text: `Checking the movie file${done}. You can trim now and approve when this is finished.` };
+  }
+  if (detail.bindingRefusal === 'BindingMismatch') {
+    return { busy: false, text: 'The movie file has changed since Jellyfin last looked at it. Scan the library in Jellyfin, then open this page again.' };
   }
   return { busy: false, text: 'Cleanyfin cannot work with this movie file, so scenes in it cannot be approved. The Editor in Tools shows the reason.' };
 }

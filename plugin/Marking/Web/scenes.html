@@ -100,6 +100,8 @@
       <div class="scroll work">
         <div class="trim-area">
           <div id="trim" class="trim">
+            <div id="offStart" class="off start" aria-hidden="true"></div>
+            <div id="offEnd" class="off end" aria-hidden="true"></div>
             <div id="cuts" aria-hidden="true"></div>
             <div id="sel" class="sel" aria-hidden="true"></div>
             <div id="playhead" class="playhead" aria-hidden="true"></div>
@@ -118,6 +120,7 @@
             <button id="earlier" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4 6.5 10l6 6" /></svg>Earlier</button>
             <button id="later" type="button">Later<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4 6 6-6 6" /></svg></button>
           </div>
+          <p id="hint" class="hint"></p>
         </div>
 
         <div class="help">

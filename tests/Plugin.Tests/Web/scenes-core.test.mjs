@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import {
   CATEGORY_LABELS, MAIN_CATEGORIES, MORE_CATEGORIES, buildScenes, clock, cutsFrom, exactValues, fileNote, finderNote,
   fitView, growView, handleInset, howLong, listHeading, mergeCuts, moveEnd, movieNote, needsSaving, nextToCheck,
-  pressRange, previewPlan, previewStep, problem, reachable, sceneNote, snap, tally, titleOf, toFraction, toMs,
+  pressRange, previewPlan, previewStep, problem, reachable, sceneNote, settled, snap, tally, titleOf, toFraction, toMs,
   turnOnLabel, turnedOnMessage,
 } from '../../../plugin/Marking/Web/scenes-core.js';
 
@@ -21,6 +21,8 @@ test('times read the way a person says them', () => {
   assert.equal(clock(3_919_500, true), '1:05:19.5');
   assert.equal(clock(59_960, true), '1:00.0');
   assert.equal(clock(7_200), '0:07');
+  assert.equal(clock(64_958), '1:05');
+  assert.equal(clock(-3000), '0:00');
   assert.equal(howLong(6300), '6.3 seconds');
   assert.equal(howLong(1000), '1.0 second');
   assert.equal(howLong(9100, false), '9 seconds');
@@ -120,32 +122,45 @@ test('a fresh press starts from the server window, within the movie', () => {
   assert.equal(pressRange(press('c', 900_000, { window: { beforeMs: 600_000, afterMs: 1500 } })).startMs, 840_000);
 });
 
-test('the view holds about 30 seconds, both handles and a nearby press', () => {
-  const v = fitView({ startMs: 3_914_000, endMs: 3_919_500, pressMs: 3_919_500 });
-  assert.equal(v.b - v.a, 30_000);
-  assert.ok(reachable(v, 3_914_000, 3_919_500));
-  const long = fitView({ startMs: 100_000, endMs: 200_000, pressMs: 150_000 });
-  assert.ok(long.b - long.a >= 160_000 && reachable(long, 100_000, 200_000));
-  // The ends of the movie, and a movie shorter than the view.
-  assert.deepEqual(fitView({ startMs: 0, endMs: 2000 }), { a: 0, b: 30_000 });
-  assert.deepEqual(fitView({ startMs: 58_000, endMs: 60_000, durationMs: 60_000 }), { a: 30_000, b: 60_000 });
-  assert.deepEqual(fitView({ startMs: 1000, endMs: 5000, durationMs: 10_000 }), { a: 0, b: 10_000 });
-  // A press far from the scene does not squeeze the scene to nothing.
-  const far = fitView({ startMs: 10_000, endMs: 12_000, pressMs: 300_000 });
-  assert.equal(far.b - far.a, 30_000);
-  assert.equal(toMs(v, toFraction(v, 3_915_000)), 3_915_000);
+test('the view fits closely around the scene, with room beside both handles and a nearby press in sight', () => {
+  // A fresh press: 6.5 s with 3 s on each side, about three times finer under a thumb than a fixed 30 s.
+  assert.deepEqual(fitView({ startMs: 55_000, endMs: 61_500, pressMs: 60_000 }), { a: 52_000, b: 64_500 });
+  // Longer scenes keep a quarter of their length on each side.
+  assert.deepEqual(fitView({ startMs: 100_000, endMs: 200_000, pressMs: 150_000 }), { a: 75_000, b: 225_000 });
+  // The press stays in sight when it is near, and does not squeeze the scene when it is not.
+  const near = fitView({ startMs: 50_000, endMs: 52_000, pressMs: 60_000 });
+  assert.ok(near.b > 60_000);
+  assert.deepEqual(fitView({ startMs: 10_000, endMs: 12_000, pressMs: 300_000 }), { a: 7000, b: 15_000 });
+  // On an 344 px strip a settled handle's 44 px touch area begins at least 32 px from the edge of the screen.
+  for (const [startMs, endMs] of [[0, 300], [0, 6500], [70_000, 76_500], [100_000, 700_000]]) {
+    const v = fitView({ startMs, endMs });
+    assert.ok(8 + toFraction(v, startMs) * 344 - 31 >= 32, `${startMs}-${endMs}`);
+    assert.ok(8 + (1 - toFraction(v, endMs)) * 344 - 31 >= 32, `${startMs}-${endMs}`);
+    assert.ok(reachable(v, startMs, endMs));
+  }
+  const v = fitView({ startMs: 3_914_000, endMs: 3_919_500 });
+  assert.equal(Math.round(toMs(v, toFraction(v, 3_915_000))), 3_915_000);
 });
 
-test('growing one side keeps the other handle where it can be reached', () => {
+test('growing one side keeps the other handle, and stops just past the ends of the movie', () => {
   let v = { a: 100_000, b: 130_000 };
   for (let i = 0; i < 200; i++) v = growView(v, -1, 5000);
-  assert.ok(v.a === 0 && v.b === 130_000);
+  assert.ok(v.b === 130_000 && v.a < 0 && toFraction(v, 0) < 0.16 && toFraction(v, 0) > 0.05);
   v = { a: 100_000, b: 130_000 };
   for (let i = 0; i < 2000; i++) v = growView(v, 1, 5000, 7_200_000);
   assert.equal(v.a, 100_000);
   assert.ok(v.b - v.a <= 20 * 60_000);
-  assert.equal(reachable({ a: 0, b: 30_000 }, 0, 29_900), false);
-  assert.equal(reachable({ a: 0, b: 30_000 }, 0, 20_000), true);
+  // A view that already begins before the movie never jumps back.
+  assert.equal(growView({ a: -3000, b: 6000 }, -1, 50).a, -3000);
+});
+
+test('a drag that ends with room around the handles leaves the strip alone', () => {
+  const view = { a: 0, b: 20_000 };
+  const after = (startMs, endMs) => settled(view, fitView({ startMs, endMs }), startMs, endMs);
+  assert.equal(after(4000, 14_000), true);
+  assert.equal(after(1000, 14_000), false); // the start is too near the edge to take hold of again
+  assert.equal(after(9000, 11_000), false); // a short scene lost in a wide strip
+  assert.equal(reachable(view, 4000, 19_000), false);
 });
 
 test('an end never crosses the other or leaves the movie', () => {
@@ -223,6 +238,8 @@ test('the file check and every refusal say what to do', () => {
   assert.equal(fileNote({ binding: {} }), null);
   assert.match(fileNote({ binding: null, edition: { state: 'verifying', bytesDone: 41, bytesTotal: 100 } }).text, /41% done/);
   assert.equal(fileNote({ binding: null, edition: { state: 'refused' } }).busy, false);
+  assert.match(fileNote({ binding: null, bindingRefusal: 'BindingMismatch', edition: { state: 'refused' } }).text, /Scan the library/);
+  assert.equal(listHeading({ toCheck: 0, turnOn: 0, turnOff: 0, on: 2 }, 2, false).sub, '');
   assert.match(problem({ status: 409, refusal: 'StaleRevision' }), /newest version/);
   assert.match(problem({ status: 409, refusal: 'NotProposed' }), /newest version/);
   assert.match(problem(null, 'turn on the skips'), /Could not reach Jellyfin to turn on the skips/);

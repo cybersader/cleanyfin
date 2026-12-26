@@ -3,8 +3,8 @@
 import { $, loginForm, marking, markingBlob, session, signOut, streamUrl } from './common.js';
 import {
   CATEGORY_LABELS, MAIN_CATEGORIES, MORE_CATEGORIES, STATE_LABELS, buildScenes, clock, cutsFrom, exactValues, fileNote,
-  finderNote, fitView, growView, handleInset, howLong, listHeading, mergeCuts, moveEnd, movieNote, needsSaving,
-  nextToCheck, previewPlan, previewStep, problem, reachable, sceneNote, snap, tally, titleOf, toFraction, toMs,
+  finderNote, fitView, growView, handleInset, HANDLE_PX, howLong, listHeading, mergeCuts, moveEnd, movieNote, needsSaving,
+  nextToCheck, previewPlan, previewStep, problem, reachable, sceneNote, settled, snap, tally, titleOf, toFraction, toMs,
   turnOnLabel, turnedOnMessage,
 } from './scenes-core.js';
 import { auditionWindow, edgeFinderConfirmMessage, formatEdgeFinderRefusal, isEdgePictureCategory } from './tools-core.js';
@@ -226,6 +226,7 @@ async function refresh() {
     if (fileNote(S.detail)?.busy) S.poll = setTimeout(() => void refresh(), 2000);
     return;
   }
+  if (S.drag) return void refresh();
   renderList();
   if (S.cur) {
     const now = S.scenes.find((s) => s.id === S.cur.id);
@@ -239,11 +240,13 @@ const durationMs = () => S.detail?.binding?.durationMs || S.detail?.item?.runtim
 function renderList() {
   if (!S.detail) return;
   const t = tally(S.scenes);
-  const { head, sub } = listHeading(t, S.scenes.length);
+  const { head, sub } = listHeading(t, S.scenes.length, Boolean(S.detail.binding));
   const mine = S.scenes.filter((s) => s.state === 'check').every((s) => s.press?.author === S.me.user);
   $('listTitle').textContent = titleOf(S.detail.item);
   $('listHead').textContent = head;
-  $('listSub').textContent = sub ?? (mine ? 'You pressed the button at these moments.' : 'These moments were marked during the movie.');
+  $('listSub').textContent = sub ?? (t.toCheck === 1
+    ? mine ? 'You pressed the button at this moment.' : 'This moment was marked during the movie.'
+    : mine ? 'You pressed the button at these moments.' : 'These moments were marked during the movie.');
   const file = fileNote(S.detail);
   $('listFile').hidden = !file;
   $('listFile').textContent = file?.text ?? '';
@@ -383,7 +386,7 @@ function leaveScene() {
   stopPreview();
   stopSound();
   video.pause();
-  S.drag = null;
+  endDrag();
   S.cur = null;
   S.cuts = [];
   S.cutsState = 'none';
@@ -462,6 +465,8 @@ function drawDecision() {
     approve: ['approved', 'on'].includes(scene.state) ? 'Approve changes' : next ? 'Approve and next' : 'Approve',
     save: 'Save for approval', next: next ? 'Next scene' : 'Back to scenes', done: 'Done',
   }[what];
+  // Beside the list there is one gold button: this one while the scene needs a decision, else the list's.
+  document.body.dataset.gold = ['approve', 'save'].includes(what) ? 'scene' : 'list';
   approve.disabled = S.busy || (Boolean(file) && ['approve', 'save'].includes(what));
   const drop = $('dropBtn');
   drop.hidden = !S.me.mayReview || scene.state === 'unused';
@@ -637,9 +642,10 @@ const trim = $('trim');
 const ends = { start: $('handleStart'), end: $('handleEnd') };
 const valueOf = (which) => S.cur.v[which === 'start' ? 'startMs' : 'endMs'];
 
+const fitted = () => fitView({ startMs: S.cur.v.startMs, endMs: S.cur.v.endMs, pressMs: S.cur.scene.press?.atMs ?? null });
+
 function refit(settle = true) {
-  const { v, scene } = S.cur;
-  S.cur.view = fitView({ startMs: v.startMs, endMs: v.endMs, pressMs: scene.press?.atMs ?? null, durationMs: durationMs() });
+  S.cur.view = fitted();
   if (!settle) return;
   trim.dataset.settle = '1';
   setTimeout(() => { trim.dataset.settle = '0'; }, 220);
@@ -668,18 +674,21 @@ function drawTrim() {
     tick.style.left = at(c);
     return tick;
   }));
+  // The parts of the strip that lie before or after the movie.
+  $('offStart').style.width = `${Math.max(0, toFraction(view, 0)) * 100}%`;
+  $('offEnd').style.width = `${durationMs() ? Math.max(0, 1 - toFraction(view, durationMs())) * 100 : 0}%`;
   const press = scene.press?.atMs;
   const inView = press != null && press >= view.a && press <= view.b;
   $('pressLine').hidden = !inView;
   if (inView) $('pressLine').style.left = at(press);
   $('pressNote').textContent = press == null ? '' : inView ? 'Dashed line: your press' : `Your press: ${clock(press)}`;
   $('viewFrom').textContent = clock(view.a);
-  $('viewTo').textContent = clock(view.b);
+  $('viewTo').textContent = clock(Math.min(view.b, durationMs() ?? view.b));
   const verb = { mute: 'Mutes', mark: 'Notes' }[v.action] ?? 'Skips';
   $('sayHead').textContent = `${verb} ${howLong(v.endMs - v.startMs)}`;
-  const how = !canEdit() ? '' : S.cutsState === 'loading' ? ' Drag the gold handles. Still looking for camera cuts to snap to.'
-    : S.cuts.length ? ' Drag the gold handles. They snap to camera cuts.' : ' Drag the gold handles.';
-  $('sayText').textContent = `${clock(v.startMs, true)} to ${clock(v.endMs, true)}.${how}`;
+  $('sayText').textContent = `${clock(v.startMs, true)} to ${clock(v.endMs, true)}`;
+  $('hint').textContent = !canEdit() ? '' : S.cutsState === 'loading' ? 'Drag the gold handles. Finding camera cuts…'
+    : S.cuts.length ? 'Drag the gold handles. They snap to camera cuts.' : 'Drag the gold handles.';
   $('nudge').hidden = !canEdit();
   $('nudgeLabel').textContent = `Move the ${last}`;
   $('earlier').setAttribute('aria-label', `Move the ${last} 0.1 seconds earlier`);
@@ -699,7 +708,7 @@ function nudge(which, byMs) {
   stopSound();
   video.pause();
   moveTo(which, valueOf(which) + byMs);
-  if (!reachable(S.cur.view, S.cur.v.startMs, S.cur.v.endMs, durationMs())) refit();
+  if (!reachable(S.cur.view, S.cur.v.startMs, S.cur.v.endMs)) refit();
   seek(valueOf(which));
   say('scene', '');
   keepDraft();
@@ -707,7 +716,20 @@ function nudge(which, byMs) {
   drawDecision();
 }
 
-const EDGE_PX = 20;
+// Within this distance of either end of the strip a held handle makes the strip show more.
+const EDGE_PX = HANDLE_PX + 10;
+
+/** While a finger holds a handle, a phone shows only the video, the strip and the times. Nothing changes size or place. */
+const quiet = (on) => { document.body.dataset.dragging = on ? '1' : '0'; };
+
+function endDrag() {
+  const d = S.drag;
+  S.drag = null;
+  quiet(false);
+  if (d) cancelAnimationFrame(d.raf);
+  return d;
+}
+
 function dragStep(t) {
   const d = S.drag;
   if (!d || !S.cur) return;
@@ -717,7 +739,9 @@ function dragStep(t) {
   const side = !d.moved ? 0 : x < EDGE_PX ? -1 : x > box.width - EDGE_PX ? 1 : 0;
   if (side && d.t) {
     const { view } = S.cur;
-    const grown = growView(view, side, (view.b - view.a) * 0.9 * Math.min(0.1, (t - d.t) / 1000), durationMs());
+    // Slowly at first, so a cut near the edge can still be met, and faster the further out the finger goes.
+    const push = Math.min(1, Math.max(0.08, (side < 0 ? EDGE_PX - x : x - box.width + EDGE_PX) / 16));
+    const grown = growView(view, side, (view.b - view.a) * push * Math.min(0.1, (t - d.t) / 1000), durationMs());
     if (grown.a !== view.a || grown.b !== view.b) { S.cur.view = grown; d.grew = true; dragTo(); }
   }
   d.t = t;
@@ -727,7 +751,9 @@ function dragStep(t) {
 function dragTo() {
   const d = S.drag;
   const box = trim.getBoundingClientRect();
-  const f = Math.min(1, Math.max(0, (d.x - d.grab - box.left) / box.width));
+  // The handle itself stays on the strip, however far the finger goes.
+  const rim = HANDLE_PX / box.width;
+  const f = Math.min(1 - rim, Math.max(rim, (d.x - d.grab - box.left) / box.width));
   const { view } = S.cur;
   moveTo(d.which, snap(toMs(view, f), S.cuts, (view.b - view.a) / box.width));
   seek(valueOf(d.which));
@@ -745,7 +771,6 @@ for (const which of ['start', 'end']) {
     stopPreview();
     stopSound();
     video.pause();
-    say('scene', '');
     const box = trim.getBoundingClientRect();
     // The handle stays under the finger where it was grabbed, so touching it alone never moves it.
     const grab = e.clientX - (box.left + toFraction(S.cur.view, valueOf(which)) * box.width);
@@ -760,16 +785,16 @@ for (const which of ['start', 'end']) {
     if (!d || d.id !== e.pointerId || !S.cur) return;
     d.x = e.clientX;
     if (!d.moved && Math.abs(d.x - d.from) < 3) return;
-    d.moved = true;
+    if (!d.moved) { d.moved = true; quiet(true); }
     dragTo();
   });
   const drop = (e) => {
-    const d = S.drag;
-    if (!d || d.id !== e.pointerId) return;
-    cancelAnimationFrame(d.raf);
-    S.drag = null;
-    if (!S.cur) return;
-    if (d.grew || !reachable(S.cur.view, S.cur.v.startMs, S.cur.v.endMs, durationMs())) refit();
+    if (S.drag?.id !== e.pointerId) return;
+    const d = endDrag();
+    if (!S.cur || !d.moved) return;
+    if (d.grew || !settled(S.cur.view, fitted(), S.cur.v.startMs, S.cur.v.endMs)) refit();
+    // Only now: clearing the line in the bottom bar changes its height, and nothing may move under the thumb.
+    say('scene', '');
     keepDraft();
     drawTrim();
     drawDecision();
@@ -847,7 +872,7 @@ function unloadVideo() {
 
 /** Shows a moment. Seeks are sent one at a time, always the newest, so dragging stays smooth on a slow phone. */
 function seek(ms) {
-  S.want = Math.max(0, ms);
+  S.want = Math.min(Math.max(0, ms), durationMs() ?? Infinity);
   showNow(S.want);
   pumpSeek();
 }
@@ -1125,11 +1150,11 @@ async function find(confirmHost = null) {
       return;
     }
     if (res.status !== 200) {
-      const sent = res.body?.sentStills > 0 && res.body.host ? ` ${res.body.sentStills} still(s) may already have gone to ${res.body.host}.` : '';
+      const sent = res.body?.sentStills > 0 && res.body.host ? ` ${res.body.sentStills === 1 ? '1 still' : `${res.body.sentStills} stills`} may already have gone to ${res.body.host}.` : '';
       return end((res.status ? formatEdgeFinderRefusal(res.refusal, res.status) : problem(res, 'finish the search')) + sent, 'bad');
     }
     addCuts(scene, res.body?.shots);
-    if (before !== onScreen()) return end('You changed this scene during the search, so its start and end were left alone. Search again if you still want a suggestion.', 'bad');
+    if (S.drag || before !== onScreen()) return end('You changed this scene during the search, so its start and end were left alone. Search again if you still want a suggestion.', 'bad');
     const r = res.body;
     if (r?.found && r.startMs != null && r.endMs > r.startMs) {
       Object.assign(S.cur.v, moveEnd('end', r.endMs, { startMs: Math.max(0, Math.round(r.startMs)), endMs: r.endMs }, durationMs()));
@@ -1172,7 +1197,9 @@ function sceneFor(capture, atMs) {
   return best && near(best) <= 30_000 ? best : null;
 }
 
-async function openFromLink(item, capture, atMs, how) {
+async function openFromLink(item, capture, atMs, { fromHere = false } = {}) {
+  const sameMovie = S.itemId === item;
+  const from = S.view;
   if (S.itemId !== item) {
     leaveScene();
     closeItem();
@@ -1180,7 +1207,12 @@ async function openFromLink(item, capture, atMs, how) {
     if (!(await loadItem())) return;
   } else if (!(await loadItem())) return;
   const scene = sceneFor(capture, atMs);
-  await go(item, scene?.id ?? null, how);
+  // From inside the page the movie's own list goes behind the scene, whichever movie was open before.
+  if (fromHere && scene && !(sameMovie && ['list', 'scene'].includes(from))) {
+    history.pushState({ depth: (history.state?.depth ?? 0) + 1 }, '', address(item, null));
+    S.view = 'list';
+  } else S.view = from;
+  await go(item, scene?.id ?? null, fromHere && !(sameMovie && from === 'scene') ? 'push' : 'replace');
   if (!scene && Number.isFinite(atMs)) {
     say('list', capture
       ? `Your press at ${clock(atMs)} has not reached Jellyfin yet. Open this page again in a moment.`
@@ -1192,7 +1224,8 @@ async function checkHandoff() {
   if (!session() || !S.me?.mayMark) return;
   const gen = S.handoffGen;
   const res = await api('handoff');
-  if (gen !== S.handoffGen) return;
+  // The banner pushes the page down, so it waits until the finger is off the handle; the next look shows it.
+  if (gen !== S.handoffGen || S.drag) return;
   const h = res.status === 200 && res.body?.active ? res.body : null;
   // Nothing to offer when that scene is already open.
   const open = h && S.cur && h.captureRef && S.cur.scene.press?.ref === h.captureRef;
@@ -1213,7 +1246,7 @@ $('handoffOpen').addEventListener('click', async () => {
   if (!h) return;
   await closeHandoff();
   // Trims on the open scene are kept in this tab, so switching loses nothing.
-  await openFromLink(h.itemId, h.captureRef ?? null, Number(h.atMs), S.view === 'scene' ? 'replace' : 'push');
+  await openFromLink(h.itemId, h.captureRef ?? null, Number(h.atMs), { fromHere: true });
 });
 $('handoffDismiss').addEventListener('click', () => void closeHandoff());
 
@@ -1255,7 +1288,7 @@ loginForm('Browser', async () => {
   }
   watching ??= window.setInterval(() => { if (document.visibilityState === 'visible') void checkHandoff(); }, 15_000);
   const link = here();
-  if (link.item && (link.capture || Number.isFinite(link.at))) await openFromLink(link.item, link.capture, link.at, 'replace');
+  if (link.item && (link.capture || Number.isFinite(link.at))) await openFromLink(link.item, link.capture, link.at);
   else {
     await open();
     // With one movie to check there is nothing to pick.

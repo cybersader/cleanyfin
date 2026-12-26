@@ -100,16 +100,21 @@
 .no-video { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 16px 24px; background: var(--surface-1); text-align: center; line-height: 1.45; font-size: 14.5px; }
 .no-video p { max-width: 44ch; text-wrap: balance; }
 
-.work { display: flex; flex-direction: column; gap: 16px; padding: 14px 16px 20px; }
+.work { display: flex; flex-direction: column; gap: 14px; padding: 14px 16px 20px; }
 .work > * { flex: none; }
-.trim-area { padding: 0 18px; }
-.trim { position: relative; height: 58px; border-radius: 10px; background: var(--surface-2); touch-action: none; user-select: none; -webkit-user-select: none; cursor: pointer; }
-.cut { position: absolute; top: 14px; bottom: 14px; width: 1px; background: var(--control-border); }
+/* The strip runs to 8 px from the screen's edges. The handles rest further in than that (fitView keeps room beside them),
+   so taking hold of one never starts a phone's edge-swipe for Back. */
+.trim-area { margin: 0 -8px; }
+.trim { position: relative; height: 84px; border-radius: 10px; background: var(--surface-2); touch-action: none; user-select: none; -webkit-user-select: none; cursor: pointer; }
+.off { position: absolute; top: 0; bottom: 0; background: var(--bg); opacity: 0.7; pointer-events: none; }
+.off.start { left: 0; border-radius: 10px 0 0 10px; }
+.off.end { right: 0; border-radius: 0 10px 10px 0; }
+.cut { position: absolute; top: 18px; bottom: 18px; width: 1px; background: var(--control-border); }
 .sel { position: absolute; top: 0; bottom: 0; border: solid var(--accent); border-width: 3px 0; background: rgb(217 178 106 / 0.2); pointer-events: none; }
 .playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); opacity: 0.9; pointer-events: none; }
 .press { position: absolute; top: -5px; bottom: -5px; width: 0; margin-left: -1px; border-left: 2px dashed #fff; opacity: 0.85; pointer-events: none; }
 .handle { position: absolute; top: 0; bottom: 0; width: 18px; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); cursor: ew-resize; }
-.handle::after { content: ""; width: 2px; height: 18px; border-radius: 2px; background: currentColor; }
+.handle::after { content: ""; width: 2px; height: 24px; border-radius: 2px; background: currentColor; }
 /* The 44 px touch area. --in is how far it may reach into the selection, so two close handles never overlap. */
 .handle::before { content: ""; position: absolute; top: -6px; bottom: -6px; width: 44px; }
 .handle.start { border-radius: 10px 0 0 10px; transform: translateX(-100%); }
@@ -119,10 +124,11 @@
 .handle:focus-visible { outline-offset: 3px; }
 .trim[data-settle="1"] :is(.cut, .sel, .handle, .press, .playhead) { transition: left 180ms ease-out, width 180ms ease-out; }
 .trim[data-locked="1"] .handle { background: var(--control-border); cursor: default; }
-.ends { display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; margin-top: 9px; font-size: 12.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.ends { display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; margin-top: 9px; padding: 0 8px; font-size: 12.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .ends span:last-child { text-align: right; }
 
-.say p { margin-top: 3px; font-size: 14px; color: var(--text-2); font-variant-numeric: tabular-nums; text-wrap: pretty; }
+.say p { font-size: 14px; color: var(--text-2); font-variant-numeric: tabular-nums; text-wrap: pretty; }
+.say .hint { margin-top: 8px; }
 .nudge { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 14px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .nudge span { flex: 1 1 auto; }
 .scenes .nudge button { min-height: 44px; padding: 0 12px; gap: 4px; font-size: 14px; font-weight: 550; }
@@ -140,6 +146,14 @@
 .scenes .chips button:disabled[aria-pressed="true"] { background: var(--surface-3) !important; color: var(--text) !important; }
 #whatError { margin-top: 8px; }
 
+/* While a finger drags a handle, everything but the video, the strip and the times fades. Opacity only: nothing may move
+   under the thumb. */
+@media (max-width: 899.98px) {
+  .scenes :is(.top, .handoff, .nudge, .hint, .help, .choices, .foot, .play) { transition: opacity 140ms ease; }
+  .scenes[data-dragging="1"] :is(.top, .handoff, .nudge, .hint, .help, .choices, .foot) { opacity: 0.12; pointer-events: none; }
+  .scenes[data-dragging="1"] .play { opacity: 0; }
+}
+
 /* A phone on its side has little height: the picture shrinks and the rest scrolls. */
 @media (max-height: 520px) and (max-width: 899.98px) { .scenes .player video { max-height: 45dvh; } }
 
@@ -156,17 +170,20 @@
   .scenes #listView .rows { margin-inline: -8px; }
   .scenes .row[aria-current="true"] { background: var(--surface-2); border-radius: 8px; }
   .scenes .player { margin: 0 24px; border-radius: 10px; }
-  .scenes .player video { max-height: min(52dvh, 620px); }
+  .scenes .player video { max-height: min(44dvh, 620px); }
   .scenes .play { border-radius: 10px; }
   .work { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px 32px; align-content: start; padding: 16px 24px 24px; }
-  .trim-area { grid-column: 1 / -1; }
+  .trim-area { grid-column: 1 / -1; margin: 0; }
+  .trim { height: 64px; }
   .choices { grid-row: 2 / span 2; grid-column: 2; }
   .scenes #sceneView .foot { padding: 12px 24px; justify-content: flex-end; }
   .decide { flex: 0 1 420px; margin-left: auto; }
+  .scenes[data-view="scene"][data-gold="scene"] #turnOn, .scenes[data-gold="list"] #approveBtn { --btn-bg: var(--surface-2); --btn-fg: var(--text); --btn-bg-hover: var(--surface-3); }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .trim[data-settle="1"] :is(.cut, .sel, .handle, .press, .playhead) { transition: none; }
   .player[data-loading="1"] .disc { animation: none; }
   .play .disc { transition: none; }
+  .scenes :is(.top, .handoff, .nudge, .hint, .help, .choices, .foot, .play) { transition: none; }
 }

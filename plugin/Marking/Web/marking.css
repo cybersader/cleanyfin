@@ -264,6 +264,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
   color: var(--text-2); background: var(--surface-2); border: 1px solid var(--hairline); white-space: nowrap;
 }
 
+@media (max-width: 479.98px) { .tools .who .pill { display: none; } }
 .tools h3 { font-size: 14px; letter-spacing: 0; text-transform: none; }
 .section-nav {
   display: flex; gap: 4px; margin: -16px -16px 16px; padding: 0 12px; overflow-x: auto; scrollbar-width: none;
@@ -319,7 +320,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 body[data-section]:not([data-section="editor"]) .review { grid-template-columns: minmax(0, 1fr); grid-template-areas: none; }
 body[data-section]:not([data-section="editor"]) .stage { grid-area: auto; }
 @media (min-width: 1100px) {
-  body[data-section="subtitles"] .review { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  body[data-section="subtitles"]:not([data-section="editor"]) .review { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   body[data-section="subtitles"] .tool-section { order: -1; }
 }
 
