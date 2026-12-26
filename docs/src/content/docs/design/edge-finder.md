@@ -49,5 +49,6 @@ Sound and subtitle text will get their own address, model and rule when those se
 
 - The scene is found from the shot at the press, or the nearest matching shot in the 15 seconds before it, because people press late.
 - It grows in both directions while shots match. A gap of up to 4 seconds between matching shots is kept inside the scene, so a brief cutaway doesn't split it.
+- A shot longer than 10 seconds is checked in pieces of about 5 seconds, because it may hide a fade or a cut the detector missed. If the scene ends inside it, that end is an estimate and the result says so. Two pieces in a row without a match end the scene.
 - If the model could not judge a shot next to the scene, the shot is included and the result says so.
 - If no shot matches, the finder says it found nothing. It does not guess.

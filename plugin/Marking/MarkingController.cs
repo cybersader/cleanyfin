@@ -1922,6 +1922,8 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             ["mayContinueBefore"] = s.MayContinueBefore,
             ["mayContinueAfter"] = s.MayContinueAfter,
             ["uncertain"] = s.Uncertain,
+            ["estimatedStart"] = s.EstimatedStart,
+            ["estimatedEnd"] = s.EstimatedEnd,
             ["shots"] = shotsArray,
             ["stoppedEarly"] = outcome.StoppedEarly,
             ["sentStills"] = outcome.SentStills,

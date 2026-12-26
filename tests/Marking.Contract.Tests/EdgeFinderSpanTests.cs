@@ -72,22 +72,42 @@ public class EdgeFinderSpanTests
     }
 
     [Fact]
-    public void ShotSamplingTakesOneStillUpToTenSecondsAndEveryFiveSecondsAbove()
+    public void LongShotsAreJudgedInPiecesSoAMissedCutDoesNotStretchTheScene()
     {
-        Assert.Equal([15_000L], EdgeFinderSpan.SampleTimesMs(new EdgeShot(10_000, 20_000)).ToArray());
-        Assert.Equal([12_500L], EdgeFinderSpan.SampleTimesMs(new EdgeShot(10_000, 15_000)).ToArray());
+        ImmutableArray<EdgeShot> shortShot = [new(10_000, 20_000)];
+        Assert.Equal(shortShot.ToArray(), EdgeFinderSpan.SplitLongShots(shortShot).ToArray());
 
-        var twelveSec = EdgeFinderSpan.SampleTimesMs(new EdgeShot(10_000, 22_000));
-        Assert.Equal(2, twelveSec.Length);
-        Assert.All(twelveSec, t => Assert.InRange(t, 10_000, 21_999));
+        // A 60 s "shot" that hides the end of the scene at 31 s.
+        var pieces = EdgeFinderSpan.SplitLongShots([new(10_000, 20_000), new(20_000, 80_000)]);
+        Assert.Equal(13, pieces.Length);
+        Assert.True(pieces[1].CutStart);
+        Assert.All(pieces.Skip(2), p => Assert.False(p.CutStart));
+        while (EdgeFinderSpan.NextShotToEvaluate(pieces, 25_000) is { } next)
+            pieces = pieces.SetItem(next, pieces[next] with { Verdict = pieces[next].StillMs is >= 20_000 and < 31_000 ? ShotVerdict.Match : ShotVerdict.No });
+        var result = EdgeFinderSpan.SolveFromVerdicts(pieces, 25_000, new SearchWindow(0, 80_000), 80_000);
+        Assert.Equal(20_000, result.StartMs);
+        Assert.InRange(result.EndMs!.Value, 31_000, 36_000);
+        Assert.True(result is { EstimatedEnd: true, EstimatedStart: false, MayContinueAfter: false });
+        Assert.True(pieces.Count(p => p.Verdict != ShotVerdict.Unchecked) <= 6);
+    }
 
-        var twentySec = EdgeFinderSpan.SampleTimesMs(new EdgeShot(10_000, 30_000));
-        Assert.Equal(4, twentySec.Length);
-        Assert.Equal([12_500L, 17_500L, 22_500L, 27_500L], twentySec.ToArray());
+    [Fact]
+    public void OnePieceWithoutAMatchDoesNotEndASceneInsideAnUncutShot()
+    {
+        var pieces = EdgeFinderSpan.SplitLongShots([new(0, 30_000)]);
+        ShotVerdict[] verdicts = [ShotVerdict.Match, ShotVerdict.No, ShotVerdict.Match, ShotVerdict.No, ShotVerdict.No, ShotVerdict.Unchecked];
+        pieces = [.. pieces.Select((p, i) => p with { Verdict = verdicts[i] })];
+        var result = EdgeFinderSpan.SolveFromVerdicts(pieces, 2_000, new SearchWindow(0, 30_000), 30_000);
+        Assert.InRange(result.EndMs!.Value, 15_000, 18_000);
+        Assert.False(result.MayContinueAfter);
+    }
 
-        Assert.Equal(ShotVerdict.Match, EdgeFinderSpan.CombineStillVerdicts([ShotVerdict.No, ShotVerdict.Unknown, ShotVerdict.Match]));
-        Assert.Equal(ShotVerdict.Unknown, EdgeFinderSpan.CombineStillVerdicts([ShotVerdict.No, ShotVerdict.Unknown]));
-        Assert.Equal(ShotVerdict.No, EdgeFinderSpan.CombineStillVerdicts([ShotVerdict.No, ShotVerdict.No]));
+    [Fact]
+    public void RunningOutOfStillsBeforeTheLookbackEndsIsReported()
+    {
+        ImmutableArray<EdgeShot> shots = [new(0, 10_000), new(10_000, 20_000, ShotVerdict.No), new(20_000, 30_000, ShotVerdict.No)];
+        var result = EdgeFinderSpan.SolveFromVerdicts(shots, 22_000, new SearchWindow(0, 30_000), 30_000);
+        Assert.True(result is { Found: false, MayContinueBefore: true });
     }
 
     [Fact]
@@ -230,7 +250,7 @@ public class EdgeFinderSpanTests
     }
 
     [Fact]
-    public void MergeWidenedShotsPreservesVerdictsAndRemovesArtificialBoundarySeam()
+    public void MergeWidenedShotsNeverSpreadsAnAnswerToNewFootage()
     {
         var oldWindow = new SearchWindow(60_000, 180_000);
         var newWindow = new SearchWindow(0, 300_000);
@@ -246,7 +266,8 @@ public class EdgeFinderSpanTests
             [
                 new EdgeShot(0, 20_000, ShotVerdict.Unchecked),
                 new EdgeShot(20_000, 50_000, ShotVerdict.Unchecked),
-                new EdgeShot(50_000, 90_000, ShotVerdict.Match),
+                new EdgeShot(50_000, 60_000, ShotVerdict.Unchecked),
+                new EdgeShot(60_000, 90_000, ShotVerdict.Match, CutStart: false),
                 new EdgeShot(90_000, 180_000, ShotVerdict.Match),
                 new EdgeShot(180_000, 210_000, ShotVerdict.Unchecked),
                 new EdgeShot(210_000, 300_000, ShotVerdict.Unchecked),

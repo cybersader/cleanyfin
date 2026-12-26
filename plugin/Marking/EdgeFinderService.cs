@@ -210,12 +210,11 @@ public sealed class EdgeFinderService
                 return Fail("MediaDecodeFailed", 502);
             }
 
-            var shots = EdgeFinderSpan.BuildShots(initialWindow, initialCuts);
+            var shots = EdgeFinderSpan.SplitLongShots(EdgeFinderSpan.BuildShots(initialWindow, initialCuts));
             bool canWiden = initialWindow.StartMs > 0 || (durationMs is null || durationMs.Value <= 0 || initialWindow.EndMs < durationMs.Value);
-            int initialPossibleStills = shots.Sum(s => EdgeFinderSpan.SampleTimesMs(s).Length);
             int stillsPlanned = canWiden
                 ? EdgeFinderSpan.MaxStills
-                : Math.Min(EdgeFinderSpan.MaxStills, initialPossibleStills);
+                : Math.Min(EdgeFinderSpan.MaxStills, shots.Length);
 
             string? searchId = null;
             if (isOutside)
@@ -288,7 +287,8 @@ public sealed class EdgeFinderService
                                 .ConfigureAwait(false);
                         }
 
-                        progress.Shots = EdgeFinderSpan.MergeWidenedShots(progress.Shots, initialWindow, widened, preCuts, sufCuts);
+                        progress.Shots = EdgeFinderSpan.SplitLongShots(
+                            EdgeFinderSpan.MergeWidenedShots(progress.Shots, initialWindow, widened, preCuts, sufCuts));
                         activeWindow = widened;
 
                         await EvaluateOutwardAsync(
@@ -402,43 +402,16 @@ public sealed class EdgeFinderService
                 break;
 
             var shot = progress.Shots[nextIdx.Value];
-            var sampleTimes = EdgeFinderSpan.SampleTimesMs(shot);
-            var sampleVerdicts = new List<ShotVerdict>(sampleTimes.Length);
-
-            foreach (var sampleMs in sampleTimes)
+            var verdict = ShotVerdict.Unknown;
+            var jpeg = await _media.ExtractStillJpegAsync(ffmpegPath, mediaPath, shot.StillMs, ct).ConfigureAwait(false);
+            if (jpeg is not null)
             {
-                if (progress.SentStills >= EdgeFinderSpan.MaxStills)
-                    break;
-
-                var jpeg = await _media.ExtractStillJpegAsync(ffmpegPath, mediaPath, sampleMs, ct).ConfigureAwait(false);
-                if (jpeg is null)
-                {
-                    sampleVerdicts.Add(ShotVerdict.Unknown);
-                    continue;
-                }
-
                 ensureUnchanged();
                 progress.SentStills++;
-                var verdict = await EdgeFinderNetwork.ClassifyStillAsync(
+                verdict = await EdgeFinderNetwork.ClassifyStillAsync(
                     http, baseUri, isAtHome, model, apiKey, category, jpeg, ct).ConfigureAwait(false);
-                sampleVerdicts.Add(verdict);
-
-                if (verdict == ShotVerdict.Match)
-                    break;
             }
-
-            // The still limit ran out partway through a long shot without a match: it was not really checked.
-            if (sampleVerdicts.Count < sampleTimes.Length && !sampleVerdicts.Contains(ShotVerdict.Match))
-                break;
-
-            if (sampleVerdicts.Count > 0)
-            {
-                progress.Shots = progress.Shots.SetItem(nextIdx.Value, shot with { Verdict = EdgeFinderSpan.CombineStillVerdicts(sampleVerdicts) });
-            }
-            else
-            {
-                break;
-            }
+            progress.Shots = progress.Shots.SetItem(nextIdx.Value, shot with { Verdict = verdict });
         }
     }
 

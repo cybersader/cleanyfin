@@ -211,6 +211,7 @@ public static class MarkingRequests
         bool clearKey = Optional(p, "clearKey") is { } ck && Boolean(ck);
 
         Check(!(apiKey is not null && clearKey), MarkingRefusal.ConflictingInput);
+        Check(apiKey is null || address.Length > 0, MarkingRefusal.InvalidValue);
         if (address.Length > 0)
             Check(TryNormalizeHttpBaseAddress(address, out address), MarkingRefusal.InvalidValue);
         if (enabled)

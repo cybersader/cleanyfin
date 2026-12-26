@@ -45,6 +45,7 @@ test('formatEdgeFinderOutcome describes cuts-only, model hits, continuation, unc
   assert.match(modelHit, /continue past this range/);
   assert.match(modelHit, /could not judge/);
 
+  assert.match(formatEdgeFinderOutcome({ basis: 'model', found: true, startMs: 1, endMs: 2, sentStills: 5, estimatedEnd: true }, 'nudity', fmt), /The end is an estimate/);
   const modelMiss = formatEdgeFinderOutcome({ basis: 'model', found: false, sentStills: 3, uncertain: false }, 'nudity', fmt);
   assert.match(modelMiss, /No matching shots were found/);
   assert.match(modelMiss, /Start and end were not changed/);

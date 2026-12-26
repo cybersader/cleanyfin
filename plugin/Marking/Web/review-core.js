@@ -58,11 +58,16 @@ export function formatEdgeFinderOutcome(result, category, formatTime) {
   if (!result.found || result.startMs == null || result.endMs == null) {
     const checked = stills > 0 ? ` after checking ${stillText}` : '';
     const uncertainNote = result.uncertain ? ' The model could not judge some shots.' : '';
-    return `No matching shots were found around that press${checked}.${uncertainNote} Start and end were not changed.`;
+    const ranOut = result.mayContinueBefore ? ' It reached the limit on stills before checking everything near the press.' : '';
+    return `No matching shots were found around that press${checked}.${uncertainNote}${ranOut} Start and end were not changed.`;
   }
 
   const span = `${fmtTime(result.startMs)} to ${fmtTime(result.endMs)}`;
   const parts = [`Suggested ${span} from camera cuts and ${stillText}.`];
+  if (result.estimatedStart || result.estimatedEnd) {
+    const which = result.estimatedStart && result.estimatedEnd ? 'Both ends are estimates' : result.estimatedStart ? 'The start is an estimate' : 'The end is an estimate';
+    parts.push(`${which}, because no camera cut was found there. It can be a few seconds off.`);
+  }
   if (result.mayContinueBefore && result.mayContinueAfter) {
     parts.push('The scene may continue before and after this range.');
   } else if (result.mayContinueBefore) {

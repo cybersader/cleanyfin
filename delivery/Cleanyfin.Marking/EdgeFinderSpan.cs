@@ -10,7 +10,12 @@ public enum ShotVerdict
     Unknown,
 }
 
-public sealed record EdgeShot(long StartMs, long EndMs, ShotVerdict Verdict = ShotVerdict.Unchecked);
+/// <summary>A shot, or one piece of a long shot. <c>CutStart</c> is false when it starts inside a shot, not on a camera cut.</summary>
+public sealed record EdgeShot(long StartMs, long EndMs, ShotVerdict Verdict = ShotVerdict.Unchecked, bool CutStart = true)
+{
+    /// <summary>Where the one still for this shot is taken.</summary>
+    public long StillMs => StartMs + (EndMs - StartMs) / 2;
+}
 
 public sealed record SearchWindow(long StartMs, long EndMs);
 
@@ -22,7 +27,9 @@ public sealed record EdgeSuggestion(
     bool MayContinueBefore,
     bool MayContinueAfter,
     bool Uncertain,
-    ImmutableArray<EdgeShot> Shots);
+    ImmutableArray<EdgeShot> Shots,
+    bool EstimatedStart = false,
+    bool EstimatedEnd = false);
 
 /// <summary>
 /// Pure windowing, shot construction, still sampling, and scene-boundary logic for the edge finder.
@@ -34,6 +41,8 @@ public static class EdgeFinderSpan
     public const long MaxTotalWindowMs = 300_000;
     public const long AnchorLookbackMs = 15_000;
     public const long MaxGapMs = 4_000;
+    /// <summary>Inside one uncut shot, a single piece without a match doesn't end the scene; two in a row do.</summary>
+    public const long MaxGapInsideShotMs = 6_500;
     public const long LongShotThresholdMs = 10_000;
     public const long LongShotIntervalMs = 5_000;
     public const long NoModelReactionLookbackMs = 3_000;
@@ -140,9 +149,32 @@ public static class EdgeFinderSpan
     }
 
     /// <summary>
-    /// Merges newly detected cuts from a widened prefix and/or suffix into existing shots without losing already-evaluated
-    /// verdicts. When there is no real cut near the old window boundary, the adjacent boundary shot extends cleanly to the
-    /// real camera cut instead of keeping an artificial window seam.
+    /// Splits unchecked shots longer than 10 s into pieces of about 5 s that are judged one by one. A long "shot" often
+    /// hides a cut or a slow fade the detector missed, so one matching still must not stand for all of it.
+    /// </summary>
+    public static ImmutableArray<EdgeShot> SplitLongShots(ImmutableArray<EdgeShot> shots)
+    {
+        var result = ImmutableArray.CreateBuilder<EdgeShot>();
+        foreach (var shot in shots)
+        {
+            var len = shot.EndMs - shot.StartMs;
+            if (shot.Verdict != ShotVerdict.Unchecked || len <= LongShotThresholdMs)
+            {
+                result.Add(shot);
+                continue;
+            }
+
+            var count = Math.Max(2, (int)Math.Round(len / (double)LongShotIntervalMs, MidpointRounding.AwayFromZero));
+            for (var i = 0; i < count; i++)
+                result.Add(new EdgeShot(shot.StartMs + len * i / count, shot.StartMs + len * (i + 1) / count,
+                    CutStart: i == 0 && shot.CutStart));
+        }
+        return result.ToImmutable();
+    }
+
+    /// <summary>
+    /// Adds the shots found by widening. Shots already judged keep their exact range, so an answer never spreads to
+    /// footage nobody looked at. Where the old window ended inside a shot, the seam is marked as not a camera cut.
     /// </summary>
     public static ImmutableArray<EdgeShot> MergeWidenedShots(
         ImmutableArray<EdgeShot> existing,
@@ -152,119 +184,31 @@ public static class EdgeFinderSpan
         IEnumerable<long> suffixCutsMs,
         long boundaryToleranceMs = 250)
     {
-        if (existing.IsDefaultOrEmpty)
-            return BuildShots(newWindow, prefixCutsMs.Concat(suffixCutsMs));
-
-        var list = existing.ToList();
-
+        var merged = existing;
         if (newWindow.StartMs < oldWindow.StartMs)
         {
-            var preAll = prefixCutsMs.Distinct().Order().ToArray();
-            bool cutAtOldStart = preAll.Any(c => Math.Abs(c - oldWindow.StartMs) <= boundaryToleranceMs);
-            var interiorPre = preAll.Where(c => c > newWindow.StartMs && c < oldWindow.StartMs - boundaryToleranceMs).ToArray();
-
-            var prefixShots = new List<EdgeShot>();
-            long prev = newWindow.StartMs;
-            foreach (var c in interiorPre)
-            {
-                prefixShots.Add(new EdgeShot(prev, c));
-                prev = c;
-            }
-
-            if (cutAtOldStart)
-            {
-                if (prev < oldWindow.StartMs)
-                    prefixShots.Add(new EdgeShot(prev, oldWindow.StartMs));
-            }
-            else
-            {
-                // No camera cut at the old window seam: extend the first existing shot back to the real cut.
-                list[0] = list[0] with { StartMs = prev };
-            }
-
-            if (prefixShots.Count > 0)
-                list.InsertRange(0, prefixShots);
+            var cuts = prefixCutsMs.ToArray();
+            merged = merged.SetItem(0, merged[0] with { CutStart = cuts.Any(c => Math.Abs(c - oldWindow.StartMs) <= boundaryToleranceMs) });
+            merged = merged.InsertRange(0, BuildShots(new SearchWindow(newWindow.StartMs, oldWindow.StartMs),
+                cuts.Where(c => c < oldWindow.StartMs - boundaryToleranceMs)));
         }
-
         if (newWindow.EndMs > oldWindow.EndMs)
         {
-            var sufAll = suffixCutsMs.Distinct().Order().ToArray();
-            bool cutAtOldEnd = sufAll.Any(c => Math.Abs(c - oldWindow.EndMs) <= boundaryToleranceMs);
-            var interiorSuf = sufAll.Where(c => c > oldWindow.EndMs + boundaryToleranceMs && c < newWindow.EndMs).ToArray();
-
-            var suffixShots = new List<EdgeShot>();
-            if (cutAtOldEnd)
-            {
-                long prev = oldWindow.EndMs;
-                foreach (var c in interiorSuf)
-                {
-                    suffixShots.Add(new EdgeShot(prev, c));
-                    prev = c;
-                }
-                if (prev < newWindow.EndMs)
-                    suffixShots.Add(new EdgeShot(prev, newWindow.EndMs));
-            }
-            else
-            {
-                long extendedEnd = interiorSuf.Length > 0 ? interiorSuf[0] : newWindow.EndMs;
-                list[^1] = list[^1] with { EndMs = extendedEnd };
-                long prev = extendedEnd;
-                for (int i = 1; i < interiorSuf.Length; i++)
-                {
-                    suffixShots.Add(new EdgeShot(prev, interiorSuf[i]));
-                    prev = interiorSuf[i];
-                }
-                if (prev < newWindow.EndMs)
-                    suffixShots.Add(new EdgeShot(prev, newWindow.EndMs));
-            }
-
-            if (suffixShots.Count > 0)
-                list.AddRange(suffixShots);
+            var cuts = suffixCutsMs.ToArray();
+            var added = BuildShots(new SearchWindow(oldWindow.EndMs, newWindow.EndMs),
+                cuts.Where(c => c > oldWindow.EndMs + boundaryToleranceMs));
+            merged = merged.AddRange(added.SetItem(0, added[0] with { CutStart = cuts.Any(c => Math.Abs(c - oldWindow.EndMs) <= boundaryToleranceMs) }));
         }
-
-        return [.. list];
+        return merged;
     }
 
-    /// <summary>
-    /// One still per shot; for shots longer than 10 s, one still about every 5 s centered inside each slice so stills
-    /// avoid sitting directly on cut transitions.
-    /// </summary>
-    public static ImmutableArray<long> SampleTimesMs(EdgeShot shot)
+    /// <summary>Whether the footage between two shots is short enough to belong to the same scene.</summary>
+    private static bool WithinGap(ImmutableArray<EdgeShot> shots, int earlier, int later)
     {
-        var len = shot.EndMs - shot.StartMs;
-        if (len <= 0)
-            return [shot.StartMs];
-        if (len <= LongShotThresholdMs)
-            return [shot.StartMs + len / 2];
-
-        int count = Math.Max(2, (int)Math.Round(len / (double)LongShotIntervalMs, MidpointRounding.AwayFromZero));
-        var builder = ImmutableArray.CreateBuilder<long>(count);
-        for (int i = 0; i < count; i++)
-        {
-            long sample = shot.StartMs + (long)Math.Round((i + 0.5) * len / count, MidpointRounding.AwayFromZero);
-            sample = Math.Clamp(sample, shot.StartMs, Math.Max(shot.StartMs, shot.EndMs - 1));
-            builder.Add(sample);
-        }
-        return builder.MoveToImmutable();
-    }
-
-    /// <summary>A shot matches if any still matches; otherwise unknown if any still was unknown; otherwise no.</summary>
-    public static ShotVerdict CombineStillVerdicts(IEnumerable<ShotVerdict> verdicts)
-    {
-        bool sawUnknown = false;
-        bool sawAny = false;
-        foreach (var v in verdicts)
-        {
-            if (v == ShotVerdict.Match)
-                return ShotVerdict.Match;
-            if (v == ShotVerdict.Unknown)
-                sawUnknown = true;
-            if (v != ShotVerdict.Unchecked)
-                sawAny = true;
-        }
-        if (!sawAny)
-            return ShotVerdict.Unchecked;
-        return sawUnknown ? ShotVerdict.Unknown : ShotVerdict.No;
+        var insideOneShot = true;
+        for (var i = earlier + 1; i <= later; i++)
+            insideOneShot &= !shots[i].CutStart;
+        return shots[later].StartMs - shots[earlier].EndMs <= (insideOneShot ? MaxGapInsideShotMs : MaxGapMs);
     }
 
     /// <summary>
@@ -340,8 +284,7 @@ public static class EdgeFinderSpan
         int? leftCandidate = null;
         for (int i = leftMatch - 1; i >= 0; i--)
         {
-            long gap = shots[leftMatch].StartMs - shots[i].EndMs;
-            if (gap > MaxGapMs)
+            if (!WithinGap(shots, i, leftMatch))
                 break;
             if (shots[i].Verdict == ShotVerdict.Unchecked)
             {
@@ -353,8 +296,7 @@ public static class EdgeFinderSpan
         int? rightCandidate = null;
         for (int i = rightMatch + 1; i < shots.Length; i++)
         {
-            long gap = shots[i].StartMs - shots[rightMatch].EndMs;
-            if (gap > MaxGapMs)
+            if (!WithinGap(shots, rightMatch, i))
                 break;
             if (shots[i].Verdict == ShotVerdict.Unchecked)
             {
@@ -392,6 +334,7 @@ public static class EdgeFinderSpan
         int pressIdx = FindShotIndex(shots, atMs);
         int anchorIdx = -1;
         bool anchorSawUnknown = false;
+        bool ranOut = false; // the still limit was reached before the look-back was finished
 
         if (shots[pressIdx].Verdict == ShotVerdict.Match)
         {
@@ -413,11 +356,12 @@ public static class EdgeFinderSpan
                 }
                 if (shots[i].Verdict == ShotVerdict.Unknown)
                     anchorSawUnknown = true;
+                ranOut |= shots[i].Verdict == ShotVerdict.Unchecked;
             }
         }
 
         if (anchorIdx < 0)
-            return new EdgeSuggestion(null, null, "model", false, false, false, anchorSawUnknown, shots);
+            return new EdgeSuggestion(null, null, "model", false, ranOut, false, anchorSawUnknown, shots);
 
         var (leftIdx, rightIdx) = GrowMatchesWithGaps(shots, anchorIdx);
 
@@ -445,7 +389,7 @@ public static class EdgeFinderSpan
         bool touchesBeforeEdge = leftIdx == 0 && window.StartMs > 0;
         // A brief cutaway may sit between the scene and shots that were never checked, so look across the whole gap.
         bool uncheckedBefore = false;
-        for (int i = leftIdx - 1; i >= 0 && shots[leftIdx].StartMs - shots[i].EndMs <= MaxGapMs; i--)
+        for (int i = leftIdx - 1; i >= 0 && WithinGap(shots, i, leftIdx); i--)
             uncheckedBefore |= shots[i].Verdict == ShotVerdict.Unchecked;
         bool gapCouldBridgeBefore = !touchesBeforeEdge && !uncheckedBefore
             && window.StartMs > 0
@@ -455,22 +399,31 @@ public static class EdgeFinderSpan
         bool hasMoreVideoAfter = durationMs is null || durationMs.Value <= 0 || window.EndMs < durationMs.Value;
         bool touchesAfterEdge = rightIdx == shots.Length - 1 && hasMoreVideoAfter;
         bool uncheckedAfter = false;
-        for (int i = rightIdx + 1; i < shots.Length && shots[i].StartMs - shots[rightIdx].EndMs <= MaxGapMs; i++)
+        for (int i = rightIdx + 1; i < shots.Length && WithinGap(shots, rightIdx, i); i++)
             uncheckedAfter |= shots[i].Verdict == ShotVerdict.Unchecked;
         bool gapCouldBridgeAfter = !touchesAfterEdge && !uncheckedAfter
             && hasMoreVideoAfter
             && window.EndMs - shots[rightIdx].EndMs <= MaxGapMs;
         bool mayContinueAfter = touchesAfterEdge || uncheckedAfter || gapCouldBridgeAfter;
 
+        // An edge inside an uncut shot is only known to lie between two stills. Take the outer one, so nothing that
+        // matched is left out, and say the edge is an estimate.
+        bool estimatedStart = leftIdx > 0 && !shots[leftIdx].CutStart;
+        bool estimatedEnd = rightIdx < shots.Length - 1 && !shots[rightIdx + 1].CutStart;
+        long startMs = estimatedStart && shots[leftIdx - 1].Verdict == ShotVerdict.No ? shots[leftIdx - 1].StillMs : shots[leftIdx].StartMs;
+        long endMs = estimatedEnd && shots[rightIdx + 1].Verdict == ShotVerdict.No ? shots[rightIdx + 1].StillMs : shots[rightIdx].EndMs;
+
         return new EdgeSuggestion(
-            shots[leftIdx].StartMs,
-            shots[rightIdx].EndMs,
+            startMs,
+            endMs,
             "model",
             true,
             mayContinueBefore,
             mayContinueAfter,
             uncertain,
-            shots);
+            shots,
+            estimatedStart,
+            estimatedEnd);
     }
 
     /// <summary>Returns whether the initial search reached a window edge that widening could usefully expand.</summary>
@@ -518,8 +471,7 @@ public static class EdgeFinderSpan
             int nextMatch = -1;
             for (int i = left - 1; i >= 0; i--)
             {
-                long gap = shots[left].StartMs - shots[i].EndMs;
-                if (gap > MaxGapMs)
+                if (!WithinGap(shots, i, left))
                     break;
                 if (shots[i].Verdict == ShotVerdict.Match)
                 {
@@ -538,8 +490,7 @@ public static class EdgeFinderSpan
             int nextMatch = -1;
             for (int i = right + 1; i < shots.Length; i++)
             {
-                long gap = shots[i].StartMs - shots[right].EndMs;
-                if (gap > MaxGapMs)
+                if (!WithinGap(shots, right, i))
                     break;
                 if (shots[i].Verdict == ShotVerdict.Match)
                 {

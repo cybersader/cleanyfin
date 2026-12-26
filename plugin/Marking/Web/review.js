@@ -214,7 +214,7 @@ function seedFromCapture(c, newMark) {
   if (newMark) {
     state.mark = null;
     state.captureRef = c.ref;
-    if (!$('category').value) $('category').value = HINT[c.category] ?? (CORE.includes(c.category) ? c.category : '');
+    $('category').value = HINT[c.category] ?? (CORE.includes(c.category) ? c.category : '');
   }
   seekMs(state.inMs);
   status(`Start and end set from the phone capture (${fmt(state.inMs, true)} to ${fmt(state.outMs, true)}). Tighten them, then Propose.`, 'seeded');
@@ -2172,7 +2172,7 @@ async function executeFindEdges(itemId, atMs, category, confirmOutside, usesMode
   state.edgeAbort = ctrl;
   state.edgeSearching = true;
   state.edgeFor = state.mark?.ref ?? null;
-  const before = `${state.mark?.ref}|${state.captureRef}|${state.inMs}|${state.outMs}`;
+  const before = `${state.mark?.ref}|${state.captureRef}|${state.inMs}|${state.outMs}|${$('category').value}`;
   clearEdgeConfirm();
   edgeStatus(usesModel ? 'Checking camera cuts and frames…' : 'Checking nearby camera cuts…');
   updateEdgeFinderControls();
@@ -2199,11 +2199,11 @@ async function executeFindEdges(itemId, atMs, category, confirmOutside, usesMode
       return;
     }
     if (res.status !== 200) {
-      const sent = res.body?.sentStills > 0 && res.body.host ? ` ${res.body.sentStills} still(s) had already gone to ${res.body.host}.` : '';
+      const sent = res.body?.sentStills > 0 && res.body.host ? ` ${res.body.sentStills} still(s) may already have gone to ${res.body.host}.` : '';
       edgeStatus(formatEdgeFinderRefusal(res.refusal, res.status) + sent, 'refused');
       return;
     }
-    if (before !== `${state.mark?.ref}|${state.captureRef}|${state.inMs}|${state.outMs}`) {
+    if (before !== `${state.mark?.ref}|${state.captureRef}|${state.inMs}|${state.outMs}|${$('category').value}`) {
       edgeStatus('The mark or its times changed during the search, so they were left alone. Search again if you still want a suggestion.', 'refused');
       return;
     }
@@ -2220,7 +2220,7 @@ async function executeFindEdges(itemId, atMs, category, confirmOutside, usesMode
     edgeStatus(formatEdgeFinderOutcome(data, category, (ms) => fmt(ms, true)), data?.found ? 'proposed' : '');
   } catch (err) {
     if (err?.name === 'AbortError' || gen !== state.edgeGen) {
-      if (gen === state.edgeGen) edgeStatus('Edge search cancelled.');
+      if (gen === state.edgeGen) edgeStatus(confirmOutside ? 'Edge search cancelled. Some stills may already have been sent.' : 'Edge search cancelled.');
       return;
     }
     edgeStatus('Could not complete the edge search.', 'refused');
