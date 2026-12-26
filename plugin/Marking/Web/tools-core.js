@@ -1,4 +1,4 @@
-// Pure helpers for the review page, kept free of the DOM so they can be checked on their own.
+// Pure helpers for the tools page, with the scene-finder wording the review page shares, kept free of the DOM so they can be checked on their own.
 
 export const STANDARD_NOTE = 'Standard browser timing (not frame-qualified for zero-leak cuts; ready for best-effort Jellyfin skip segments).';
 export const MAX_AUDIO_PREVIEW_MS = 15_000;
@@ -37,7 +37,7 @@ export function edgeFinderConfirmMessage(plan) {
 /** Plain summary of an edge-finder response for the reviewer status line. */
 export function formatEdgeFinderOutcome(result, category, formatTime) {
   const fmtTime = typeof formatTime === 'function' ? formatTime : (ms) => `${ms} ms`;
-  if (!result || typeof result !== 'object') return 'The edge finder returned no result.';
+  if (!result || typeof result !== 'object') return 'The scene finder returned no result.';
 
   if (result.basis === 'cuts') {
     if (!result.found || result.startMs == null || result.endMs == null) {
@@ -88,20 +88,20 @@ export function formatEdgeFinderRefusal(refusal, status) {
     OutsideModelNotAllowed: 'This model resolves outside your home network, and outside picture searches are turned off.',
     OutsideConfirmationRequired: 'Confirm before sending stills to an outside address.',
     InsecureOutsideKey: 'Refused to send an API key over plain HTTP to an outside address. Use HTTPS instead.',
-    SearchAlreadyRunning: 'Another edge search is already running. Wait for it to finish and try again.',
+    SearchAlreadyRunning: 'Another search is already running. Wait for it to finish and try again.',
     ModelUnavailable: 'Could not reach the picture model.',
-    EdgeFinderSettingsChanged: 'The edge finder settings changed during this search, so it stopped.',
+    EdgeFinderSettingsChanged: 'The scene finder settings changed during this search, so it stopped.',
     ModelTimeout: 'The picture model took too long to answer.',
     ModelRedirectRefused: 'The picture model returned a redirect, which Cleanyfin refuses.',
     ModelResponseTooLarge: 'The picture model returned a response that was too large.',
     AuditUnavailable: 'Could not write the outside search audit log, so nothing was sent.',
     MediaEncoderUnavailable: 'FFmpeg is not configured on this Jellyfin server.',
     MediaDecodeFailed: 'Could not read camera cuts from this media file.',
-    SearchTimedOut: 'The edge search timed out before finishing.',
-    NotPermitted: 'Your account is not permitted to use the edge finder.',
-    UnknownItem: 'This media item is not available for edge finding.',
+    SearchTimedOut: 'The search timed out before finishing.',
+    NotPermitted: 'Your account is not permitted to use the scene finder.',
+    UnknownItem: 'This media item is not available for the scene finder.',
     FilteredItemNotSupported: 'Open the original title instead of a filtered copy.',
-  })[refusal] ?? `Edge finder failed (${refusal ?? status}).`;
+  })[refusal] ?? `The search failed (${refusal ?? status}).`;
 }
 
 /** "ss", "mm:ss", "hh:mm:ss", each with an optional ".mmm": whole source milliseconds, or null. */

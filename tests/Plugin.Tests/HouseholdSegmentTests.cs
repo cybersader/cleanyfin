@@ -309,6 +309,28 @@ public sealed class HouseholdSegmentTests : IDisposable
         Assert.False((bool)result["segmentsRefreshed"]!);
     }
 
+    [Fact]
+    public void PublishCountsOnlyTheMutesThePlayersMayUse()
+    {
+        AcceptedAnnotation[] notes =
+        [
+            Note("m1", "mute", 10_000, 12_000, "profanity"), Note("m2", "mute", 20_000, 22_000, "crude"),
+            Note("s1", "skip", 30_000, 40_000, "violence"), Note("n1", "mark", 50_000, 60_000, "crude"),
+        ];
+        var snapshot = ResolverInputReader.ParseSnapshot(SnapshotBytes("home:snap:1", Now.AddDays(1), null, notes)).Value!;
+        int[] Counts(string categories)
+        {
+            var result = new JsonObject();
+            SegmentRefresh.Describe(result, snapshot, TwoHoursMs * TimeSpan.TicksPerMillisecond,
+                new PluginConfiguration { SegmentCategories = categories }, refreshed: true);
+            return [(int)result["emittedSkipSegments"]!, (int)result["emittedMutes"]!, (int)result["notes"]!];
+        }
+
+        Assert.Equal([1, 2, 1], Counts(""));
+        Assert.Equal([1, 1, 1], Counts("profanity, violence"));
+        Assert.Equal([1, 0, 1], Counts("violence"));
+    }
+
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;

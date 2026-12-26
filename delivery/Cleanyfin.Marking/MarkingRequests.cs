@@ -3,14 +3,26 @@ using static Cleanyfin.Marking.StrictJson;
 
 namespace Cleanyfin.Marking;
 
-/// <summary>An edit request: the revision the editor saw, and the exact values they set.</summary>
-public sealed record EditRequest(int Rev, MarkEdit Edit);
+/// <summary>
+/// An edit request: the revision the editor saw, the exact values they set, and optionally the state they saw. Rejecting
+/// or withdrawing a mark keeps its revision, so only the state shows that someone decided on it in between.
+/// </summary>
+public sealed record EditRequest(int Rev, MarkEdit Edit, string? ExpectedState = null);
 
 /// <summary>A reviewer decision on exactly one revision.</summary>
-public sealed record RevisionRequest(int Rev);
+public sealed record RevisionRequest(int Rev, string? Replaces = null);
 
 /// <summary>Turn a capture into a mark: a draft over its search window, or exact values placed by a person.</summary>
-public sealed record DraftRequest(string CaptureRef, MarkEdit? Exact);
+public sealed record DraftRequest(string CaptureRef, MarkEdit? Exact, PressSeen? Seen = null);
+
+/// <summary>One mark as the caller had it on screen.</summary>
+public sealed record MarkSeen(string Ref, int Rev, string State);
+
+/// <summary>
+/// What the caller had on screen when they decided on a press: the file edition its times were chosen on, and every mark
+/// that already came from it. Each part is optional; a part that is given must still be true.
+/// </summary>
+public sealed record PressSeen(string? BindingRev, ImmutableArray<MarkSeen>? Marks);
 
 /// <summary>Publish options. Expiry defaults to the household's limit.</summary>
 public sealed record PublishRequest(DateTimeOffset? ExpiresAt);
@@ -50,7 +62,7 @@ public sealed record EdgeFinderSettingsUpdateRequest(EdgeFinderPictureJobUpdate 
 
 /// <summary>
 /// Strict, closed request bodies for a household store's HTTP surface (slice 2). They carry values only: never an
-/// actor, author, role or state. Who is acting always comes from the authenticated caller, so a body cannot claim
+/// actor, author, role or new state. What a caller says they saw can only make the server refuse. Who is acting always comes from the authenticated caller, so a body cannot claim
 /// someone else's authority.
 /// </summary>
 public static class MarkingRequests
@@ -62,21 +74,40 @@ public static class MarkingRequests
 
     public static MarkingResult<EditRequest> ParseEdit(ReadOnlyMemory<byte> utf8) => Bounded(utf8, root =>
     {
-        var f = Object(root, "rev", "startMs", "endMs", "?category", "?subcategory", "severity", "action");
-        return new EditRequest((int)Integer(f["rev"], 1, int.MaxValue), ReadEdit(f));
+        var f = Object(root, "rev", "startMs", "endMs", "?category", "?subcategory", "severity", "action", "?expectedState");
+        return new EditRequest((int)Integer(f["rev"], 1, int.MaxValue), ReadEdit(f),
+            Optional(f, "expectedState") is { } state ? OneOf(state, MarkStates) : null);
     });
 
     public static MarkingResult<RevisionRequest> ParseRevision(ReadOnlyMemory<byte> utf8) => Bounded(utf8, root =>
         new RevisionRequest((int)Integer(Object(root, "rev")["rev"], 1, int.MaxValue)));
 
+    /// <summary>An acceptance, which may name the mark on a replaced file that this one stands in for.</summary>
+    public static MarkingResult<RevisionRequest> ParseAccept(ReadOnlyMemory<byte> utf8) => Bounded(utf8, root =>
+    {
+        var f = Object(root, "rev", "?replaces");
+        return new RevisionRequest((int)Integer(f["rev"], 1, int.MaxValue), Optional(f, "replaces") is { } old ? Reference(old) : null);
+    });
+
     public static MarkingResult<DraftRequest> ParseDraft(ReadOnlyMemory<byte> utf8) => Bounded(utf8, root =>
     {
-        var f = Object(root, "captureRef", "?exact");
+        var f = Object(root, "captureRef", "?exact", "?expectedBindingRev", "?knownMarks");
         MarkEdit? exact = null;
         if (Optional(f, "exact") is { } e)
             exact = ReadEdit(Object(e, "startMs", "endMs", "?category", "?subcategory", "severity", "action"));
-        return new DraftRequest(Reference(f["captureRef"]), exact);
+        ImmutableArray<MarkSeen>? known = Optional(f, "knownMarks") is not { } list ? null
+            : [.. Array(list, MaxBatchMarks).Select(item =>
+            {
+                var m = Object(item, "ref", "rev", "state");
+                return new MarkSeen(Reference(m["ref"]), (int)Integer(m["rev"], 1, int.MaxValue), OneOf(m["state"], MarkStates));
+            })];
+        string? binding = Optional(f, "expectedBindingRev") is { } b ? Reference(b) : null;
+        return new DraftRequest(Reference(f["captureRef"]), exact,
+            binding is null && known is null ? null : new PressSeen(binding, known));
     });
+
+    private static readonly string[] MarkStates =
+        [MarkingService.Proposed, MarkingService.Accepted, MarkingService.Rejected, MarkingService.Withdrawn];
 
     public static MarkingResult<PublishRequest> ParsePublish(ReadOnlyMemory<byte> utf8) => Bounded(utf8, root =>
     {

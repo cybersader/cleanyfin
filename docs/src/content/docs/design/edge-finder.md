@@ -3,14 +3,16 @@ title: Edge finder
 description: How Cleanyfin suggests where a marked scene starts and ends, and which models may look at it.
 ---
 
-A press on the remote saves one moment. Someone still has to find where the scene starts and ends. The edge finder suggests both, and a person approves or adjusts them.
+The review page calls this **Find the scene**. A press on the remote saves one moment. Someone still has to find where the scene starts and ends. The edge finder suggests both, and a person approves or adjusts them.
 
 ## What it does
 
-1. A reviewer opens a saved press on the review page and selects **Find the edges**.
+1. A reviewer opens a saved press on the review page and selects **Find the scene**.
 2. The Jellyfin server decodes a short stretch of the movie around the press and lists the camera cuts. This step uses no AI.
 3. If a picture model is set up, the server shows it one still from each shot and asks whether the shot contains the tagged content.
-4. The page fills in a start and end on camera cuts. Nothing is saved until the reviewer saves it, and nothing filters until it is accepted and published.
+4. The page moves the start and end handles, on camera cuts where it found them. Nothing is saved until the reviewer approves the scene, and nothing filters until the approved scenes are turned on.
+
+The review page also looks up camera cuts on its own when a scene opens, so its handles can snap to them. That lookup never uses a model and gives way as soon as **Find the scene** is pressed.
 
 With no model set up, the finder offers only the camera cuts around the press and says so. It never presents a single shot as the whole scene.
 
@@ -25,7 +27,7 @@ With no model set up, the finder offers only the camera cuts around the press an
 
 The server calls any address that speaks the OpenAI-compatible chat API. That covers local programs such as Ollama, llama.cpp and LM Studio, and outside providers used with your own key.
 
-An administrator sets the address, model name and optional key. The key is stored on the server in a file only Jellyfin can read, and is never shown again or returned by any API. It is tied to the scheme, host and port it was entered for, and saving a different one deletes it.
+An administrator sets the address, model name and optional key under **Settings** in `/cleanyfin/tools`. The key is stored on the server in a file only Jellyfin can read, and is never shown again or returned by any API. It is tied to the scheme, host and port it was entered for, and saving a different one deletes it.
 
 ## What may leave the house
 

@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#100f0d" />
+  <title>Cleanyfin: tools</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="assets/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Cleanyfin" />
+  <link rel="stylesheet" href="assets/marking.css" />
+</head>
+<body class="desk tools" data-section="editor">
+  <header class="bar">
+    <div class="brand"><img src="assets/icon.svg" alt="Cleanyfin" width="24" height="24" /><h1>Cleanyfin</h1></div>
+    <nav class="seg-nav" aria-label="Cleanyfin pages">
+      <a href="capture">Mark</a>
+      <a href="review">Review</a>
+      <a href="profiles">Profiles</a>
+      <a href="tools" aria-current="page">Tools</a>
+    </nav>
+    <span id="who" class="who" data-needs-login hidden></span>
+    <button id="signOutBtn" class="ghost small" data-needs-login hidden>Sign out</button>
+  </header>
+
+  <aside id="handoffBanner" class="handoff" role="status" hidden>
+    <div class="handoff-copy">
+      <p id="handoffText" class="handoff-title"></p>
+      <p id="handoffSub" class="hint"></p>
+    </div>
+    <div class="handoff-actions">
+      <button id="handoffOpen" class="primary small">Open editor</button>
+      <button id="handoffDismiss" class="ghost small">Not now</button>
+    </div>
+  </aside>
+
+  <form id="login" class="card login" hidden>
+    <div class="login-head">
+      <img src="assets/icon.svg" alt="" width="40" height="40" />
+      <div><h2>Sign in</h2><p>Use your Jellyfin account.</p></div>
+    </div>
+    <label>Name <input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" required /></label>
+    <label>Password <input id="password" type="password" autocomplete="current-password" /></label>
+    <button type="submit" class="primary">Sign in</button>
+    <p id="loginStatus" class="status" aria-live="polite"></p>
+  </form>
+
+  <nav id="sections" class="section-nav" aria-label="Tools" data-needs-login hidden>
+    <a href="#editor">Editor</a>
+    <a href="#subtitles">Subtitles</a>
+    <a href="#files">Import and export</a>
+    <a href="#community">Community</a>
+    <a href="#settings">Settings</a>
+  </nav>
+
+  <div id="titleBar" class="title-bar" data-needs-login hidden>
+    <label>Title <select id="itemSelect"><option value="">Choose a title…</option></select></label>
+    <div id="libraryPanel" class="library" hidden>
+      <label for="librarySearch">Find another title in the library</label>
+      <input id="librarySearch" type="search" placeholder="Movie or episode name" autocomplete="off" spellcheck="false" />
+      <p id="libraryStatus" class="hint" role="status"></p>
+      <ol id="libraryResults" class="list"></ol>
+    </div>
+  </div>
+
+  <div class="review" data-needs-login hidden>
+    <aside class="side panel" data-section="editor" aria-label="Captures and marks">
+      <h2>Captures <span id="captureCount" class="count"></span></h2>
+      <ol id="captures" class="list"></ol>
+      <h2>Marks <span id="markCount" class="count"></span></h2>
+      <div id="triageBar" class="triage-bar" hidden>
+        <span id="triageProgress" class="mono triage-progress">0 / 0 reviewed</span>
+        <span class="seg">
+          <button id="prevMarkBtn" type="button" class="small" title="Previous mark (K)" aria-label="Previous mark">Prev (K)</button>
+          <button id="nextMarkBtn" type="button" class="small" title="Next mark (J)" aria-label="Next mark">Next (J)</button>
+        </span>
+      </div>
+      <button id="acceptAllBtn" class="small block" hidden>Accept all proposed</button>
+      <ol id="marks" class="list"></ol>
+    </aside>
+
+    <section class="stage" data-section="editor subtitles" aria-label="Preview">
+      <div class="player">
+        <video id="video" preload="auto" playsinline></video>
+        <p class="player-empty">Choose a title to edit</p>
+      </div>
+      <p id="videoNote" class="video-note" role="status" hidden></p>
+      <div id="audioBar" class="audio-bar panel" hidden>
+        <div class="audio-bar-head">
+          <span id="audioStatus" class="mono">Audio clip ready</span>
+          <span id="audioMuteBadge" class="pill" hidden>Muted in span</span>
+        </div>
+        <audio id="audioPreview" preload="auto" controls></audio>
+      </div>
+      <div class="stage-panel panel">
+        <div class="readout">
+          <span id="frameReadout" class="mono" data-frame="" data-ms="">–</span>
+          <span id="timing" class="timing"></span>
+        </div>
+        <div class="transport" role="group" aria-label="Transport">
+          <span class="seg">
+            <button id="backFrame" title="Previous frame (,)" aria-label="Previous frame">‹ frame</button>
+            <button id="fwdFrame" title="Next frame (.)" aria-label="Next frame">frame ›</button>
+          </span>
+          <span class="seg">
+            <button id="back100" title="Back 100 ms ([)" aria-label="Back 100 milliseconds">−100 ms</button>
+            <button id="fwd100" title="Forward 100 ms (])" aria-label="Forward 100 milliseconds">+100 ms</button>
+          </span>
+          <span class="seg">
+            <button id="back1s" title="Back 1 second" aria-label="Back 1 second">−1 s</button>
+            <button id="fwd1s" title="Forward 1 second" aria-label="Forward 1 second">+1 s</button>
+          </span>
+          <button id="playBtn" title="Play or pause (space)">Play</button>
+          <button id="auditionBtn" type="button" title="Loop audio clip with 2 s pre-roll (L)" aria-pressed="false">Audition clip (L)</button>
+          <button id="soundBtn" type="button" title="Toggle sound mute (U)" aria-pressed="true">Sound: on (U)</button>
+          <button id="previewMuteBtn" type="button" title="Simulate mute inside mark span (T)" aria-pressed="false">Preview mute (T)</button>
+        </div>
+        <form id="goForm" class="go">
+          <label for="goTo">Go to</label>
+          <input id="goTo" placeholder="hh:mm:ss.mmm or #frame" autocomplete="off" spellcheck="false" />
+        </form>
+        <div class="shortcuts">
+          <h3>Keyboard shortcuts</h3>
+          <dl>
+            <div><dt><kbd>J</kbd><kbd>K</kbd></dt><dd>Next or previous mark</dd></div>
+            <div><dt><kbd>A</kbd></dt><dd>Accept and advance</dd></div>
+            <div><dt><kbd>X</kbd></dt><dd>Reject and advance</dd></div>
+            <div><dt><kbd>L</kbd></dt><dd>Loop 2 s pre-roll clip</dd></div>
+            <div><dt><kbd>T</kbd></dt><dd>Toggle simulated mute preview</dd></div>
+            <div><dt><kbd>U</kbd></dt><dd>Toggle audio sound</dd></div>
+            <div><dt><kbd>,</kbd><kbd>.</kbd></dt><dd>Previous or next frame</dd></div>
+            <div><dt><kbd>[</kbd><kbd>]</kbd></dt><dd>Back or forward 100 ms</dd></div>
+            <div><dt><kbd>Shift+[</kbd><kbd>Shift+]</kbd></dt><dd>Nudge end time by 100 ms</dd></div>
+            <div><dt><kbd>I</kbd><kbd>O</kbd></dt><dd>First or last affected frame</dd></div>
+            <div><dt><kbd>1</kbd>–<kbd>9</kbd></dt><dd>Category</dd></div>
+            <div><dt><kbd>S</kbd></dt><dd>Next severity</dd></div>
+            <div><dt><kbd>Space</kbd></dt><dd>Play or pause</dd></div>
+            <div><dt><kbd>Enter</kbd></dt><dd>Propose</dd></div>
+          </dl>
+        </div>
+      </div>
+
+
+
+    </section>
+
+    <section class="editor panel" data-section="editor" aria-labelledby="editorTitle">
+      <h2 id="editorTitle">Mark <span id="markTitle" class="mono"></span></h2>
+
+      <div id="cueContext" class="cue-context" hidden>
+        <div id="cueContextMeta" class="sub-meta"></div>
+        <p id="cueContextText" class="cue-context-text"></p>
+      </div>
+
+      <div class="section">
+        <h3>Start and end</h3>
+        <div class="bounds">
+          <span id="inMs" class="mono value">–</span>
+          <button id="setIn">Set start (I)</button>
+          <span id="outMs" class="mono value">–</span>
+          <button id="setOut">Set end (O)</button>
+          <div id="typedBounds" class="typed" hidden>
+            <label id="startLabel">Start <input id="startEdit" inputmode="decimal" placeholder="mm:ss.mmm" autocomplete="off" /></label>
+            <label id="endLabel">End <input id="endEdit" inputmode="decimal" placeholder="mm:ss.mmm" autocomplete="off" /></label>
+          </div>
+        </div>
+        <div id="edgeFinderArea" class="edge-finder" hidden>
+          <div class="edge-finder-bar">
+            <button id="findEdgesBtn" type="button" class="small">Find the scene</button>
+            <button id="cancelEdgesBtn" type="button" class="small ghost" hidden>Cancel</button>
+          </div>
+          <div id="edgeConfirmBox" class="edge-confirm" role="alertdialog" aria-labelledby="edgeConfirmText" hidden>
+            <p id="edgeConfirmText"></p>
+            <div class="edge-confirm-actions">
+              <button id="edgeConfirmSend" type="button" class="small primary">Send stills</button>
+              <button id="edgeConfirmCancel" type="button" class="small ghost">Cancel</button>
+            </div>
+          </div>
+          <p id="edgeStatus" class="status" role="status" aria-live="polite"></p>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3>What it is</h3>
+        <div class="fields">
+          <label class="wide">Category <select id="category"></select></label>
+          <label class="wide">Household label (optional) <input id="subcategory" placeholder="household:jump-scare" autocomplete="off" /></label>
+          <label>Severity <select id="severity">
+            <option value="0">0, none</option><option value="1">1, mild</option>
+            <option value="2" selected>2, strong</option><option value="3">3, extreme</option></select></label>
+          <label>Action <select id="action">
+            <option value="skip" selected>skip</option><option value="cut">cut</option>
+            <option value="mute">mute</option><option value="mark">mark only</option></select></label>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3>Decide</h3>
+        <div class="actions">
+          <button id="proposeBtn">Propose (Enter)</button>
+          <button id="acceptBtn" class="accept primary">Accept (A)</button>
+          <button id="rejectBtn" class="quiet-danger">Reject (X)</button>
+        </div>
+        <p id="editStatus" class="status" aria-live="polite"></p>
+      </div>
+
+      <div id="publishSection" class="section publish-section">
+        <h3>Publish</h3>
+        <button id="publishBtn" class="publish">Publish accepted marks</button>
+      </div>
+    </section>
+
+    <section class="tool-section" data-section="subtitles" aria-labelledby="subHead" hidden>
+      <h2 id="subHead">Scan subtitles for bad language <span id="subSummaryCount" class="count"></span></h2>
+      <p class="hint" data-needs-title>Choose a title above to scan its subtitles.</p>
+      <div id="subPanel" class="panel" hidden>
+        <div class="sub-body">
+          <div class="sub-controls">
+            <label class="wide">Subtitle track <select id="subTrack"><option value="">No text subtitle tracks</option></select></label>
+            <label>Minimum severity <select id="subSeverity">
+              <option value="2" selected>2, strong+</option>
+              <option value="1">1, mild+</option>
+              <option value="3">3, extreme</option>
+            </select></label>
+            <label>Action <select id="subAction">
+              <option value="skip" selected>skip</option>
+              <option value="mute">mute</option>
+            </select></label>
+            <label>Pad <select id="subPad">
+              <option value="150" selected>150 ms</option>
+              <option value="0">0 ms</option>
+              <option value="300">300 ms</option>
+            </select></label>
+          </div>
+          <div class="sub-bar">
+            <button id="subScanBtn" type="button">Scan track</button>
+            <label class="file-btn">Load .srt / .vtt<input id="subFile" type="file" accept=".srt,.vtt,text/vtt,application/x-subrip,text/plain" class="sr-only" /></label>
+          </div>
+          <p id="subStatus" class="status" aria-live="polite"></p>
+          <div id="subResults" class="sub-results" hidden>
+            <div class="sub-toolbar">
+              <div class="sub-pick-actions">
+                <button id="subSelectNew" type="button" class="small ghost">Select new</button>
+                <button id="subSelectNone" type="button" class="small ghost">Clear</button>
+              </div>
+              <button id="subAddBtn" type="button" class="primary small">Add proposed marks</button>
+            </div>
+            <ol id="subList" class="sub-list"></ol>
+            <p class="hint">Subtitle text is shown for review only and is never stored in marks or snapshots. Matches marked Check context are left unchecked until you review them.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="tool-section" data-section="files" aria-labelledby="filesHead" hidden>
+      <h2 id="filesHead">Import or export filter files</h2>
+      <p class="hint" data-needs-title>Choose a title above to import or export its .mcf or .edl file.</p>
+      <div id="interopPanel" class="panel" hidden>
+        <div class="sub-body">
+          <div class="sub-bar">
+            <label class="file-btn">Import .mcf / .edl<input id="importFile" type="file" accept=".mcf,.edl,.vtt,text/plain,text/vtt" class="sr-only" /></label>
+            <button id="exportMcfBtn" type="button">Export .mcf</button>
+            <button id="exportEdlBtn" type="button">Export .edl</button>
+          </div>
+          <label class="import-origin">Source of imported filter file
+            <select id="importOrigin">
+              <option value="external" selected>Downloaded from another site / external source (local use only, blocked from Hub)</option>
+              <option value="self">I created this file myself (eligible for CC0 Hub sharing)</option>
+            </select>
+          </label>
+          <p id="interopStatus" class="status" aria-live="polite"></p>
+          <div id="importResults" class="sub-results" hidden>
+            <div class="sub-toolbar">
+              <div class="sub-pick-actions">
+                <button id="importSelectNew" type="button" class="small ghost">Select new</button>
+                <button id="importSelectNone" type="button" class="small ghost">Clear</button>
+              </div>
+              <button id="importAddBtn" type="button" class="primary small">Add imported marks</button>
+            </div>
+            <ol id="importList" class="sub-list"></ol>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="tool-section" data-section="community" aria-labelledby="communityHead" hidden>
+      <h2 id="communityHead">Community segments and sharing</h2>
+      <p id="communityNote" class="hint"></p>
+      <div id="sharePanel" class="panel share-panel" hidden>
+        <h3>Share accepted marks</h3>
+        <p id="hubExcludedNote" class="hint" hidden></p>
+        <label id="hubCc0Wrap" class="cc0-check" hidden>
+          <input type="checkbox" id="hubCc0Confirm" />
+          <span>I created these marks myself (or derived them from my own copy) and permanently dedicate them to the public domain under CC0-1.0.</span>
+        </label>
+        <label id="hubLinkTitleWrap" class="cc0-check" hidden>
+          <input type="checkbox" id="hubLinkTitle" />
+          <span>Also link this copy's public TMDB or IMDb ID on the Hub under my contributor key ID so other households with a different rip can find these marks (my key ID is public in Hub dumps).</span>
+        </label>
+        <button id="shareHubBtn" class="small">Share accepted marks to hub</button>
+        <p id="hubShareInfo" class="hint mono"></p>
+        <p id="hubShareStatus" class="status" role="status" aria-live="polite"></p>
+      </div>
+      <div id="hubFeedbackPanel" class="panel" hidden>
+        <div class="sub-body">
+          <p class="hint">These approved Hub segments match this copy. Votes are signed with your Hub key.</p>
+          <p id="hubSegmentsStatus" class="status" role="status"></p>
+          <ol id="hubSegmentsList" class="sub-list"></ol>
+          <div id="hubCandidatesSection" class="sub-results">
+            <h3>Other copies of this movie on the Hub</h3>
+            <p class="hint">Jellyfin checks this movie against a local copy of the Hub catalog, so your movie title is never sent to the Hub.</p>
+            <p id="hubCandidatesStatus" class="status" role="status"></p>
+            <ol id="hubCandidatesList" class="sub-list"></ol>
+            <div id="hubPublishTitleBox" class="hub-publish-title" hidden>
+              <p class="hint">Linking sends this copy's file hash, runtime, public TMDB or IMDb ID, and your Hub contributor key ID so other households can find these marks. Your contributor key ID is visible in public Hub dumps.</p>
+              <button id="hubPublishTitleBtn" type="button" class="small">Link TMDB/IMDb ID on Hub</button>
+              <p id="hubPublishTitleStatus" class="status" role="status"></p>
+            </div>
+          </div>
+          <div class="sub-results">
+            <h3>Match timing across copies</h3>
+            <p class="hint">Click Auto-align on a Hub copy above to match timing from this copy's subtitle track without uploading a second file, or upload reference subtitles in the same language to compare locally. Neither subtitle file leaves Jellyfin.</p>
+            <label>Subtitle track on this copy <select id="hubLocalTrack"></select></label>
+            <label>Subtitles from the reference copy (.srt or .vtt, up to 2 MiB)
+              <input id="hubReferenceFile" type="file" accept=".srt,.vtt,text/vtt,application/x-subrip" disabled />
+            </label>
+            <p id="hubPreviewStatus" class="status" role="status"></p>
+            <label>Reference copy fingerprint
+              <input id="hubTargetFingerprint" type="text" placeholder="osh:0123456789abcdef" maxlength="20" autocomplete="off" spellcheck="false" />
+            </label>
+            <p class="hint">Submitting shares both fingerprints, runtimes, and the measured timing map under your Hub key. Check that the fingerprint belongs to the copy you aligned against.</p>
+            <button id="hubSubmitCalibration" type="button" disabled>Submit calibration to Hub</button>
+            <p id="hubCalibrationStatus" class="status" role="status"></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="tool-section" data-section="settings" aria-labelledby="settingsHead" hidden>
+      <h2 id="settingsHead">Settings</h2>
+      <p id="settingsNote" class="hint" hidden>Only a household administrator can change these settings.</p>
+      <div id="edgeSettingsPanel" class="panel" hidden>
+        <h3>Scene finder</h3>
+        <div class="edge-settings">
+          <label class="edge-check"><input type="checkbox" id="edgeEnabled" /> Use a picture model</label>
+          <p class="hint">When turned off, the scene finder uses local camera cuts only.</p>
+          <label>Model address
+            <input id="edgeAddress" type="url" autocomplete="off" spellcheck="false" />
+          </label>
+          <p class="hint">The web address of an OpenAI-compatible model server, usually ending in /v1. For Ollama on another computer, use that computer's network address and port 11434. If Jellyfin runs in a container, "localhost" means the container itself.</p>
+          <label>Model name
+            <input id="edgeModel" type="text" autocomplete="off" spellcheck="false" />
+          </label>
+          <p class="hint">The exact name your model server lists. It must be a model that can look at pictures.</p>
+          <label>API key (optional)
+            <input id="edgeApiKey" type="password" placeholder="Leave blank to keep current key" autocomplete="new-password" spellcheck="false" />
+          </label>
+          <p id="edgeKeyHint" class="hint">Stored in an owner-only file on the server and never shown again.</p>
+          <label id="edgeClearKeyWrap" class="edge-check" hidden><input type="checkbox" id="edgeClearKey" /> Remove saved key</label>
+          <label>Outside addresses
+            <select id="edgeOutsideRule">
+              <option value="never">Never (at home only)</option>
+              <option value="ask">Ask each time</option>
+              <option value="always">Always allow</option>
+            </select>
+          </label>
+          <p class="hint">Controls whether movie stills may leave your home network when the address resolves outside.</p>
+          <button id="edgeSettingsSaveBtn" type="button" class="small primary">Save settings</button>
+          <p id="edgeSettingsStatus" class="status" role="status" aria-live="polite"></p>
+        </div>
+      </div>
+      <div id="testPanel" class="panel" hidden>
+        <h3>Test playback</h3>
+        <p>Only measured layouts can play. Test filtering may have sound or picture seams.</p>
+        <label id="testControl" hidden><input type="checkbox" id="testPlayback" /> Allow test playback</label>
+        <p id="testStatus" role="status"></p><ul id="testReports"></ul>
+      </div>
+    </section>
+  </div>
+  <script type="module" src="assets/tools.js"></script>
+</body>
+</html>

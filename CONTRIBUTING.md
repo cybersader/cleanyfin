@@ -63,7 +63,7 @@ sh scripts/check.sh
 ## Key engineering conventions
 
 - **Metadata-only rule (R01):** Never add fields, endpoints, or uploads that transmit copyrighted video frames, audio clips, screenshots, or subtitle files to a Hub. Subtitle alignment runs locally. Signed calibrations share release fingerprints, durations and timing metadata, including v1 offsets or v2 affine and piecewise intervals. Never send subtitle text. The [provisional local audio preview (R16)](docs/src/content/docs/project/decisions.md) does not authorize broader audio decoding.
-- **No external runtime CDN dependencies in UIs:** Both the plugin's built-in `/cleanyfin` and `/cleanyfin/review` pages and the Go Hub's embedded Web UI (`server/web/`) ship zero external scripts, fonts, or stylesheets so they work cleanly on isolated LANs under strict Content Security Policies.
+- **No external runtime CDN dependencies in UIs:** Both the plugin's built-in `/cleanyfin`, `/cleanyfin/review`, `/cleanyfin/profiles` and `/cleanyfin/tools` pages and the Go Hub's embedded Web UI (`server/web/`) ship zero external scripts, fonts, or stylesheets so they work cleanly on isolated LANs under strict Content Security Policies.
 - **Zero-trust client boundaries:** Plugin Hub writes require a real signed-in Jellyfin user (API keys are refused with `403 NotAPerson`), and multi-URL `ApiBaseUrl` configurations send writes strictly to the primary Hub URL while failing over read lookups across configured mirrors.
 - **Data licensing:** Only contribute sample data or community segment datasets that can be dedicated to the public domain under [`DATA-LICENSE`](DATA-LICENSE) (`CC0-1.0`).
 

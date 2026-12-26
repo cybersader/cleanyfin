@@ -70,7 +70,7 @@ When **In-player Web OSD marking** is enabled in Cleanyfin plugin settings (on b
 2. **Per-user 3-minute TV-to-phone handoff (`GET` / `DELETE /Cleanyfin/marking/handoff`):**
    - When `mode` is `"both"` or `"handoff"`, Cleanyfin stores an ephemeral 3-minute intent keyed strictly to that user ID.
    - `GET /Cleanyfin/marking/handoff` re-checks item visibility before returning the title.
-   - Opening `/cleanyfin` or `/cleanyfin/review` on your phone within 3 minutes shows a nonblocking banner (**Edit "&lt;Title&gt;" at mm:ss?**) with **Open editor** and **Not now**. Accepting opens the Review editor with 4 seconds of pre-roll and never discards unsaved edits.
+   - Opening `/cleanyfin` or `/cleanyfin/review` on your phone within 3 minutes shows a nonblocking banner that offers to open that moment, with **Not now** beside it. Accepting opens that scene on the review page, ready to trim. Trims on a scene that was already open are kept in that browser tab.
 
 ## Advanced Integrations: Home Assistant
 

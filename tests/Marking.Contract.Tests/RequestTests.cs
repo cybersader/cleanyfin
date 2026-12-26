@@ -36,6 +36,9 @@ public class RequestTests
         Assert.Equal(3, MarkingRequests.ParseRevision(B("""{"rev":3}""")).Value!.Rev);
         Assert.Equal(MarkingRefusal.UnknownField, MarkingRequests.ParseRevision(B("""{"rev":3,"actor":"x"}""")).Reason);
         Assert.Equal(MarkingRefusal.InvalidValue, MarkingRequests.ParseRevision(B("""{"rev":0}""")).Reason);
+        Assert.Equal(MarkingRefusal.UnknownField, MarkingRequests.ParseRevision(B("""{"rev":3,"replaces":"m:old"}""")).Reason);
+        Assert.Equal("m:old", MarkingRequests.ParseAccept(B("""{"rev":3,"replaces":"m:old"}""")).Value!.Replaces);
+        Assert.Null(MarkingRequests.ParseAccept(B("""{"rev":3}""")).Value!.Replaces);
         var draft = MarkingRequests.ParseDraft(B("""{"captureRef":"cap:1"}""")).Value!;
         Assert.Equal(("cap:1", (MarkEdit?)null), (draft.CaptureRef, draft.Exact));
         var placed = MarkingRequests.ParseDraft(B("""{"captureRef":"cap:1","exact":{"startMs":1,"endMs":2,"category":"gore","severity":1,"action":"cut"}}""")).Value!;
@@ -44,6 +47,24 @@ public class RequestTests
         Assert.Null(MarkingRequests.ParsePublish(B("{}")).Value!.ExpiresAt);
         Assert.Equal(MarkingRefusal.InvalidTimestamp, MarkingRequests.ParsePublish(B("""{"expiresAt":"tomorrow"}""")).Reason);
         Assert.Equal(MarkingRefusal.UnknownField, MarkingRequests.ParsePublish(B("""{"snapshotRev":"mine"}""")).Reason);
+    }
+
+    [Fact]
+    public void WhatTheCallerSawIsOptionalAndClosed()
+    {
+        const string edit = """{"rev":2,"startMs":1,"endMs":2,"category":"gore","severity":2,"action":"skip"%}""";
+        Assert.Null(MarkingRequests.ParseEdit(B(edit.Replace("%", ""))).Value!.ExpectedState);
+        Assert.Equal("rejected", MarkingRequests.ParseEdit(B(edit.Replace("%", ",\"expectedState\":\"rejected\""))).Value!.ExpectedState);
+        Assert.Equal(MarkingRefusal.InvalidValue, MarkingRequests.ParseEdit(B(edit.Replace("%", ",\"expectedState\":\"gone\""))).Reason);
+
+        Assert.Null(MarkingRequests.ParseDraft(B("""{"captureRef":"cap:1"}""")).Value!.Seen);
+        var none = MarkingRequests.ParseDraft(B("""{"captureRef":"cap:1","knownMarks":[]}""")).Value!.Seen!;
+        Assert.True(none.BindingRev is null && none.Marks is { Length: 0 });
+        var seen = MarkingRequests.ParseDraft(B("""{"captureRef":"cap:1","expectedBindingRev":"bind:1","knownMarks":[{"ref":"mark:1","rev":2,"state":"withdrawn"}]}""")).Value!.Seen!;
+        Assert.Equal("bind:1", seen.BindingRev);
+        Assert.Equal(new MarkSeen("mark:1", 2, "withdrawn"), Assert.Single(seen.Marks!.Value));
+        Assert.Equal(MarkingRefusal.MissingField, MarkingRequests.ParseDraft(B("""{"captureRef":"cap:1","knownMarks":[{"ref":"mark:1","rev":2}]}""")).Reason);
+        Assert.Equal(MarkingRefusal.InvalidValue, MarkingRequests.ParseDraft(B("""{"captureRef":"cap:1","knownMarks":"none"}""")).Reason);
     }
 
     [Fact]

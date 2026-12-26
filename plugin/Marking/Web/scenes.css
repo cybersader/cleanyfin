@@ -1,0 +1,189 @@
+/*
+ * The review page: movies, the scenes of one movie, and one scene. Colours and type come from marking.css.
+ * On a phone each screen fills the display, with its main action at the bottom under the thumb. From 900 px the scene
+ * list becomes a column beside the open scene; the parts are the same.
+ */
+
+.scenes { padding: 0; min-height: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+.scenes h1 { font-size: 16px; }
+.scenes h2 { font-size: 20px; font-weight: 650; line-height: 1.25; text-wrap: balance; }
+.scenes h2:focus, .scenes h2:focus-visible { outline: none; }
+.scenes h3 { font-size: 18px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--text); line-height: 1.35; font-variant-numeric: tabular-nums; }
+.scenes svg { display: block; width: 18px; height: 18px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.scenes button { border: 0; border-radius: 10px; min-height: 46px; padding: 0 12px; }
+.scenes button.light { --btn-bg: var(--text); --btn-fg: var(--bg); --btn-bg-hover: #fff; }
+.scenes button:disabled { background: var(--surface-2) !important; }
+.scenes .bar { flex: none; margin: 0; padding: 12px 16px; border-bottom: 0; }
+.scenes .account { display: inline-flex; align-items: center; gap: 4px; min-width: 0; font-size: 14px; color: var(--text-2); }
+.scenes .account button { min-height: 40px; font-weight: 500; }
+.scenes #who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 10rem; }
+.scenes .handoff { flex: none; margin: 0 16px 8px; border-left: 0; border-radius: 10px; padding: 12px; }
+.scenes .handoff-title { flex: 1 1 200px; font-weight: 500; }
+.scenes .handoff-actions button { min-height: 44px; }
+.scenes .login { width: min(100% - 32px, 24rem); }
+
+/* The page header leaves the screen while a phone shows one movie or one scene; its own back row takes over. */
+.scenes[data-view="list"] .bar, .scenes[data-view="scene"] .bar { display: none; }
+
+#app { flex: 1 1 auto; min-height: 0; display: flex; }
+.screen { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--surface-3) transparent; }
+.pad { padding: 4px 16px 24px; }
+.sub { margin-top: 4px; color: var(--text-2); font-size: 15px; text-wrap: pretty; }
+.message { align-items: flex-start; gap: 10px; padding: 24px 16px; }
+.message p { color: var(--text-2); max-width: 46ch; }
+
+.top { flex: none; display: flex; align-items: center; gap: 6px; min-height: 56px; padding: 6px 14px 4px 8px; padding-top: max(6px, env(safe-area-inset-top)); }
+.scenes .icon-btn { width: 44px; min-height: 44px; padding: 0; color: var(--text-2); background: none; flex: none; }
+.icon-btn svg { width: 20px; height: 20px; }
+@media (hover: hover) { .scenes .icon-btn:hover { background: var(--surface-2); } }
+.scenes .top-title { flex: 1; min-width: 0; font-size: 16px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------------- rows ---------------- */
+
+.rows { list-style: none; margin: 14px 0 0; padding: 0; }
+.rows:empty { display: none; }
+.rows li { display: flex; align-items: center; border-bottom: 1px solid var(--hairline); }
+.scenes .row {
+  flex: 1 1 auto; min-width: 0; justify-content: flex-start; gap: 12px; min-height: 66px; padding: 13px 0; text-align: left;
+  font-weight: 400; background: none; border-radius: 0;
+}
+.row-main { flex: 1 1 auto; min-width: 0; }
+.row strong { display: block; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; line-height: 1.35; }
+.row em { display: block; font-style: normal; font-size: 14px; color: var(--text-2); line-height: 1.4; }
+.row em:empty { display: none; }
+.row-state { flex: none; display: flex; align-items: center; gap: 5px; font-size: 13.5px; color: var(--text-2); }
+.row-state .tick { width: 16px; height: 16px; display: none; }
+.row[data-state="approved"] .row-state, .row[data-state="on"] .row-state { color: var(--ok); }
+.row[data-state="approved"] .tick, .row[data-state="on"] .tick { display: block; }
+.row[data-state="unused"] strong, .row[data-state="unused"] .row-state { color: var(--text-3); }
+.row .chev { color: var(--text-3); }
+@media (hover: hover) { .scenes .row:hover { background: var(--surface-1); } }
+.scenes .row:focus-visible { outline-offset: -2px; border-radius: 6px; }
+.scenes .row-undo { flex: none; min-height: 44px; margin-left: 8px; font-size: 14px; background: none; color: var(--accent-text); }
+
+/* ---------------- bottom bar ---------------- */
+
+.foot {
+  flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+  padding: 12px 16px; padding-bottom: max(16px, env(safe-area-inset-bottom));
+  background: var(--surface-1); border-top: 1px solid var(--hairline);
+}
+.wide { width: 100%; }
+.decide { flex: 1 1 100%; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; }
+.decide[data-only="1"] { grid-template-columns: minmax(0, 1fr); }
+.said { flex: 1 1 0; min-width: 0; font-size: 14px; line-height: 1.45; color: var(--text-2); }
+.said:empty { display: none; }
+.said[data-tone="good"] { color: var(--ok-text); }
+.said[data-tone="bad"], .said.bad { color: var(--danger-text); }
+.scenes .undo { flex: none; min-height: 44px; margin: -6px 0; padding: 0 10px; background: none; color: var(--accent-text); }
+
+/* ---------------- one scene ---------------- */
+
+.scenes .player { flex: none; border: 0; border-radius: 0; line-height: 0; }
+.scenes .player video { width: 100%; height: auto; max-height: 42dvh; aspect-ratio: 16 / 9; object-fit: contain; }
+.scenes .play { position: absolute; inset: 0; width: 100%; min-height: 0; padding: 0; background: none; border-radius: 0; }
+@media (hover: hover) { .scenes .play:hover { background: none; } }
+.play .disc { display: grid; place-items: center; width: 54px; height: 54px; border-radius: 50%; background: rgb(16 15 13 / 0.72); color: #fff; transition: opacity 160ms ease; }
+.play svg { width: 22px; height: 22px; }
+.play .i-play { fill: currentColor; stroke: none; }
+.play .i-pause, .play[data-playing="1"] .i-play { display: none; }
+.play[data-playing="1"] .i-pause { display: block; }
+.play[data-playing="1"] .disc { opacity: 0; }
+.play[data-playing="1"]:focus-visible .disc { opacity: 1; }
+@media (hover: hover) { .play[data-playing="1"]:hover .disc { opacity: 1; } }
+.scenes .play:focus-visible { outline-offset: -3px; }
+.player[data-loading="1"] .disc { animation: breathe 1.4s ease-in-out infinite; }
+@keyframes breathe { 50% { opacity: 0.4; } }
+.scenes .now { position: absolute; right: 10px; bottom: 8px; padding: 2px 7px; border-radius: 6px; font-size: 13px; line-height: 1.4; font-variant-numeric: tabular-nums; color: var(--text); background: rgb(16 15 13 / 0.72); pointer-events: none; }
+.now:empty { display: none; }
+.no-video { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 16px 24px; background: var(--surface-1); text-align: center; line-height: 1.45; font-size: 14.5px; }
+.no-video p { max-width: 44ch; text-wrap: balance; }
+
+.work { display: flex; flex-direction: column; gap: 14px; padding: 14px 16px 20px; }
+.work > * { flex: none; }
+/* The strip runs to 8 px from the screen's edges. The handles rest further in than that (fitView keeps room beside them),
+   so taking hold of one never starts a phone's edge-swipe for Back. */
+.trim-area { margin: 0 -8px; }
+.trim { position: relative; height: 84px; border-radius: 10px; background: var(--surface-2); touch-action: none; user-select: none; -webkit-user-select: none; cursor: pointer; }
+.off { position: absolute; top: 0; bottom: 0; background: var(--bg); opacity: 0.7; pointer-events: none; }
+.off.start { left: 0; border-radius: 10px 0 0 10px; }
+.off.end { right: 0; border-radius: 0 10px 10px 0; }
+.cut { position: absolute; top: 18px; bottom: 18px; width: 1px; background: var(--control-border); }
+.sel { position: absolute; top: 0; bottom: 0; border: solid var(--accent); border-width: 3px 0; background: rgb(217 178 106 / 0.2); pointer-events: none; }
+.playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); opacity: 0.9; pointer-events: none; }
+.press { position: absolute; top: -5px; bottom: -5px; width: 0; margin-left: -1px; border-left: 2px dashed #fff; opacity: 0.85; pointer-events: none; }
+.handle { position: absolute; top: 0; bottom: 0; width: 18px; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); cursor: ew-resize; }
+.handle::after { content: ""; width: 2px; height: 24px; border-radius: 2px; background: currentColor; }
+/* The 44 px touch area. --in is how far it may reach into the selection, so two close handles never overlap. */
+.handle::before { content: ""; position: absolute; top: -6px; bottom: -6px; width: 44px; }
+.handle.start { border-radius: 10px 0 0 10px; transform: translateX(-100%); }
+.handle.start::before { right: calc(var(--in, 13px) * -1); }
+.handle.end { border-radius: 0 10px 10px 0; }
+.handle.end::before { left: calc(var(--in, 13px) * -1); }
+.handle:focus-visible { outline-offset: 3px; }
+.trim[data-settle="1"] :is(.cut, .sel, .handle, .press, .playhead) { transition: left 180ms ease-out, width 180ms ease-out; }
+.trim[data-locked="1"] .handle { background: var(--control-border); cursor: default; }
+.ends { display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; margin-top: 9px; padding: 0 8px; font-size: 12.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.ends span:last-child { text-align: right; }
+
+.say p { font-size: 14px; color: var(--text-2); font-variant-numeric: tabular-nums; text-wrap: pretty; }
+.say .hint { margin-top: 8px; }
+.nudge { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 14px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.nudge span { flex: 1 1 auto; }
+.scenes .nudge button { min-height: 44px; padding: 0 12px; gap: 4px; font-size: 14px; font-weight: 550; }
+.nudge svg { width: 14px; height: 14px; color: var(--text-2); }
+.help { display: flex; flex-direction: column; gap: 10px; }
+.two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.two button { white-space: nowrap; }
+.consent { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 10px; background: var(--accent-tint); font-size: 14.5px; }
+.consent p { overflow-wrap: anywhere; }
+.choices { display: flex; flex-direction: column; gap: 15px; }
+.lab { margin: 0 0 8px; font-size: 14px; color: var(--text-2); }
+.chips { display: flex; flex-wrap: wrap; gap: 7px; }
+.scenes .chips button { min-height: 44px; padding: 0 14px; border-radius: 22px; font-weight: 550; --btn-fg: var(--text-2); }
+.scenes .chips button[aria-pressed="true"] { --btn-bg: var(--text); --btn-fg: var(--bg); --btn-bg-hover: #fff; }
+.scenes .chips button:disabled[aria-pressed="true"] { background: var(--surface-3) !important; color: var(--text) !important; }
+#whatError { margin-top: 8px; }
+
+/* While a finger drags a handle, everything but the video, the strip and the times fades. Opacity only: nothing may move
+   under the thumb. */
+@media (max-width: 899.98px) {
+  .scenes :is(.top, .handoff, .nudge, .hint, .help, .choices, .foot, .play) { transition: opacity 140ms ease; }
+  .scenes[data-dragging="1"] :is(.top, .handoff, .nudge, .hint, .help, .choices, .foot) { opacity: 0.12; pointer-events: none; }
+  .scenes[data-dragging="1"] .play { opacity: 0; }
+}
+
+/* A phone on its side has little height: the picture shrinks and the rest scrolls. */
+@media (max-height: 520px) and (max-width: 899.98px) { .scenes .player video { max-height: 45dvh; } }
+
+/* ---------------- from 900 px: the list stays beside the scene ---------------- */
+
+@media (min-width: 900px) {
+  .scenes[data-view] .bar { display: flex; border-bottom: 1px solid var(--hairline); }
+  .scenes[data-view="movies"] .pad, .scenes .message { width: min(100%, 680px); margin: 0 auto; padding-top: 28px; }
+  .scenes #listView { flex: 0 0 312px; border-right: 1px solid var(--hairline); }
+  .scenes #sceneBack { display: none; }
+  .scenes #sceneView .top { padding-left: 24px; min-height: 52px; }
+  .scenes #idleView { margin: 0; padding: 28px 24px; }
+  .scenes .row { padding-left: 8px; padding-right: 4px; }
+  .scenes #listView .rows { margin-inline: -8px; }
+  .scenes .row[aria-current="true"] { background: var(--surface-2); border-radius: 8px; }
+  .scenes .player { margin: 0 24px; border-radius: 10px; }
+  .scenes .player video { max-height: min(44dvh, 620px); }
+  .scenes .play { border-radius: 10px; }
+  .work { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto auto 1fr; gap: 18px 32px; align-content: start; padding: 16px 24px 24px; }
+  .trim-area { grid-column: 1 / -1; margin: 0; }
+  .trim { height: 64px; }
+  .choices { grid-row: 2 / span 2; grid-column: 2; }
+  .scenes #sceneView .foot { padding: 12px 24px; justify-content: flex-end; }
+  .decide { flex: 0 1 420px; margin-left: auto; }
+  .scenes[data-view="scene"][data-gold="scene"] #turnOn, .scenes[data-gold="list"] #approveBtn { --btn-bg: var(--surface-2); --btn-fg: var(--text); --btn-bg-hover: var(--surface-3); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trim[data-settle="1"] :is(.cut, .sel, .handle, .press, .playhead) { transition: none; }
+  .player[data-loading="1"] .disc { animation: none; }
+  .play .disc { transition: none; }
+  .scenes :is(.top, .handoff, .nudge, .hint, .help, .choices, .foot, .play) { transition: none; }
+}

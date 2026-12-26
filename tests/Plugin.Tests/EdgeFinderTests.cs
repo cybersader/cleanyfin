@@ -744,6 +744,48 @@ public sealed class EdgeFinderTests
         }
     }
 
+    /// <summary>The trimmer snaps to cuts, so the answer must not pass off the search edge or a 5-second piece as one.</summary>
+    [Fact]
+    public async Task ShotsSayWhichOfThemBeginOnACameraCut()
+    {
+        var dir = NewTempDir();
+        await using var server = new FakeModelServer();
+        try
+        {
+            server.Handler = _ => FakeModelServer.ChatReply("no");
+            var store = new EdgeFinderSettingsStore(() => dir);
+            var svc = new EdgeFinderService(store, new EdgeFinderAuditLog(() => dir), new FixedDnsResolver(IPAddress.Loopback),
+                new FakeMedia([10_000, 32_000], _ => TinyJpeg));
+
+            async Task<(long Start, bool Cut)[]> Shots(string body)
+            {
+                var ctrl = new MarkingController(FakeAuth.Person(Results.NewUser("reviewer")), edgeFinderSettings: store, edgeFinderService: svc)
+                {
+                    ControllerContext = new ControllerContext { HttpContext = ContextWithJson(body) },
+                    EdgeFinderAccessOverride = (_, u) => (SampleVideo(runtimeMs: 60_000), Gov(u, Roles.Admin, Roles.Reviewer), false),
+                    EdgeFinderFfmpegOverride = () => "ffmpeg",
+                    EdgeFinderSkipFileExistsCheck = true,
+                };
+                var res = await Results.Run(await ctrl.FindEdges(ItemId), ctrl.HttpContext);
+                Assert.Equal(200, res.Status);
+                return [.. JsonDocument.Parse(res.Body).RootElement.GetProperty("shots").EnumerateArray()
+                    .Select(x => (x.GetProperty("startMs").GetInt64(), x.GetProperty("cutStart").GetBoolean()))];
+            }
+
+            Assert.Equal([(0, false), (10_000, true), (32_000, true)], await Shots("""{"atMs":15000}"""));
+
+            store.Save(new EdgeFinderSettingsUpdateRequest(
+                new EdgeFinderPictureJobUpdate(true, $"http://127.0.0.1:{server.Port}/v1", "m", "never", null, false)));
+            var pieces = await Shots("""{"atMs":15000,"category":"nudity"}""");
+            Assert.True(pieces.Length > 3);
+            Assert.Equal([10_000, 32_000], pieces.Where(x => x.Cut).Select(x => x.Start));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
     // ---------------- real FFmpeg tests on synthetic lavfi clip ----------------
 
     [FfmpegFact]

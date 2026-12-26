@@ -22,9 +22,9 @@ public class PhoneAccessTests
     }
 
     [Theory]
-    [InlineData("", "/Cleanyfin/marking/capture", "/Cleanyfin/marking/review", "/Cleanyfin/marking/profiles")]
-    [InlineData("/jellyfin", "/jellyfin/Cleanyfin/marking/capture", "/jellyfin/Cleanyfin/marking/review", "/jellyfin/Cleanyfin/marking/profiles")]
-    public async Task ShortAddressesRedirectAndKeepTheProxyBase(string pathBase, string capture, string review, string profiles)
+    [InlineData("", "/Cleanyfin/marking/capture", "/Cleanyfin/marking/review", "/Cleanyfin/marking/tools", "/Cleanyfin/marking/profiles")]
+    [InlineData("/jellyfin", "/jellyfin/Cleanyfin/marking/capture", "/jellyfin/Cleanyfin/marking/review", "/jellyfin/Cleanyfin/marking/tools", "/jellyfin/Cleanyfin/marking/profiles")]
+    public async Task ShortAddressesRedirectAndKeepTheProxyBase(string pathBase, string capture, string review, string tools, string profiles)
     {
         var c = Controller(pathBase);
         var toCapture = await Results.Run(c.ShortCapture(), c.HttpContext);
@@ -35,6 +35,11 @@ public class PhoneAccessTests
         var toReview = await Results.Run(c.ShortReview(), c.HttpContext);
         Assert.Equal(302, toReview.Status);
         Assert.Equal(review, toReview.Headers.Location.ToString());
+
+        c = Controller(pathBase);
+        var toTools = await Results.Run(c.ShortTools(), c.HttpContext);
+        Assert.Equal(302, toTools.Status);
+        Assert.Equal(tools, toTools.Headers.Location.ToString());
 
         c = Controller(pathBase);
         var toProfiles = await Results.Run(c.ShortProfiles(), c.HttpContext);
@@ -68,6 +73,7 @@ public class PhoneAccessTests
             {
                 ("/cleanyfin", "/Cleanyfin/marking/capture"),
                 ("/cleanyfin/review", "/Cleanyfin/marking/review"),
+                ("/cleanyfin/tools", "/Cleanyfin/marking/tools"),
                 ("/cleanyfin/profiles", "/Cleanyfin/marking/profiles"),
                 ("/Cleanyfin", "/Cleanyfin/marking/capture"),
             })
@@ -96,6 +102,7 @@ public class PhoneAccessTests
     [Theory]
     [InlineData(nameof(MarkingController.ShortCapture), "~/cleanyfin")]
     [InlineData(nameof(MarkingController.ShortReview), "~/cleanyfin/review")]
+    [InlineData(nameof(MarkingController.ShortTools), "~/cleanyfin/tools")]
     [InlineData(nameof(MarkingController.ShortProfiles), "~/cleanyfin/profiles")]
     [InlineData(nameof(MarkingController.Manifest), "manifest.webmanifest")]
     public void ShortAddressesAreRootedAndNeedNoLogin(string action, string template)
@@ -166,13 +173,27 @@ public class PhoneAccessTests
         Assert.Equal(200, rev.Status);
         Assert.Equal("no-store", rev.Headers.CacheControl.ToString());
         Assert.Matches(@"href=""assets/marking\.css\?v=[0-9a-f]{12}""", rev.Body);
-        Assert.Matches(@"src=""assets/review\.js\?v=[0-9a-f]{12}""", rev.Body);
+        Assert.Matches(@"href=""assets/scenes\.css\?v=[0-9a-f]{12}""", rev.Body);
+        Assert.Matches(@"src=""assets/scenes\.js\?v=[0-9a-f]{12}""", rev.Body);
 
         var c3 = Controller();
-        var revJs = await Results.Run(c3.Asset("review.js"), c3.HttpContext);
+        var revJs = await Results.Run(c3.Asset("scenes.js"), c3.HttpContext);
         Assert.Equal(200, revJs.Status);
         Assert.Matches(@"from '\./common\.js\?v=[0-9a-f]{12}';", revJs.Body);
-        Assert.Matches(@"from '\./review-core\.js\?v=[0-9a-f]{12}';", revJs.Body);
+        Assert.Matches(@"from '\./scenes-core\.js\?v=[0-9a-f]{12}';", revJs.Body);
+
+        var t1 = Controller();
+        var tools = await Results.Run(t1.ToolsPage(), t1.HttpContext);
+        Assert.Equal(200, tools.Status);
+        Assert.Equal("no-store", tools.Headers.CacheControl.ToString());
+        Assert.Matches(@"href=""assets/marking\.css\?v=[0-9a-f]{12}""", tools.Body);
+        Assert.Matches(@"src=""assets/tools\.js\?v=[0-9a-f]{12}""", tools.Body);
+
+        var t2 = Controller();
+        var toolsJs = await Results.Run(t2.Asset("tools.js"), t2.HttpContext);
+        Assert.Equal(200, toolsJs.Status);
+        Assert.Matches(@"from '\./common\.js\?v=[0-9a-f]{12}';", toolsJs.Body);
+        Assert.Matches(@"from '\./tools-core\.js\?v=[0-9a-f]{12}';", toolsJs.Body);
 
         var c4 = Controller();
         var capJs = await Results.Run(c4.Asset("capture.js"), c4.HttpContext);
@@ -202,9 +223,10 @@ public class PhoneAccessTests
 
     [Theory]
     [InlineData("capture.html")]
-    [InlineData("review.html")]
+    [InlineData("scenes.html")]
+    [InlineData("tools.html")]
     [InlineData("profiles.html")]
-    public void BothPagesLinkTheManifestAndIcons(string page)
+    public void EveryPageLinkTheManifestAndIcons(string page)
     {
         using var s = typeof(MarkingController).Assembly.GetManifestResourceStream("Cleanyfin.Marking.Web." + page)!;
         var html = new StreamReader(s).ReadToEnd();
@@ -216,6 +238,26 @@ public class PhoneAccessTests
         Assert.Contains("<meta name=\"apple-mobile-web-app-title\" content=\"Cleanyfin\" />", html, StringComparison.Ordinal);
         // The browser chrome matches the manifest and the page background.
         Assert.Contains("<meta name=\"theme-color\" content=\"#100f0d\" />", html, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("capture.html", "capture")]
+    [InlineData("scenes.html", "review")]
+    [InlineData("tools.html", "tools")]
+    [InlineData("profiles.html", "profiles")]
+    public void EveryPageSharesOneNavAndWorksUnderTheStrictPolicy(string page, string current)
+    {
+        using var s = typeof(MarkingController).Assembly.GetManifestResourceStream("Cleanyfin.Marking.Web." + page)!;
+        var html = new StreamReader(s).ReadToEnd();
+        var links = System.Text.RegularExpressions.Regex.Matches(html, @"<a href=""(capture|review|profiles|tools)""( aria-current=""page"")?>(\w+)</a>");
+        Assert.Equal(["capture", "review", "profiles", "tools"], links.Select(m => m.Groups[1].Value));
+        Assert.Equal(["Mark", "Review", "Profiles", "Tools"], links.Select(m => m.Groups[3].Value));
+        Assert.Equal(current, Assert.Single(links, m => m.Groups[2].Success).Groups[1].Value);
+        // The pages' policy blocks inline styles and scripts, and nothing hides behind a fold-out triangle.
+        Assert.DoesNotContain(" style=", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("<style", html, StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"<script(?![^>]*\bsrc=)", html);
+        Assert.DoesNotContain("<details", html, StringComparison.Ordinal);
     }
 
     [Fact]

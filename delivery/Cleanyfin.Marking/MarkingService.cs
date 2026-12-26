@@ -55,10 +55,12 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
     /// A proposed mark whose bounds are only the capture's search window (<c>boundsSource: capture-window</c>). It has no
     /// category, severity or action yet and cannot be accepted until a person sets exact bounds.
     /// </summary>
-    public MarkingResult<Mark> CaptureToDraftMark(string captureRef, string markRef, string bindingRev, string actor) => Run(() =>
+    public MarkingResult<Mark> CaptureToDraftMark(string captureRef, string markRef, string bindingRev, string actor,
+        PressSeen? seen = null) => Run(() =>
     {
         Require(governance.MayMark(actor), MarkingRefusal.NotPermitted);
         var capture = store.FindCapture(captureRef) ?? throw new MarkingRejected(MarkingRefusal.UnknownCapture);
+        RequireAsSeen(captureRef, bindingRev, seen);
         var position = FilteredToSource(capture, plans);
         if (!position.Accepted)
             throw new MarkingRejected(position.Reason!.Value);
@@ -76,14 +78,29 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
     /// A reviewer places exact bounds for a capture directly. This is how an unmapped capture (an unknown filtered plan)
     /// still becomes a mark: by a person, on the source clock.
     /// </summary>
-    public MarkingResult<Mark> PlaceFromCapture(string captureRef, string markRef, string bindingRev, MarkEdit exact, string actor) => Run(() =>
+    public MarkingResult<Mark> PlaceFromCapture(string captureRef, string markRef, string bindingRev, MarkEdit exact, string actor,
+        PressSeen? seen = null) => Run(() =>
     {
         Require(governance.MayMark(actor), MarkingRefusal.NotPermitted);
         var capture = store.FindCapture(captureRef) ?? throw new MarkingRejected(MarkingRefusal.UnknownCapture);
+        RequireAsSeen(captureRef, bindingRev, seen);
         var (category, subcategory) = Classify(exact, previousSubcategory: null);
         return Create(WithDigest(new Mark(markRef, 1, bindingRev, exact.StartMs, exact.EndMs, Mark.ReviewerBounds, category,
             subcategory, exact.Severity, exact.Action, Proposed, new([capture.Ref], "refined", actor, HouseholdLicense), actor, null)));
     });
+
+    /// <summary>
+    /// Two people can decide on the same press at once, or on a file that is replaced meanwhile. The caller's view of both
+    /// is compared here, under the same lock as the write, so only the first decision counts and the other is told.
+    /// </summary>
+    private void RequireAsSeen(string captureRef, string bindingRev, PressSeen? seen)
+    {
+        Require(seen?.BindingRev is null || seen.BindingRev == bindingRev, MarkingRefusal.StaleRevision);
+        if (seen?.Marks is not { } known)
+            return;
+        var now = store.LatestMarks().Where(m => m.Provenance.From.Contains(captureRef)).Select(m => new MarkSeen(m.Ref, m.Rev, m.State));
+        Require(now.ToHashSet().SetEquals(known), MarkingRefusal.StaleRevision);
+    }
 
     /// <summary>
     /// Creates a proposed mark from a human-reviewed subtitle suggestion. Subtitle cues are not frame-qualified, so
@@ -135,11 +152,12 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
     /// Sets exact bounds and classification as a new revision in <c>proposed</c>. Editing an accepted mark therefore
     /// drops it from the next snapshot until that new revision is accepted. Markers may edit only their own proposed marks.
     /// Editing never clears an <c>external-import</c> license or launders a legacy imported mark into a shareable state.
+    /// With <paramref name="expectedState"/>, a mark someone rejected or withdrew in the meantime is not brought back.
     /// </summary>
-    public MarkingResult<Mark> Edit(string markRef, int expectedRev, MarkEdit edit, string actor) => Run(() =>
+    public MarkingResult<Mark> Edit(string markRef, int expectedRev, MarkEdit edit, string actor, string? expectedState = null) => Run(() =>
     {
         var latest = store.FindMark(markRef) ?? throw new MarkingRejected(MarkingRefusal.UnknownMark);
-        Require(latest.Rev == expectedRev, MarkingRefusal.StaleRevision);
+        Require(latest.Rev == expectedRev && (expectedState is null || latest.State == expectedState), MarkingRefusal.StaleRevision);
         Require(governance.MayReview(actor) ||
             (governance.MayMark(actor) && latest.Provenance.By == actor && latest.State == Proposed), MarkingRefusal.NotPermitted);
         var (category, subcategory) = Classify(edit, latest.Subcategory);
@@ -161,8 +179,14 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
     /// <summary>
     /// Accepts exactly <paramref name="markRef"/>@<paramref name="rev"/>. Reviewers only; the same person may mark and
     /// approve unless the household requires a second reviewer (R17). The audit event binds the digest.
+    /// With the item's <paramref name="current"/> binding, accepting a mark on that file also withdraws the one mark it stands
+    /// in for on a file since replaced, which would otherwise block publishing: the one the caller names in
+    /// <paramref name="replaces"/>, or else the press's mark on an old file when it only ever had one. With several there is
+    /// no telling which was meant, so all stay for a person to decide. The old mark goes first, so a failed write leaves the
+    /// new one proposed and the whole step can be repeated.
     /// </summary>
-    public MarkingResult<AuditEvent> Accept(string markRef, int rev, string actor) => Run(() =>
+    public MarkingResult<AuditEvent> Accept(string markRef, int rev, string actor, SourceBinding? current = null,
+        string? replaces = null) => Run(() =>
     {
         var mark = Decide(markRef, rev, actor);
         Require(mark.IsComplete, MarkingRefusal.IncompleteMark);
@@ -170,6 +194,19 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
         Require(mark.ContentSha256 == mark.ComputeContentSha256(), MarkingRefusal.DigestMismatch);
         Require(governance.Approval.SelfApproval || (mark.Provenance.By != actor && mark.EditedBy != actor),
             MarkingRefusal.SecondReviewerRequired);
+        Mark? old = null;
+        if (current is not null && mark.BindingRev == current.BindingRev)
+        {
+            var samePress = store.LatestMarks().Where(m => m.BindingRev != current.BindingRev &&
+                m.Provenance.From.Intersect(mark.Provenance.From).Any()).ToArray();
+            old = replaces is not null ? samePress.FirstOrDefault(m => m.Ref == replaces) : samePress.Length == 1 ? samePress[0] : null;
+            if (old?.State is not (Proposed or Accepted))
+                old = null;
+        }
+        // Someone else already decided on the named mark, or the file changed again.
+        Require(replaces is null || old is not null, MarkingRefusal.StaleRevision);
+        if (old is not null)
+            store.PutMark(old with { State = Withdrawn }, clock.GetUtcNow(), actor);
         return store.PutMark(mark with { State = Accepted }, clock.GetUtcNow(), actor);
     });
 

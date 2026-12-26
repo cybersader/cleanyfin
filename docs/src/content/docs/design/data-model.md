@@ -99,7 +99,7 @@ Translation happens strictly at the playback or export boundary, never by mutati
 | --- | --- | --- |
 | **Jellyfin native Media Segments (`IMediaSegmentProvider` + `MediaSegmentsActionFilter`)** | Ticks (`ms * 10000`), bounded to `[0, runtime]` | Emits eligible `skip` segments as the configured `MediaSegmentType` (default `Commercial`). `MediaSegmentsActionFilter` filters Cleanyfin segments per signed-in viewer profile (`Cache-Control: private, no-store`) without touching other providers. `mute` and `mark` segments are never emitted as skips. |
 | **Live Web & Google TV muting (`GET /Cleanyfin/marking/items/{itemId}/mutes`)** | Integer milliseconds | Returns the signed-in viewer's eligible `mute` spans (`profanity`, `sexual_dialogue`, `crude`, or profile overrides) for live audio muting in Jellyfin Web (`osd.js`) and the experimental Google TV `TvLiveMuteController`. |
-| **MovieContentFilter `.mcf` (1.1.0)** | WebVTT timestamps (`HH:MM:SS.mmm`) | Full category, severity, and `skip`/`mute` action metadata exported from `/cleanyfin/review` and the Hub Web UI. |
+| **MovieContentFilter `.mcf` (1.1.0)** | WebVTT timestamps (`HH:MM:SS.mmm`) | Full category, severity, and `skip`/`mute` action metadata exported from `/cleanyfin/tools` and the Hub Web UI. |
 | **Kodi / mpv `.edl`** | Float seconds (`ms / 1000.0`) | Action `0` (cut/skip) for `skip` segments and action `1` (mute) for `mute` segments; exported on demand without requiring a writable library mount. |
 
 ## Early normalized SQL design sketch (historical reference)

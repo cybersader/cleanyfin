@@ -1279,6 +1279,16 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             DefaultSegmentType,
             LocalSkipActions).Count;
 
+    /// <summary>How many of a published snapshot's annotations the players may silence, by the same limits as when they ask.</summary>
+    internal static int LiveMuteCount(IEnumerable<AcceptedAnnotation> annotations, long? runTimeTicks, IReadOnlySet<string>? categories) =>
+        Accept(
+            Guid.Empty,
+            annotations.Select(a => new ApiSegment { StartMs = a.StartMs, EndMs = a.EndMs, Category = a.Category, Action = a.Action }),
+            runTimeTicks,
+            categories,
+            DefaultSegmentType,
+            LocalMuteActions).Count;
+
     /// <summary>
     /// Required by <see cref="IMediaSegmentProvider"/> from Jellyfin 12.x: discard anything this
     /// provider extracted for the item. Cleans up the per-item segment classification index used for per-viewer filtering.

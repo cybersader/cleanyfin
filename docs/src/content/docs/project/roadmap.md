@@ -36,14 +36,14 @@ Published the Astro + Starlight site under `docs/` to GitHub Pages with Playwrig
 Shipped and CI-tested across both Jellyfin `10.11` (.NET 9) and `12.4` (.NET 10):
 
 - **Go Hub (`server/`):** Single static binary on SQLite WAL with a concurrent read pool, k-anonymity hash-prefix queries (`R08`), moderator approval, verified-voter takedown quorum, rate limits, and health probes.
-- **Jellyfin Plugin (`plugin/` & `delivery/`):** Native `IMediaSegmentProvider` emitting configurable Media Segment types (default `Commercial` for Wholphin and Jellyfin Web), built-in `/cleanyfin` phone capture and `/cleanyfin/review` editor, and in-player Jellyfin Web OSD (`Shift+M` and `Shift+S`).
+- **Jellyfin Plugin (`plugin/` & `delivery/`):** Native `IMediaSegmentProvider` emitting configurable Media Segment types (default `Commercial` for Wholphin and Jellyfin Web), built-in `/cleanyfin` phone capture, `/cleanyfin/review` scene list and trimmer, and `/cleanyfin/tools` editor, and in-player Jellyfin Web OSD (`Shift+M` and `Shift+S`).
 - **Google TV Companion (`tv-companion/`):** `Cleanyfin Quick-Mark` Android TV APK with Quick Connect sign-in, Android Keystore token encryption, focusable Quick-Mark drawer with offline QR phone handoff, and Silent Instant Mark mode.
 
 ---
 
 ## Phase 4 — Crowdsourcing, Cross-Rip Alignment, Interop & Releases (DONE)
 
-- **In-Review Hub voting & sharing:** Reviewers can inspect Hub segments, upvote or downvote with per-user Ed25519 keys, and publish accepted household marks directly from `/cleanyfin/review`.
+- **In-Review Hub voting & sharing:** Reviewers can inspect Hub segments, upvote or downvote with per-user Ed25519 keys, and publish accepted household marks directly from `/cleanyfin/tools`.
 - **Local cross-rip auto-calibration (R04):** `SubtitleAlignment.cs` compares local subtitle cue timestamps inside the Jellyfin server to compute millisecond release offsets and submit signed metadata-only calibrations, paired with opt-in k-anonymous calibration fallback during playback lookup.
 - **Portable exports:** Round-trip **MovieContentFilter `.mcf` (1.1.0)** and **Kodi/mpv `.edl`** export from both the Jellyfin Review UI and the Go Hub Web UI.
 - **Automated distribution:** Tag-driven GitHub Releases (`release.yml`) publish Jellyfin `10.11` and `12.4` plugin ZIPs, update `https://cybersader.github.io/cleanyfin/manifest.json`, push multi-arch `ghcr.io/cybersader/cleanyfin-api` images, build Linux `hubctl` tarballs, and sign release Android TV APKs.

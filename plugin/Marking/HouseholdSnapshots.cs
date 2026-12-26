@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -32,11 +33,12 @@ internal sealed class HouseholdSnapshots(Func<string?> shelfRoot, Func<string?> 
         () => Plugin.Instance is null ? null : HouseholdMarking.Root,
         TimeProvider.System);
 
-    internal HouseholdSnapshotRead Read(Guid itemId)
+    /// <param name="verified">The household record's events when the caller has just verified them; else they are read here.</param>
+    internal HouseholdSnapshotRead Read(Guid itemId, IReadOnlyList<AuditEvent>? verified = null)
     {
         try
         {
-            return ReadChecked(itemId.ToString("N"));
+            return ReadChecked(itemId.ToString("N"), verified);
         }
         catch (StoreUnreadable)
         {
@@ -49,7 +51,7 @@ internal sealed class HouseholdSnapshots(Func<string?> shelfRoot, Func<string?> 
         }
     }
 
-    private HouseholdSnapshotRead ReadChecked(string item)
+    private HouseholdSnapshotRead ReadChecked(string item, IReadOnlyList<AuditEvent>? verified)
     {
         var shelf = shelfRoot();
         var marking = markingRoot();
@@ -76,11 +78,15 @@ internal sealed class HouseholdSnapshots(Func<string?> shelfRoot, Func<string?> 
             // No record means nothing was ever published through it; a snapshot without one is not used.
             if (!Directory.Exists(marking))
                 return HouseholdSnapshotRead.No(Unaudited);
-            var store = new PluginMarkingStore(marking); // verifies the chain, its head and every record line
-            var log = AuditLog.Verify(store.AuditLines());
-            if (!log.Accepted)
-                return HouseholdSnapshotRead.No(AuditUnreadable);
-            var events = log.Value!;
+            var events = verified;
+            if (events is null)
+            {
+                var store = new PluginMarkingStore(marking); // verifies the chain, its head and every record line
+                var log = AuditLog.Verify(store.AuditLines());
+                if (!log.Accepted)
+                    return HouseholdSnapshotRead.No(AuditUnreadable);
+                events = log.Value!;
+            }
             var publish = events.LastOrDefault(e => e.Type == AuditTypes.SnapshotPublish && e.Digest == digest);
             if (publish is null || events.Any(e => e.Seq > publish.Seq && e.Type == AuditTypes.SnapshotPublishFailed &&
                     e.Subject == publish.Subject && e.Digest == digest))

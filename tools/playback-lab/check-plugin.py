@@ -930,7 +930,7 @@ class MarkingLab(PointerLab):
                     'svc': 'jf:user:'+uid(self.svc)}
 
         # Pages are static and same-origin; every data route needs a person.
-        pages = [self.request('/Cleanyfin/marking/'+p) for p in ('capture', 'review', 'assets/common.js', 'assets/review.js')]
+        pages = [self.request('/Cleanyfin/marking/'+p) for p in ('capture', 'review', 'tools', 'assets/common.js', 'assets/scenes.js', 'assets/tools.js')]
         check('pages served same-origin without data, with a strict CSP',
               all(s == 200 for s, _, _ in pages) and pages[0][1]['content-type'].startswith('text/html')
               and "default-src 'self'" in pages[1][1].get('content-security-policy', '')
