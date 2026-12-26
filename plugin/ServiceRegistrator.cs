@@ -24,6 +24,9 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<Marking.TvHandoffStore>();
         serviceCollection.AddSingleton<Marking.TvPlaybackClock>();
         serviceCollection.AddSingleton(_ => new Marking.HubCatalog());
+        serviceCollection.AddSingleton<Marking.EdgeFinderSettingsStore>();
+        serviceCollection.AddSingleton<Marking.EdgeFinderAuditLog>();
+        serviceCollection.AddSingleton<Marking.EdgeFinderService>();
         serviceCollection.AddSingleton<Profiles.ViewerProfileStore>();
         serviceCollection.AddSingleton<Profiles.CleanyfinSegmentIndex>();
         serviceCollection.AddSingleton<Marking.HouseholdMarking>();

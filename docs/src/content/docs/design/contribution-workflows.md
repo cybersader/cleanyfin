@@ -66,4 +66,4 @@ Verification enforces exact canonical JSON bytes, sorted order, keyId-to-publicK
 
 ## 5. Automation gate (R10)
 
-Automated subtitle word-list scans stay strictly **suggestion-only**: scanned matches enter a household's review queue and never become active Jellyfin skips, live mutes, or Hub submissions until a human reviewer explicitly confirms and approves them.
+Automated subtitle word-list scans stay strictly **suggestion-only**: scanned matches enter a household's review queue and never become active Jellyfin skips, live mutes, or Hub submissions until a human reviewer explicitly confirms and approves them. The [edge finder](/cleanyfin/design/edge-finder/) follows the same rule: it fills suggested start and end times on camera cuts in `/cleanyfin/review` without saving any marks until a person approves them.

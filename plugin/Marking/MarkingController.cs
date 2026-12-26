@@ -50,7 +50,8 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     HubSigningKeys? signingKeys = null, ISessionManager? sessionManager = null,
     TvHandoffStore? handoffStore = null, IMediaEncoder? mediaEncoder = null,
     ViewerProfileStore? profileStore = null, CleanyfinSegmentIndex? segmentIndex = null,
-    TvPlaybackClock? tvPlaybackClock = null) : ControllerBase
+    TvPlaybackClock? tvPlaybackClock = null, EdgeFinderSettingsStore? edgeFinderSettings = null,
+    EdgeFinderService? edgeFinderService = null) : ControllerBase
 {
     internal const long MaxAudioPreviewMs = 15_000;
     private const int MaxAudioPreviewBytes = 2 * 1024 * 1024;
@@ -66,6 +67,10 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     internal Func<Guid, (bool IsAdmin, IReadOnlyList<ProfileUserInfo> Users)>? ProfileAccessOverride { get; init; }
     internal Action<DateTimeOffset, string, string, string, string>? ProfileAuditOverride { get; init; }
     internal Func<Guid, Guid, (Video? Video, int? MaxParentalRatingScore)>? MuteAccessOverride { get; init; }
+    internal Func<string, Guid, (Video? Video, Governance Governance, bool IsFilteredPointer)>? EdgeFinderAccessOverride { get; init; }
+    internal Func<Guid, bool>? EdgeFinderAdminOverride { get; init; }
+    internal Func<string?>? EdgeFinderFfmpegOverride { get; init; }
+    internal bool EdgeFinderSkipFileExistsCheck { get; init; }
     private const int MaxBody = 64 * 1024;
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(Guid UserId, string HubUrl, string Fingerprint), HashSet<HubShare.SegmentKey>> ConfirmedHubShares = new();
     private static readonly string[] VersionedAssetResources =
@@ -101,6 +106,8 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     private ViewerProfileStore Profiles => profileStore ?? (ViewerProfileStore)HttpContext.RequestServices?.GetService(typeof(ViewerProfileStore))!;
     private CleanyfinSegmentIndex SegmentIndex => segmentIndex ?? (CleanyfinSegmentIndex)HttpContext.RequestServices?.GetService(typeof(CleanyfinSegmentIndex))!;
     private TvPlaybackClock? PlaybackClock => tvPlaybackClock ?? (TvPlaybackClock?)HttpContext.RequestServices?.GetService(typeof(TvPlaybackClock));
+    private EdgeFinderSettingsStore EdgeSettings => edgeFinderSettings ?? (EdgeFinderSettingsStore)HttpContext.RequestServices?.GetService(typeof(EdgeFinderSettingsStore))!;
+    private EdgeFinderService EdgeFinder => edgeFinderService ?? (EdgeFinderService)HttpContext.RequestServices?.GetService(typeof(EdgeFinderService))!;
 
     // ---------------- pages (static, no data; everything else needs a login) ----------------
 
@@ -1798,6 +1805,171 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         GrantPipeline.Private(HttpContext);
         return File(HouseholdMarking.TimingRegister(), "application/json");
     });
+
+    // ---------------- edge finder ----------------
+
+    /// <summary>Returns administrator settings for the edge finder without exposing any saved API key.</summary>
+    [HttpGet("edge-finder/settings")]
+    public async Task<IActionResult> GetEdgeFinderSettings() => await Act(null, (h, user) =>
+    {
+        if (!ResolveEdgeFinderAdmin(h, user))
+            return Refuse(MarkingRefusal.NotPermitted);
+        var (settings, hasKey) = EdgeSettings.Load();
+        return Json(BuildEdgeFinderSettingsJson(settings, hasKey));
+    });
+
+    /// <summary>Updates administrator settings (and optional write-only API key) for the edge finder.</summary>
+    [HttpPut("edge-finder/settings")]
+    public async Task<IActionResult> PutEdgeFinderSettings() => await Act(await Body(), (h, user, body) =>
+    {
+        if (!ResolveEdgeFinderAdmin(h, user))
+            return Refuse(MarkingRefusal.NotPermitted);
+        var parsed = MarkingRequests.ParseEdgeFinderSettings(body);
+        if (!parsed.Accepted)
+            return Refuse(parsed.Reason!.Value);
+        var (settings, hasKey) = EdgeSettings.Save(parsed.Value!);
+        return Json(BuildEdgeFinderSettingsJson(settings, hasKey));
+    });
+
+    /// <summary>
+    /// Describes how an edge search on <paramref name="itemId"/> will run: whether a picture model is set up,
+    /// whether its resolved address is at home or outside, the host name, the outside rule, and the still cap.
+    /// Never returns the API key, URL path, or media path.
+    /// </summary>
+    [HttpGet("items/{itemId}/find-edges/plan")]
+    public Task<IActionResult> FindEdgesPlan(string itemId) => ActAsync([], async (h, user, _) =>
+    {
+        var (video, mayMark, isFiltered) = ResolveEdgeFinderAccess(h, itemId, user);
+        if (!mayMark)
+            return Refuse(MarkingRefusal.NotPermitted);
+        if (isFiltered)
+            return Refuse("FilteredItemNotSupported", 422);
+        if (video is null)
+            return Refuse("UnknownItem", 404);
+
+        var plan = await EdgeFinder.GetPlanAsync(HttpContext.RequestAborted).ConfigureAwait(false);
+        return Json(new JsonObject
+        {
+            ["configured"] = plan.Configured,
+            ["isOutside"] = plan.IsOutside,
+            ["host"] = plan.Host,
+            ["outsideRule"] = plan.OutsideRule,
+            ["maxStills"] = plan.MaxStills,
+            ["insecureOutsideKey"] = plan.InsecureOutsideKey,
+        });
+    });
+
+    /// <summary>
+    /// Suggests scene start and end timestamps on camera cuts around a saved press. Saves no marks.
+    /// </summary>
+    [HttpPost("items/{itemId}/find-edges")]
+    public async Task<IActionResult> FindEdges(string itemId) => await ActAsync(await Body(), async (h, user, body) =>
+    {
+        var parsed = MarkingRequests.ParseFindEdges(body);
+        if (!parsed.Accepted)
+            return Refuse(parsed.Reason!.Value);
+
+        var (video, mayMark, isFiltered) = ResolveEdgeFinderAccess(h, itemId, user);
+        if (!mayMark)
+            return Refuse(MarkingRefusal.NotPermitted);
+        if (isFiltered)
+            return Refuse("FilteredItemNotSupported", 422);
+        if (video is null || string.IsNullOrWhiteSpace(video.Path))
+            return Refuse("UnknownItem", 404);
+        if (!Path.IsPathFullyQualified(video.Path) || video.Path.Any(char.IsControl) ||
+            (!EdgeFinderSkipFileExistsCheck && !System.IO.File.Exists(video.Path)))
+            return Refuse("UnknownItem", 404);
+
+        var encoder = mediaEncoder ?? HttpContext.RequestServices?.GetService(typeof(IMediaEncoder)) as IMediaEncoder;
+        var ffmpegPath = EdgeFinderFfmpegOverride is not null ? EdgeFinderFfmpegOverride() : encoder?.EncoderPath;
+        long? durationMs = video.RunTimeTicks is > 0 ? video.RunTimeTicks.Value / TimeSpan.TicksPerMillisecond : null;
+
+        var outcome = await EdgeFinder.FindEdgesAsync(
+            HouseholdMarking.UserRef(user),
+            itemId,
+            video.Path,
+            durationMs,
+            ffmpegPath,
+            parsed.Value!,
+            HttpContext.RequestAborted).ConfigureAwait(false);
+
+        if (outcome.Refusal is not null || outcome.Suggestion is null)
+        {
+            // Say how many stills had already gone out, so a failed search never looks like nothing was sent.
+            var refusal = outcome.Refusal ?? "EdgeFinderFailed";
+            Response.Headers["X-Cleanyfin-Refusal"] = refusal;
+            return Json(new JsonObject { ["refusal"] = refusal, ["sentStills"] = outcome.SentStills, ["host"] = outcome.Host }, outcome.StatusCode);
+        }
+
+        var s = outcome.Suggestion;
+        var shotsArray = new JsonArray();
+        foreach (var shot in s.Shots)
+        {
+            shotsArray.Add(new JsonObject
+            {
+                ["startMs"] = shot.StartMs,
+                ["endMs"] = shot.EndMs,
+                ["verdict"] = EdgeFinderSpan.VerdictName(shot.Verdict),
+            });
+        }
+
+        return Json(new JsonObject
+        {
+            ["startMs"] = s.StartMs,
+            ["endMs"] = s.EndMs,
+            ["basis"] = s.Basis,
+            ["found"] = s.Found,
+            ["mayContinueBefore"] = s.MayContinueBefore,
+            ["mayContinueAfter"] = s.MayContinueAfter,
+            ["uncertain"] = s.Uncertain,
+            ["estimatedStart"] = s.EstimatedStart,
+            ["estimatedEnd"] = s.EstimatedEnd,
+            ["shots"] = shotsArray,
+            ["stoppedEarly"] = outcome.StoppedEarly,
+            ["sentStills"] = outcome.SentStills,
+            ["host"] = outcome.Host,
+        });
+    });
+
+    private bool ResolveEdgeFinderAdmin(HouseholdMarking? h, Guid user)
+    {
+        if (EdgeFinderAdminOverride is not null)
+            return EdgeFinderAdminOverride(user);
+        if (ProfileAccessOverride is not null)
+            return ProfileAccessOverride(user).IsAdmin;
+        return h!.Use(user, s => s.Roles.Contains(Roles.Admin));
+    }
+
+    private (Video? Video, bool MayMark, bool IsFilteredPointer) ResolveEdgeFinderAccess(HouseholdMarking? h, string itemId, Guid user)
+    {
+        if (EdgeFinderAccessOverride is not null)
+        {
+            var (video, gov, filtered) = EdgeFinderAccessOverride(itemId, user);
+            return (video, gov.MayMark(HouseholdMarking.UserRef(user)), filtered);
+        }
+
+        var mayMark = h!.Use(user, s => s.Governance.MayMark(s.Actor));
+        if (!mayMark)
+            return (null, false, false);
+        if (h.IsFilteredPointer(itemId))
+            return (null, true, true);
+        return (h.Visible(itemId, user), true, false);
+    }
+
+    private static JsonObject BuildEdgeFinderSettingsJson(EdgeFinderSettingsDocument settings, bool hasKey) => new()
+    {
+        ["jobs"] = new JsonObject
+        {
+            ["pictures"] = new JsonObject
+            {
+                ["enabled"] = settings.Pictures.Enabled,
+                ["address"] = settings.Pictures.Address,
+                ["model"] = settings.Pictures.Model,
+                ["outsideRule"] = settings.Pictures.OutsideRule,
+                ["hasKey"] = hasKey,
+            },
+        },
+    };
 
     // ---------------- per-viewer profiles ----------------
 

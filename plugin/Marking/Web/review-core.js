@@ -2,6 +2,107 @@
 
 export const STANDARD_NOTE = 'Standard browser timing (not frame-qualified for zero-leak cuts; ready for best-effort Jellyfin skip segments).';
 export const MAX_AUDIO_PREVIEW_MS = 15_000;
+export const EDGE_PICTURE_CATEGORIES = ['nudity', 'sex_scene', 'violence', 'gore', 'disturbing', 'substance_use'];
+
+export function isEdgePictureCategory(category) {
+  return typeof category === 'string' && EDGE_PICTURE_CATEGORIES.includes(category);
+}
+
+/** Resolves the source-clock anchor timestamp (ms) for an edge-finder search, preferring a saved press. */
+export function edgeFinderAnchorMs({ captureRef = null, mark = null, captures = [], inMs = null, outMs = null, currentMs = null } = {}) {
+  const list = Array.isArray(captures) ? captures : [];
+  if (captureRef) {
+    const cap = list.find((c) => c.ref === captureRef);
+    if (cap && Number.isFinite(cap.atMs) && cap.atMs >= 0) return Math.round(cap.atMs);
+  }
+  if (mark && Array.isArray(mark.provenance?.from)) {
+    const cap = list.find((c) => mark.provenance.from.includes(c.ref));
+    if (cap && Number.isFinite(cap.atMs) && cap.atMs >= 0) return Math.round(cap.atMs);
+  }
+  if (Number.isFinite(inMs) && Number.isFinite(outMs) && outMs > inMs) {
+    return Math.round((inMs + outMs) / 2);
+  }
+  if (Number.isFinite(inMs) && inMs >= 0) return Math.round(inMs);
+  if (Number.isFinite(currentMs) && currentMs >= 0) return Math.round(currentMs);
+  return null;
+}
+
+/** Plain confirmation prompt shown before sending movie stills to an outside address under "ask". */
+export function edgeFinderConfirmMessage(plan) {
+  if (typeof plan?.host !== 'string' || !plan.host.trim()) return null;
+  const maxStills = Number.isFinite(plan?.maxStills) && plan.maxStills > 0 ? plan.maxStills : 24;
+  return `This sends up to ${maxStills} stills from this movie to ${plan.host.trim()}. Send them?`;
+}
+
+/** Plain summary of an edge-finder response for the reviewer status line. */
+export function formatEdgeFinderOutcome(result, category, formatTime) {
+  const fmtTime = typeof formatTime === 'function' ? formatTime : (ms) => `${ms} ms`;
+  if (!result || typeof result !== 'object') return 'The edge finder returned no result.';
+
+  if (result.basis === 'cuts') {
+    if (!result.found || result.startMs == null || result.endMs == null) {
+      return 'Found no camera cut near that press. Start and end were not changed.';
+    }
+    const span = `${fmtTime(result.startMs)} to ${fmtTime(result.endMs)}`;
+    const why = category && !isEdgePictureCategory(category)
+      ? `Picture models do not check ${category.replaceAll('_', ' ')}.`
+      : !category ? 'Pick a category such as nudity or violence to check the whole scene with a picture model.'
+        : 'No picture model is set up.';
+    const open = result.mayContinueBefore ? ' The start is only where the search stopped, not a camera cut.'
+      : result.mayContinueAfter ? ' The end is only where the search stopped, not a camera cut.' : '';
+    return `This is only the shot around your press, ${span}. The scene may be longer, so watch both ends before saving.${open} ${why}`;
+  }
+
+  const stills = Number.isFinite(result.sentStills) ? result.sentStills : 0;
+  const stillText = `${stills} still${stills === 1 ? '' : 's'}`;
+  if (!result.found || result.startMs == null || result.endMs == null) {
+    const checked = stills > 0 ? ` after checking ${stillText}` : '';
+    const uncertainNote = result.uncertain ? ' The model could not judge some shots.' : '';
+    const ranOut = result.mayContinueBefore ? ' It reached the limit on stills before checking everything near the press.' : '';
+    return `No matching shots were found around that press${checked}.${uncertainNote}${ranOut} Start and end were not changed.`;
+  }
+
+  const span = `${fmtTime(result.startMs)} to ${fmtTime(result.endMs)}`;
+  const parts = [`Suggested ${span} from camera cuts and ${stillText}.`];
+  if (result.estimatedStart || result.estimatedEnd) {
+    const which = result.estimatedStart && result.estimatedEnd ? 'Both ends are estimates' : result.estimatedStart ? 'The start is an estimate' : 'The end is an estimate';
+    parts.push(`${which}, because no camera cut was found there. It can be a few seconds off.`);
+  }
+  if (result.mayContinueBefore && result.mayContinueAfter) {
+    parts.push('The scene may continue before and after this range.');
+  } else if (result.mayContinueBefore) {
+    parts.push('The scene may start earlier than this range.');
+  } else if (result.mayContinueAfter) {
+    parts.push('The scene may continue past this range.');
+  }
+  if (result.uncertain) {
+    parts.push('Includes an adjacent shot the model could not judge.');
+  }
+  if (result.stoppedEarly) parts.push('The search ran out of time, so the scene may be longer at either end.');
+  parts.push('Check the edges and save when ready.');
+  return parts.join(' ');
+}
+
+export function formatEdgeFinderRefusal(refusal, status) {
+  return ({
+    OutsideModelNotAllowed: 'This model resolves outside your home network, and outside picture searches are turned off.',
+    OutsideConfirmationRequired: 'Confirm before sending stills to an outside address.',
+    InsecureOutsideKey: 'Refused to send an API key over plain HTTP to an outside address. Use HTTPS instead.',
+    SearchAlreadyRunning: 'Another edge search is already running. Wait for it to finish and try again.',
+    ModelUnavailable: 'Could not reach the picture model.',
+    EdgeFinderSettingsChanged: 'The edge finder settings changed during this search, so it stopped.',
+    ModelTimeout: 'The picture model took too long to answer.',
+    ModelRedirectRefused: 'The picture model returned a redirect, which Cleanyfin refuses.',
+    ModelResponseTooLarge: 'The picture model returned a response that was too large.',
+    AuditUnavailable: 'Could not write the outside search audit log, so nothing was sent.',
+    MediaEncoderUnavailable: 'FFmpeg is not configured on this Jellyfin server.',
+    MediaDecodeFailed: 'Could not read camera cuts from this media file.',
+    SearchTimedOut: 'The edge search timed out before finishing.',
+    NotPermitted: 'Your account is not permitted to use the edge finder.',
+    UnknownItem: 'This media item is not available for edge finding.',
+    FilteredItemNotSupported: 'Open the original title instead of a filtered copy.',
+  })[refusal] ?? `Edge finder failed (${refusal ?? status}).`;
+}
 
 /** "ss", "mm:ss", "hh:mm:ss", each with an optional ".mmm": whole source milliseconds, or null. */
 export function parseTime(text) {

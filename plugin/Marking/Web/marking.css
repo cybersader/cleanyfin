@@ -383,6 +383,16 @@ body:not([data-ready]) .player-empty { display: grid; }
 .bounds .typed { display: contents; }
 .bounds .typed[hidden] { display: none !important; }
 .bounds .typed input:not([type="checkbox"]) { font-family: var(--mono); }
+.edge-finder { display: flex; flex-direction: column; gap: 8px; }
+.edge-finder-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.edge-confirm {
+  display: flex; flex-direction: column; gap: 8px; padding: 10px 12px;
+  background: var(--accent-tint); border-left: 3px solid var(--accent); border-radius: var(--r-ctrl);
+  font-size: 13px; color: var(--text);
+}
+.edge-confirm-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.edge-settings { display: flex; flex-direction: column; gap: 8px; }
+.edge-check { display: flex; align-items: center; gap: 10px; min-height: 36px; font-size: 14px; color: var(--text); cursor: pointer; }
 .fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 .fields .wide { grid-column: 1 / -1; }
 .actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }

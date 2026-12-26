@@ -51,11 +51,11 @@ export async function signOut() {
 }
 
 /** A Jellyfin call as the signed-in person. Returns { status, body } and never throws on an HTTP refusal. */
-export async function jf(path, { method = 'GET', body, headers: extraHeaders } = {}) {
+export async function jf(path, { method = 'GET', body, headers: extraHeaders, signal } = {}) {
   const s = session();
   const headers = { Authorization: header(s?.device ?? 'Browser', s?.token), ...(extraHeaders ?? {}) };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const res = await fetch(`${BASE}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const res = await fetch(`${BASE}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal });
   const text = await res.text();
   let parsed = null;
   try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }

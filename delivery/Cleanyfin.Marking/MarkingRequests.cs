@@ -34,6 +34,20 @@ public sealed record FilterImportMarksRequest(string Format, ImmutableArray<Mark
 
 public sealed record QuickCaptureRequest(string? DeviceId, string? DeviceName, string? Category, string Mode, bool AnyViewer = false);
 
+/// <summary>Request to suggest scene start and end around a saved press.</summary>
+public sealed record FindEdgesRequest(long AtMs, string? Category, string? ConfirmOutsideHost = null);
+
+/// <summary>Administrator update for the picture edge-finder job.</summary>
+public sealed record EdgeFinderPictureJobUpdate(
+    bool Enabled,
+    string Address,
+    string Model,
+    string OutsideRule,
+    string? ApiKey,
+    bool ClearKey);
+
+public sealed record EdgeFinderSettingsUpdateRequest(EdgeFinderPictureJobUpdate Pictures);
+
 /// <summary>
 /// Strict, closed request bodies for a household store's HTTP surface (slice 2). They carry values only: never an
 /// actor, author, role or state. Who is acting always comes from the authenticated caller, so a body cannot claim
@@ -154,6 +168,98 @@ public static class MarkingRequests
             var anyViewer = Optional(f, "viewers") is { } v && OneOf(v, ["own", "anyone"]) == "anyone";
             return new QuickCaptureRequest(deviceId, deviceName, category, mode, anyViewer);
         });
+    }
+
+    public static MarkingResult<FindEdgesRequest> ParseFindEdges(ReadOnlyMemory<byte> utf8) => Bounded(utf8, root =>
+    {
+        var f = Object(root, "atMs", "?category", "?confirmOutsideHost");
+        long atMs = Integer(f["atMs"], 0);
+        string? category = null;
+        if (Optional(f, "category") is { } catEl && catEl.ValueKind != System.Text.Json.JsonValueKind.Null)
+        {
+            Check(catEl.ValueKind == System.Text.Json.JsonValueKind.String, MarkingRefusal.UnknownCategory);
+            var raw = catEl.GetString()!;
+            if (raw.Length > 0)
+            {
+                Check(CoreCategories.IsCore(raw), MarkingRefusal.UnknownCategory);
+                category = raw;
+            }
+        }
+        string? confirmOutsideHost = Optional(f, "confirmOutsideHost") is { } host ? ReadTrimmedString(host, 256) : null;
+        return new FindEdgesRequest(atMs, category, confirmOutsideHost);
+    });
+
+    public static readonly string[] EdgeFinderOutsideRules = ["never", "ask", "always"];
+
+    public static MarkingResult<EdgeFinderSettingsUpdateRequest> ParseEdgeFinderSettings(ReadOnlyMemory<byte> utf8) => Bounded(utf8, root =>
+    {
+        var f = Object(root, "jobs");
+        var jobs = Object(f["jobs"], "pictures");
+        var p = Object(jobs["pictures"], "enabled", "address", "model", "outsideRule", "?apiKey", "?clearKey");
+        bool enabled = Boolean(p["enabled"]);
+        string address = ReadTrimmedString(p["address"], 512);
+        string model = ReadTrimmedString(p["model"], 256);
+        string outsideRule = OneOf(p["outsideRule"], EdgeFinderOutsideRules);
+
+        string? apiKey = null;
+        if (Optional(p, "apiKey") is { } keyEl && keyEl.ValueKind != System.Text.Json.JsonValueKind.Null)
+        {
+            var rawKey = ReadTrimmedString(keyEl, 4096);
+            if (rawKey.Length > 0)
+                apiKey = rawKey;
+        }
+        bool clearKey = Optional(p, "clearKey") is { } ck && Boolean(ck);
+
+        Check(!(apiKey is not null && clearKey), MarkingRefusal.ConflictingInput);
+        Check(apiKey is null || address.Length > 0, MarkingRefusal.InvalidValue);
+        if (address.Length > 0)
+            Check(TryNormalizeHttpBaseAddress(address, out address), MarkingRefusal.InvalidValue);
+        if (enabled)
+            Check(address.Length > 0 && model.Length > 0, MarkingRefusal.InvalidValue);
+
+        return new EdgeFinderSettingsUpdateRequest(new EdgeFinderPictureJobUpdate(
+            enabled, address, model, outsideRule, apiKey, clearKey));
+    });
+
+    /// <summary>Validates an edge-finder model base URL: http or https only, no userinfo, no query, no fragment.</summary>
+    public static bool TryNormalizeHttpBaseAddress(string? raw, out string normalized)
+    {
+        normalized = string.Empty;
+        if (string.IsNullOrWhiteSpace(raw))
+            return false;
+        var trimmed = raw.Trim();
+        if (trimmed.Length > 512 || trimmed.Any(char.IsControl))
+            return false;
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
+            return false;
+        if (!string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
+            return false;
+        if (string.IsNullOrEmpty(uri.Host) || uri.HostNameType == UriHostNameType.Unknown)
+            return false;
+        // Reject raw '@' in authority even if Uri.UserInfo was empty (e.g. "http://@host").
+        var schemeEnd = trimmed.IndexOf("://", StringComparison.Ordinal);
+        if (schemeEnd < 0)
+            return false;
+        var afterScheme = trimmed[(schemeEnd + 3)..];
+        var slashIdx = afterScheme.IndexOf('/');
+        var authority = slashIdx >= 0 ? afterScheme[..slashIdx] : afterScheme;
+        if (authority.Contains('@', StringComparison.Ordinal))
+            return false;
+
+        normalized = trimmed.TrimEnd('/');
+        return true;
+    }
+
+    private static string ReadTrimmedString(System.Text.Json.JsonElement el, int maxLen)
+    {
+        Check(el.ValueKind == System.Text.Json.JsonValueKind.String, MarkingRefusal.InvalidValue);
+        var s = el.GetString()!;
+        Check(s.Length <= maxLen, MarkingRefusal.LimitExceeded);
+        Check(!s.Any(char.IsControl), MarkingRefusal.InvalidValue);
+        return s.Trim();
     }
 
     private static string? OptionalTextOrEmpty(Dictionary<string, System.Text.Json.JsonElement> f, string key, int maxLen)
