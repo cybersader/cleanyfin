@@ -369,9 +369,9 @@ public sealed class EdgeFinderTests
             Assert.NotNull(outcome.Suggestion);
             Assert.Equal("model", outcome.Suggestion!.Basis);
             Assert.True(outcome.Suggestion.Found);
-            // Bridges [70..73] 3s gap back to 50s, and includes adjacent unknown [80..110]!
+            // Bridges the 3 s cutaway back to 50 s, and keeps going through every shot the model could not judge (80 to 120 s).
             Assert.Equal(50_000, outcome.Suggestion.StartMs);
-            Assert.Equal(110_000, outcome.Suggestion.EndMs);
+            Assert.Equal(120_000, outcome.Suggestion.EndMs);
             Assert.True(outcome.Suggestion.Uncertain);
             Assert.True(outcome.SentStills > 0);
             Assert.Equal("127.0.0.1", outcome.Host);

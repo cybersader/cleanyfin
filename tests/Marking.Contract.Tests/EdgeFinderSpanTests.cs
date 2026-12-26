@@ -103,6 +103,20 @@ public class EdgeFinderSpanTests
     }
 
     [Fact]
+    public void RefusedPiecesDoNotEndTheSceneEarly()
+    {
+        var pieces = EdgeFinderSpan.SplitLongShots([new(0, 5_000), new(5_000, 35_000), new(35_000, 40_000), new(40_000, 50_000)]);
+        while (EdgeFinderSpan.NextShotToEvaluate(pieces, 2_000) is { } next)
+            pieces = pieces.SetItem(next, pieces[next] with
+            {
+                Verdict = pieces[next].StillMs switch { < 5_000 => ShotVerdict.Match, < 35_000 => ShotVerdict.Unknown, < 40_000 => ShotVerdict.Match, _ => ShotVerdict.No },
+            });
+        var result = EdgeFinderSpan.SolveFromVerdicts(pieces, 2_000, new SearchWindow(0, 50_000), 50_000);
+        Assert.Equal(40_000, result.EndMs);
+        Assert.True(result.Uncertain);
+    }
+
+    [Fact]
     public void RunningOutOfStillsBeforeTheLookbackEndsIsReported()
     {
         ImmutableArray<EdgeShot> shots = [new(0, 10_000), new(10_000, 20_000, ShotVerdict.No), new(20_000, 30_000, ShotVerdict.No)];

@@ -366,16 +366,6 @@ public static class EdgeFinderSpan
         var (leftIdx, rightIdx) = GrowMatchesWithGaps(shots, anchorIdx);
 
         bool uncertain = false;
-        while (leftIdx > 0 && shots[leftIdx - 1].Verdict == ShotVerdict.Unknown)
-        {
-            leftIdx--;
-            uncertain = true;
-        }
-        while (rightIdx < shots.Length - 1 && shots[rightIdx + 1].Verdict == ShotVerdict.Unknown)
-        {
-            rightIdx++;
-            uncertain = true;
-        }
         for (int i = leftIdx; i <= rightIdx; i++)
         {
             if (shots[i].Verdict == ShotVerdict.Unknown)
@@ -463,6 +453,8 @@ public static class EdgeFinderSpan
         return shots.Length - 1;
     }
 
+    // A model is most likely to refuse the most explicit stills, so shots it could not judge right next to the scene count
+    // as part of it, and the search goes on until the model clearly says no.
     private static (int LeftMatch, int RightMatch) GrowMatchesWithGaps(ImmutableArray<EdgeShot> shots, int anchorIdx)
     {
         int left = anchorIdx;
@@ -473,7 +465,7 @@ public static class EdgeFinderSpan
             {
                 if (!WithinGap(shots, i, left))
                     break;
-                if (shots[i].Verdict == ShotVerdict.Match)
+                if (shots[i].Verdict == ShotVerdict.Match || (shots[i].Verdict == ShotVerdict.Unknown && i == left - 1))
                 {
                     nextMatch = i;
                     break;
@@ -492,7 +484,7 @@ public static class EdgeFinderSpan
             {
                 if (!WithinGap(shots, right, i))
                     break;
-                if (shots[i].Verdict == ShotVerdict.Match)
+                if (shots[i].Verdict == ShotVerdict.Match || (shots[i].Verdict == ShotVerdict.Unknown && i == right + 1))
                 {
                     nextMatch = i;
                     break;
