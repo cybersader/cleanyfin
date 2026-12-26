@@ -29,9 +29,9 @@ export function edgeFinderAnchorMs({ captureRef = null, mark = null, captures = 
 
 /** Plain confirmation prompt shown before sending movie stills to an outside address under "ask". */
 export function edgeFinderConfirmMessage(plan) {
+  if (typeof plan?.host !== 'string' || !plan.host.trim()) return null;
   const maxStills = Number.isFinite(plan?.maxStills) && plan.maxStills > 0 ? plan.maxStills : 24;
-  const host = typeof plan?.host === 'string' && plan.host.trim() ? plan.host.trim() : 'the configured host';
-  return `This sends up to ${maxStills} stills from this movie to ${host}. Send them?`;
+  return `This sends up to ${maxStills} stills from this movie to ${plan.host.trim()}. Send them?`;
 }
 
 /** Plain summary of an edge-finder response for the reviewer status line. */
@@ -73,6 +73,7 @@ export function formatEdgeFinderOutcome(result, category, formatTime) {
   if (result.uncertain) {
     parts.push('Includes an adjacent shot the model could not judge.');
   }
+  if (result.stoppedEarly) parts.push('The search ran out of time, so the scene may be longer at either end.');
   parts.push('Check the edges and save when ready.');
   return parts.join(' ');
 }
@@ -84,6 +85,7 @@ export function formatEdgeFinderRefusal(refusal, status) {
     InsecureOutsideKey: 'Refused to send an API key over plain HTTP to an outside address. Use HTTPS instead.',
     SearchAlreadyRunning: 'Another edge search is already running. Wait for it to finish and try again.',
     ModelUnavailable: 'Could not reach the picture model.',
+    EdgeFinderSettingsChanged: 'The edge finder settings changed during this search, so it stopped.',
     ModelTimeout: 'The picture model took too long to answer.',
     ModelRedirectRefused: 'The picture model returned a redirect, which Cleanyfin refuses.',
     ModelResponseTooLarge: 'The picture model returned a response that was too large.',

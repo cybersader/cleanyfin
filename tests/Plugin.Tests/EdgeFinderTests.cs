@@ -362,7 +362,7 @@ public sealed class EdgeFinderTests
                 "/media/movie.mkv",
                 600_000,
                 "ffmpeg",
-                new FindEdgesRequest(76_000, "violence", false),
+                new FindEdgesRequest(76_000, "violence"),
                 CancellationToken.None);
 
             Assert.Equal(200, outcome.StatusCode);
@@ -386,7 +386,7 @@ public sealed class EdgeFinderTests
                 "/media/movie.mkv",
                 600_000,
                 "ffmpeg",
-                new FindEdgesRequest(76_000, "profanity", false),
+                new FindEdgesRequest(76_000, "profanity"),
                 CancellationToken.None);
             Assert.Equal(200, profanity.StatusCode);
             Assert.Equal("cuts", profanity.Suggestion!.Basis);
@@ -512,6 +512,65 @@ public sealed class EdgeFinderTests
     // ---------------- outside rules, plain HTTP+key, audit log, untouched audit.jsonl, damaged log resilience ----------------
 
     [Fact]
+    public async Task KeyConsentAndRuleStayWithTheHostTheyWereGivenForAndTheCountSurvivesFailure()
+    {
+        var dir = NewTempDir();
+        await using var server = new FakeModelServer();
+        try
+        {
+            var store = new EdgeFinderSettingsStore(() => dir);
+            EdgeFinderSettingsUpdateRequest Set(string address, string rule, string? key = null) =>
+                new(new EdgeFinderPictureJobUpdate(true, address, "m", rule, key, false));
+
+            // A key is used only for the scheme, host and port it was entered for.
+            Assert.True(store.Save(Set("https://api.a.test/v1", "never", "key-for-a")).HasKey);
+            Assert.True(store.Save(Set("https://api.a.test/v2", "never")).HasKey);
+            Assert.Equal("key-for-a", store.LoadForSearch().Key);
+            Assert.False(store.Save(Set("https://api.b.test/v1", "never")).HasKey);
+            Assert.Null(store.LoadForSearch().Key);
+            Assert.False(store.Save(Set("https://api.a.test/v1", "never")).HasKey);
+
+            var publicIp = IPAddress.Parse("93.184.216.34");
+            var svc = new EdgeFinderService(store, new EdgeFinderAuditLog(() => dir), new FixedDnsResolver(publicIp),
+                new FakeMedia([10_000, 13_000, 16_000, 20_000], _ => TinyJpeg),
+                connectOverride: (_, ct) => ConnectToLoopbackAsync(server.Port, ct));
+            var outside = $"http://api.outside.test:{server.Port}/v1";
+            Task<EdgeFinderRunOutcome> Search() => svc.FindEdgesAsync("jf:user:1", ItemId, "/m.mkv", 30_000, "ffmpeg",
+                new(15_000, "violence", ConfirmOutsideHost: "api.outside.test"), CancellationToken.None);
+            int LoggedSent() => JsonDocument.Parse(File.ReadLines(Path.Combine(dir, EdgeFinderAuditLog.FileName)).Last())
+                .RootElement.GetProperty("stillsSent").GetInt32();
+
+            // Agreement for one host is not agreement for another.
+            server.Handler = _ => FakeModelServer.ChatReply("yes");
+            store.Save(Set($"http://api.other.test:{server.Port}/v1", "ask"));
+            Assert.Equal("OutsideConfirmationRequired", (await Search()).Refusal);
+            Assert.Equal(0, server.RequestCount);
+
+            // Switching to "never" during a search stops it before the next still.
+            store.Save(Set(outside, "ask"));
+            server.Handler = _ => { store.Save(Set(outside, "never")); return FakeModelServer.ChatReply("yes"); };
+            var stopped = await Search();
+            Assert.Equal("EdgeFinderSettingsChanged", stopped.Refusal);
+            Assert.Equal(1, stopped.SentStills);
+            Assert.Equal(1, server.RequestCount);
+            Assert.Equal(1, LoggedSent());
+
+            // A failure after some stills reports how many had already gone out.
+            store.Save(Set(outside, "ask"));
+            var calls = 0;
+            server.Handler = _ => ++calls < 3 ? FakeModelServer.ChatReply("yes") : throw new InvalidOperationException("dropped");
+            var failed = await Search();
+            Assert.Equal("ModelUnavailable", failed.Refusal);
+            Assert.Equal(3, failed.SentStills);
+            Assert.Equal(3, LoggedSent());
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public async Task OutsideRulesPlainHttpKeyAuditLifecycleAndMarkingStoreIsolation()
     {
         var dir = NewTempDir();
@@ -554,7 +613,7 @@ public sealed class EdgeFinderTests
             store.Save(new EdgeFinderSettingsUpdateRequest(
                 new EdgeFinderPictureJobUpdate(true, $"http://api.outside.test:{server.Port}/v1", "m", "never", null, false)));
             var neverRes = await svc.FindEdgesAsync("jf:user:00000000000000000000000000000001", ItemId, "/m.mkv", 30_000, "ffmpeg",
-                new(15_000, "violence", ConfirmOutside: true), CancellationToken.None);
+                new(15_000, "violence", ConfirmOutsideHost: "api.outside.test"), CancellationToken.None);
             Assert.Equal(403, neverRes.StatusCode);
             Assert.Equal("OutsideModelNotAllowed", neverRes.Refusal);
             Assert.Equal(0, server.RequestCount);
@@ -563,7 +622,7 @@ public sealed class EdgeFinderTests
             store.Save(new EdgeFinderSettingsUpdateRequest(
                 new EdgeFinderPictureJobUpdate(true, $"http://api.outside.test:{server.Port}/v1", "m", "ask", null, false)));
             var askUnconfirmed = await svc.FindEdgesAsync("jf:user:00000000000000000000000000000001", ItemId, "/m.mkv", 30_000, "ffmpeg",
-                new(15_000, "violence", ConfirmOutside: false), CancellationToken.None);
+                new(15_000, "violence"), CancellationToken.None);
             Assert.Equal(409, askUnconfirmed.StatusCode);
             Assert.Equal("OutsideConfirmationRequired", askUnconfirmed.Refusal);
             Assert.Equal(0, server.RequestCount);
@@ -572,7 +631,7 @@ public sealed class EdgeFinderTests
             store.Save(new EdgeFinderSettingsUpdateRequest(
                 new EdgeFinderPictureJobUpdate(true, $"http://api.outside.test:{server.Port}/v1", "m", "always", "secret-outside-key", false)));
             var httpKey = await svc.FindEdgesAsync("jf:user:00000000000000000000000000000001", ItemId, "/m.mkv", 30_000, "ffmpeg",
-                new(15_000, "violence", ConfirmOutside: true), CancellationToken.None);
+                new(15_000, "violence", ConfirmOutsideHost: "api.outside.test"), CancellationToken.None);
             Assert.Equal(422, httpKey.StatusCode);
             Assert.Equal("InsecureOutsideKey", httpKey.Refusal);
             Assert.Equal(0, server.RequestCount);
@@ -583,7 +642,7 @@ public sealed class EdgeFinderTests
             var edgeAuditPath = Path.Combine(dir, EdgeFinderAuditLog.FileName);
             Directory.CreateDirectory(edgeAuditPath); // blocks FileMode.Append
             var auditFail = await svc.FindEdgesAsync("jf:user:00000000000000000000000000000001", ItemId, "/m.mkv", 30_000, "ffmpeg",
-                new(15_000, "violence", ConfirmOutside: true), CancellationToken.None);
+                new(15_000, "violence", ConfirmOutsideHost: "api.outside.test"), CancellationToken.None);
             Assert.Equal(503, auditFail.StatusCode);
             Assert.Equal("AuditUnavailable", auditFail.Refusal);
             Assert.Equal(0, server.RequestCount);
@@ -591,7 +650,7 @@ public sealed class EdgeFinderTests
 
             // 5. Confirmed outside search writes planned + completed entries with same searchId, owner-only permissions, no secrets/paths/titles.
             var confirmed = await svc.FindEdgesAsync("jf:user:00000000000000000000000000000001", ItemId, "/private/secret-film-title.mkv",
-                30_000, "ffmpeg", new(15_000, "violence", ConfirmOutside: true), CancellationToken.None);
+                30_000, "ffmpeg", new(15_000, "violence", ConfirmOutsideHost: "api.outside.test"), CancellationToken.None);
             Assert.Equal(200, confirmed.StatusCode);
             Assert.True(server.RequestCount > 0);
             Assert.True(File.Exists(edgeAuditPath));
@@ -631,7 +690,7 @@ public sealed class EdgeFinderTests
                 return FakeModelServer.ChatReply("yes");
             };
             var secondWriteFailed = await svc.FindEdgesAsync("jf:user:00000000000000000000000000000001", ItemId, "/m.mkv",
-                30_000, "ffmpeg", new(15_000, "violence", ConfirmOutside: true), CancellationToken.None);
+                30_000, "ffmpeg", new(15_000, "violence", ConfirmOutsideHost: "api.outside.test"), CancellationToken.None);
             Assert.Equal(200, secondWriteFailed.StatusCode);
             Assert.True(secondWriteFailed.Suggestion!.Found);
             Directory.Delete(edgeAuditPath);

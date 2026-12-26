@@ -25,7 +25,8 @@ internal sealed record EdgeFinderRunOutcome(
     int SentStills,
     string? Host,
     string? Refusal,
-    int StatusCode);
+    int StatusCode,
+    bool StoppedEarly = false);
 
 /// <summary>
 /// Coordinates single-flight edge-finder searches: plan evaluation, at-home vs outside policy enforcement,
@@ -148,8 +149,7 @@ public sealed class EdgeFinderService
             overallCts.CancelAfter(_overallTimeout);
             var ct = overallCts.Token;
 
-            var (doc, hasKey) = _settings.Load();
-            var pic = doc.Pictures;
+            var (pic, apiKey) = _settings.LoadForSearch();
             bool wantModel = pic.IsConfigured && EdgeFinderSpan.SupportsPictureModel(request.Category);
 
             if (!wantModel)
@@ -183,11 +183,10 @@ public sealed class EdgeFinderService
             {
                 if (pic.OutsideRule == "never")
                     return Fail("OutsideModelNotAllowed", 403);
-                if (pic.OutsideRule == "ask" && !request.ConfirmOutside)
+                if (pic.OutsideRule == "ask" && !string.Equals(request.ConfirmOutsideHost, baseUri.Host, StringComparison.OrdinalIgnoreCase))
                     return Fail("OutsideConfirmationRequired", 409);
             }
 
-            string? apiKey = hasKey ? _settings.ReadPicturesKey() : null;
             if (isOutside && !string.IsNullOrEmpty(apiKey) && string.Equals(baseUri.Scheme, "http", StringComparison.OrdinalIgnoreCase))
                 return Fail("InsecureOutsideKey", 422);
 
@@ -232,13 +231,28 @@ public sealed class EdgeFinderService
                 }
             }
 
-            int sentStills = 0;
+            // Kept outside the search so a failure still reports what was found and what was sent.
+            var progress = new Progress(shots);
+            var activeWindow = initialWindow;
+            void EnsureUnchanged()
+            {
+                if (_settings.LoadForSearch() != (pic, apiKey))
+                    throw new EdgeFinderModelFailure("EdgeFinderSettingsChanged", 409);
+            }
+            EdgeFinderRunOutcome PartialOrFail(string refusal, int statusCode)
+            {
+                var partial = EdgeFinderSpan.SolveFromVerdicts(progress.Shots, request.AtMs, activeWindow, durationMs);
+                return partial.Found
+                    ? new EdgeFinderRunOutcome(partial, progress.SentStills, baseUri.Host, null, 200, StoppedEarly: true)
+                    : new EdgeFinderRunOutcome(null, progress.SentStills, baseUri.Host, refusal, statusCode);
+            }
+
             try
             {
                 using var http = EdgeFinderNetwork.CreatePinnedClient(checkedAddresses, _requestTimeout, _connectOverride);
 
-                (shots, sentStills) = await EvaluateOutwardAsync(
-                    shots,
+                await EvaluateOutwardAsync(
+                    progress,
                     request.AtMs,
                     request.Category!,
                     ffmpegPath!,
@@ -248,14 +262,13 @@ public sealed class EdgeFinderService
                     isAtHome,
                     pic.Model,
                     apiKey,
-                    sentStills,
+                    EnsureUnchanged,
                     ct).ConfigureAwait(false);
 
-                var activeWindow = initialWindow;
-                var initialResult = EdgeFinderSpan.SolveFromVerdicts(shots, request.AtMs, activeWindow, durationMs);
-                var (widenBefore, widenAfter) = EdgeFinderSpan.ShouldWiden(shots, initialResult, initialWindow, durationMs);
+                var initialResult = EdgeFinderSpan.SolveFromVerdicts(progress.Shots, request.AtMs, activeWindow, durationMs);
+                var (widenBefore, widenAfter) = EdgeFinderSpan.ShouldWiden(progress.Shots, initialResult, initialWindow, durationMs);
 
-                if ((widenBefore || widenAfter) && sentStills < EdgeFinderSpan.MaxStills)
+                if ((widenBefore || widenAfter) && progress.SentStills < EdgeFinderSpan.MaxStills)
                 {
                     var widened = EdgeFinderSpan.ComputeWidenedWindow(initialWindow, request.AtMs, durationMs, widenBefore, widenAfter);
                     if (widened != initialWindow)
@@ -275,11 +288,11 @@ public sealed class EdgeFinderService
                                 .ConfigureAwait(false);
                         }
 
-                        shots = EdgeFinderSpan.MergeWidenedShots(shots, initialWindow, widened, preCuts, sufCuts);
+                        progress.Shots = EdgeFinderSpan.MergeWidenedShots(progress.Shots, initialWindow, widened, preCuts, sufCuts);
                         activeWindow = widened;
 
-                        (shots, sentStills) = await EvaluateOutwardAsync(
-                            shots,
+                        await EvaluateOutwardAsync(
+                    progress,
                             request.AtMs,
                             request.Category!,
                             ffmpegPath!,
@@ -289,17 +302,19 @@ public sealed class EdgeFinderService
                             isAtHome,
                             pic.Model,
                             apiKey,
-                            sentStills,
+                            EnsureUnchanged,
                             ct).ConfigureAwait(false);
                     }
                 }
 
-                var finalResult = EdgeFinderSpan.SolveFromVerdicts(shots, request.AtMs, activeWindow, durationMs);
-                return new EdgeFinderRunOutcome(finalResult, sentStills, baseUri.Host, null, 200);
+                var finalResult = EdgeFinderSpan.SolveFromVerdicts(progress.Shots, request.AtMs, activeWindow, durationMs);
+                return new EdgeFinderRunOutcome(finalResult, progress.SentStills, baseUri.Host, null, 200);
             }
             catch (EdgeFinderModelFailure ex)
             {
-                return Fail(ex.Refusal, ex.StatusCode);
+                return ex.Refusal == "ModelTimeout"
+                    ? PartialOrFail(ex.Refusal, ex.StatusCode)
+                    : new EdgeFinderRunOutcome(null, progress.SentStills, baseUri.Host, ex.Refusal, ex.StatusCode);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -307,17 +322,17 @@ public sealed class EdgeFinderService
             }
             catch (OperationCanceledException)
             {
-                return Fail("SearchTimedOut", 504);
+                return PartialOrFail("SearchTimedOut", 504);
             }
             catch (Exception)
             {
-                return Fail("MediaDecodeFailed", 502);
+                return new EdgeFinderRunOutcome(null, progress.SentStills, baseUri.Host, "MediaDecodeFailed", 502);
             }
             finally
             {
                 if (isOutside && searchId is not null)
                 {
-                    _audit.TryAppendCompleted(searchId, _clock(), actor, "pictures", itemId, baseUri.Host, sentStills);
+                    _audit.TryAppendCompleted(searchId, _clock(), actor, "pictures", itemId, baseUri.Host, progress.SentStills);
                 }
             }
         }
@@ -360,8 +375,14 @@ public sealed class EdgeFinderService
         return new EdgeFinderRunOutcome(suggestion, 0, null, null, 200);
     }
 
-    private async Task<(ImmutableArray<EdgeShot> Shots, int SentStills)> EvaluateOutwardAsync(
-        ImmutableArray<EdgeShot> shots,
+    private sealed class Progress(ImmutableArray<EdgeShot> shots)
+    {
+        public ImmutableArray<EdgeShot> Shots { get; set; } = shots;
+        public int SentStills { get; set; }
+    }
+
+    private async Task EvaluateOutwardAsync(
+        Progress progress,
         long atMs,
         string category,
         string ffmpegPath,
@@ -371,23 +392,22 @@ public sealed class EdgeFinderService
         bool isAtHome,
         string model,
         string? apiKey,
-        int sentStills,
+        Action ensureUnchanged,
         CancellationToken ct)
     {
-        var working = shots.ToArray();
-        while (sentStills < EdgeFinderSpan.MaxStills)
+        while (progress.SentStills < EdgeFinderSpan.MaxStills)
         {
-            var nextIdx = EdgeFinderSpan.NextShotToEvaluate([.. working], atMs);
+            var nextIdx = EdgeFinderSpan.NextShotToEvaluate(progress.Shots, atMs);
             if (nextIdx is null)
                 break;
 
-            var shot = working[nextIdx.Value];
+            var shot = progress.Shots[nextIdx.Value];
             var sampleTimes = EdgeFinderSpan.SampleTimesMs(shot);
             var sampleVerdicts = new List<ShotVerdict>(sampleTimes.Length);
 
             foreach (var sampleMs in sampleTimes)
             {
-                if (sentStills >= EdgeFinderSpan.MaxStills)
+                if (progress.SentStills >= EdgeFinderSpan.MaxStills)
                     break;
 
                 var jpeg = await _media.ExtractStillJpegAsync(ffmpegPath, mediaPath, sampleMs, ct).ConfigureAwait(false);
@@ -397,7 +417,8 @@ public sealed class EdgeFinderService
                     continue;
                 }
 
-                sentStills++;
+                ensureUnchanged();
+                progress.SentStills++;
                 var verdict = await EdgeFinderNetwork.ClassifyStillAsync(
                     http, baseUri, isAtHome, model, apiKey, category, jpeg, ct).ConfigureAwait(false);
                 sampleVerdicts.Add(verdict);
@@ -412,15 +433,13 @@ public sealed class EdgeFinderService
 
             if (sampleVerdicts.Count > 0)
             {
-                working[nextIdx.Value] = shot with { Verdict = EdgeFinderSpan.CombineStillVerdicts(sampleVerdicts) };
+                progress.Shots = progress.Shots.SetItem(nextIdx.Value, shot with { Verdict = EdgeFinderSpan.CombineStillVerdicts(sampleVerdicts) });
             }
             else
             {
                 break;
             }
         }
-
-        return ([.. working], sentStills);
     }
 
     private static EdgeFinderRunOutcome Fail(string refusal, int statusCode) =>

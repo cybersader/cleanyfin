@@ -209,7 +209,7 @@ const bracket = (c) => captureBracket(c).map(clampMs);
 
 /** Standard timing: start and end from a capture, ready to tighten; a new mark will be placed from it. */
 function seedFromCapture(c, newMark) {
-  clearEdgeConfirm();
+  resetEdgeFinder();
   [state.inMs, state.outMs] = bracket(c);
   if (newMark) {
     state.mark = null;
@@ -695,7 +695,8 @@ function select(ref) {
   state.mark = m ?? null;
   if (!m) return;
   stopLoop({ pauseMedia: true });
-  clearEdgeConfirm();
+  // A background refresh reselects the same mark; anything else must not receive this mark's search result.
+  if (state.edgeFor !== ref) resetEdgeFinder();
   state.captureRef = null;
   const capture = state.detail.captures.find((c) => m.provenance.from.includes(c.ref));
   $('category').value = m.category ?? HINT[capture?.category] ?? (CORE.includes(capture?.category) ? capture.category : '');
@@ -2098,6 +2099,7 @@ async function startFindEdges() {
   }
   const category = $('category').value || null;
   clearEdgeConfirm();
+  state.edgeFor = state.mark?.ref ?? null;
 
   if (isEdgePictureCategory(category)) {
     const gen = ++state.edgeGen;
@@ -2144,7 +2146,7 @@ async function startFindEdges() {
       if (plan.outsideRule === 'ask') {
         state.edgeSearching = false;
         state.edgeAbort = null;
-        state.edgePending = { itemId, atMs, category };
+        state.edgePending = { itemId, atMs, category, host: plan.host };
         $('edgeConfirmText').textContent = edgeFinderConfirmMessage(plan);
         $('edgeConfirmBox').hidden = false;
         edgeStatus('');
@@ -2153,7 +2155,7 @@ async function startFindEdges() {
         return;
       }
     }
-    await executeFindEdges(itemId, atMs, category, false, Boolean(plan?.configured), gen, ctrl);
+    await executeFindEdges(itemId, atMs, category, null, Boolean(plan?.configured), gen, ctrl);
     return;
   }
 
@@ -2161,7 +2163,7 @@ async function startFindEdges() {
   const ctrl = new AbortController();
   state.edgeAbort = ctrl;
   state.edgeSearching = true;
-  await executeFindEdges(itemId, atMs, category, false, false, gen, ctrl);
+  await executeFindEdges(itemId, atMs, category, null, false, gen, ctrl);
 }
 
 async function executeFindEdges(itemId, atMs, category, confirmOutside, usesModel, existingGen = null, existingCtrl = null) {
@@ -2169,28 +2171,40 @@ async function executeFindEdges(itemId, atMs, category, confirmOutside, usesMode
   const ctrl = existingCtrl ?? new AbortController();
   state.edgeAbort = ctrl;
   state.edgeSearching = true;
+  state.edgeFor = state.mark?.ref ?? null;
+  const before = `${state.mark?.ref}|${state.captureRef}|${state.inMs}|${state.outMs}`;
   clearEdgeConfirm();
   edgeStatus(usesModel ? 'Checking camera cuts and frames…' : 'Checking nearby camera cuts…');
   updateEdgeFinderControls();
 
   const body = { atMs };
   if (category) body.category = category;
-  if (confirmOutside) body.confirmOutside = true;
+  if (confirmOutside) body.confirmOutsideHost = confirmOutside;
 
   try {
     const res = await marking(`items/${itemId}/find-edges`, { method: 'POST', body, signal: ctrl.signal });
     if (gen !== state.edgeGen || state.itemId !== itemId) return;
-    if (res.status === 409 && res.refusal === 'OutsideConfirmationRequired' && !confirmOutside) {
+    if (res.status === 409 && res.refusal === 'OutsideConfirmationRequired') {
       const planRes = await marking(`items/${itemId}/find-edges/plan`, { signal: ctrl.signal });
       if (gen !== state.edgeGen || state.itemId !== itemId) return;
-      state.edgePending = { itemId, atMs, category };
-      $('edgeConfirmText').textContent = edgeFinderConfirmMessage(planRes.status === 200 ? planRes.body : null);
+      const message = planRes.status === 200 ? edgeFinderConfirmMessage(planRes.body) : null;
+      if (!message) {
+        edgeStatus('Could not tell where the stills would go, so nothing was sent.', 'refused');
+        return;
+      }
+      state.edgePending = { itemId, atMs, category, host: planRes.body.host };
+      $('edgeConfirmText').textContent = message;
       $('edgeConfirmBox').hidden = false;
       edgeStatus('');
       return;
     }
     if (res.status !== 200) {
-      edgeStatus(formatEdgeFinderRefusal(res.refusal, res.status), 'refused');
+      const sent = res.body?.sentStills > 0 && res.body.host ? ` ${res.body.sentStills} still(s) had already gone to ${res.body.host}.` : '';
+      edgeStatus(formatEdgeFinderRefusal(res.refusal, res.status) + sent, 'refused');
+      return;
+    }
+    if (before !== `${state.mark?.ref}|${state.captureRef}|${state.inMs}|${state.outMs}`) {
+      edgeStatus('The mark or its times changed during the search, so they were left alone. Search again if you still want a suggestion.', 'refused');
       return;
     }
     const data = res.body;
@@ -2230,7 +2244,7 @@ $('cancelEdgesBtn').addEventListener('click', () => {
 $('edgeConfirmSend').addEventListener('click', () => {
   const pending = state.edgePending;
   if (!pending || pending.itemId !== state.itemId) { clearEdgeConfirm(); return; }
-  void executeFindEdges(pending.itemId, pending.atMs, pending.category, true, true);
+  void executeFindEdges(pending.itemId, pending.atMs, pending.category, pending.host, true);
 });
 $('edgeConfirmCancel').addEventListener('click', () => {
   clearEdgeConfirm();

@@ -25,7 +25,7 @@ With no model set up, the finder offers only the camera cuts around the press an
 
 The server calls any address that speaks the OpenAI-compatible chat API. That covers local programs such as Ollama, llama.cpp and LM Studio, and outside providers used with your own key.
 
-An administrator sets the address, model name and optional key. The key is stored on the server in a file only Jellyfin can read, and is never shown again or returned by any API.
+An administrator sets the address, model name and optional key. The key is stored on the server in a file only Jellyfin can read, and is never shown again or returned by any API. It is tied to the scheme, host and port it was entered for, and saving a different one deletes it.
 
 ## What may leave the house
 
@@ -40,6 +40,8 @@ Any other address is **outside**. An administrator chooses one rule for pictures
 | **Always** | Sends without asking. |
 
 The server enforces the rule, not the page. A key is never sent over plain HTTP to an outside address. Each outside search adds an entry with the host and the number of stills to a separate edge-finder audit log, so older versions of Cleanyfin can still open the household's marks.
+
+Agreeing to a search names the host, and the server refuses if the address has changed since. The server checks the settings again before every still, so changing the address, model, key or rule stops a running search. If a search fails, the page says how many stills had already gone out.
 
 Sound and subtitle text will get their own address, model and rule when those searches are built. Turning one on never turns on another.
 

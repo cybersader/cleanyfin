@@ -61,7 +61,7 @@ public sealed class EdgeFinderSettingsStore
             EnsureLinkFree(keyPath, root);
 
             var settings = ReadSettingsLocked(settingsPath);
-            var hasKey = HasNonEmptyKeyLocked(keyPath);
+            var hasKey = ReadKeyLocked(keyPath, settings.Pictures.Address) is not null;
             return (settings, hasKey);
         }
     }
@@ -92,47 +92,50 @@ public sealed class EdgeFinderSettingsStore
             }
             else if (update.Pictures.ApiKey is { Length: > 0 } newKey)
             {
-                WriteAtomicOwnerOnly(keyPath, Encoding.UTF8.GetBytes(newKey));
+                WriteAtomicOwnerOnly(keyPath, Encoding.UTF8.GetBytes(KeyOrigin(next.Pictures.Address) + "\n" + newKey));
+            }
+            else if (ReadKeyLocked(keyPath, next.Pictures.Address) is null && File.Exists(keyPath))
+            {
+                // The address now points somewhere else, so the old provider's key goes.
+                File.Delete(keyPath);
             }
 
             PluginMarkingStore.WriteAtomic(settingsPath, SerializeSettings(next));
-            return (next, HasNonEmptyKeyLocked(keyPath));
+            return (next, ReadKeyLocked(keyPath, next.Pictures.Address) is not null);
         }
     }
 
-    /// <summary>Reads the write-only pictures API key from disk for an outgoing model call, or null if absent.</summary>
-    internal string? ReadPicturesKey()
+    /// <summary>
+    /// Reads the settings and the key they may use under one lock, so a save in between can't pair an address with
+    /// another provider's key.
+    /// </summary>
+    internal (EdgeFinderPictureJobSettings Pictures, string? Key) LoadForSearch()
     {
         var root = RequireRoot();
         lock (HouseholdMarking.Lock)
         {
-            var keyPath = Path.Combine(root, PicturesKeyFileName);
-            EnsureLinkFree(keyPath, root);
-            if (!File.Exists(keyPath))
-                return null;
-
-            if (!OperatingSystem.IsWindows() && (File.GetUnixFileMode(keyPath) & ~PrivateFile) != 0)
-            {
-                File.SetUnixFileMode(keyPath, PrivateFile);
-            }
-
-            try
-            {
-                using var fs = new FileStream(keyPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-                if (fs.Length is <= 0 or > MaxKeyBytes)
-                    throw new StoreUnreadable("EdgeFinderKeyInvalid");
-                var bytes = new byte[fs.Length];
-                fs.ReadExactly(bytes);
-                var text = new UTF8Encoding(false, true).GetString(bytes).Trim();
-                if (text.Length == 0 || text.Any(char.IsControl))
-                    throw new StoreUnreadable("EdgeFinderKeyInvalid");
-                return text;
-            }
-            catch (DecoderFallbackException)
-            {
-                throw new StoreUnreadable("EdgeFinderKeyInvalid");
-            }
+            var (settings, _) = Load();
+            return (settings.Pictures, ReadKeyLocked(Path.Combine(root, PicturesKeyFileName), settings.Pictures.Address));
         }
+    }
+
+    /// <summary>The scheme, host and port a key was entered for. A key is never used for any other.</summary>
+    private static string KeyOrigin(string address) =>
+        Uri.TryCreate(address, UriKind.Absolute, out var uri) ? uri.GetLeftPart(UriPartial.Authority) : string.Empty;
+
+    /// <summary>The saved key if it was entered for this address, otherwise null. A damaged key file counts as no key.</summary>
+    private static string? ReadKeyLocked(string keyPath, string address)
+    {
+        if (!File.Exists(keyPath))
+            return null;
+        if (!OperatingSystem.IsWindows() && (File.GetUnixFileMode(keyPath) & ~PrivateFile) != 0)
+            File.SetUnixFileMode(keyPath, PrivateFile);
+        if (new FileInfo(keyPath).Length > MaxKeyBytes + 1024)
+            return null;
+        var lines = File.ReadAllText(keyPath).Split('\n');
+        return lines.Length == 2 && lines[1].Length > 0 && !lines[1].Any(char.IsControl) &&
+            lines[0].Length > 0 && string.Equals(lines[0], KeyOrigin(address), StringComparison.OrdinalIgnoreCase)
+            ? lines[1] : null;
     }
 
     private static EdgeFinderSettingsDocument ReadSettingsLocked(string path)
@@ -217,14 +220,6 @@ public sealed class EdgeFinderSettingsStore
             w.WriteEndObject();
         }
         return ms.ToArray();
-    }
-
-    private static bool HasNonEmptyKeyLocked(string keyPath)
-    {
-        if (!File.Exists(keyPath))
-            return false;
-        var info = new FileInfo(keyPath);
-        return info.Length > 0;
     }
 
     internal static void WriteAtomicOwnerOnly(string path, byte[] bytes)

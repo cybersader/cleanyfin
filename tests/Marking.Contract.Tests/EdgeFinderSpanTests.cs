@@ -257,11 +257,11 @@ public class EdgeFinderSpanTests
     [Fact]
     public void StrictRequestParsingEnforcesClosedSchemasAndAddressRules()
     {
-        var validFind = MarkingRequests.ParseFindEdges(Encoding.UTF8.GetBytes("""{"atMs":12345,"category":"violence","confirmOutside":true}"""));
+        var validFind = MarkingRequests.ParseFindEdges(Encoding.UTF8.GetBytes("""{"atMs":12345,"category":"violence","confirmOutsideHost":"api.example.com"}"""));
         Assert.True(validFind.Accepted);
         Assert.Equal(12345, validFind.Value!.AtMs);
         Assert.Equal("violence", validFind.Value.Category);
-        Assert.True(validFind.Value.ConfirmOutside);
+        Assert.Equal("api.example.com", validFind.Value.ConfirmOutsideHost);
 
         // Non-picture core category is valid (runtime handles cuts-only).
         var profanity = MarkingRequests.ParseFindEdges(Encoding.UTF8.GetBytes("""{"atMs":5000,"category":"profanity"}"""));

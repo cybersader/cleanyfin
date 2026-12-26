@@ -35,7 +35,7 @@ public sealed record FilterImportMarksRequest(string Format, ImmutableArray<Mark
 public sealed record QuickCaptureRequest(string? DeviceId, string? DeviceName, string? Category, string Mode, bool AnyViewer = false);
 
 /// <summary>Request to suggest scene start and end around a saved press.</summary>
-public sealed record FindEdgesRequest(long AtMs, string? Category, bool ConfirmOutside = false);
+public sealed record FindEdgesRequest(long AtMs, string? Category, string? ConfirmOutsideHost = null);
 
 /// <summary>Administrator update for the picture edge-finder job.</summary>
 public sealed record EdgeFinderPictureJobUpdate(
@@ -172,7 +172,7 @@ public static class MarkingRequests
 
     public static MarkingResult<FindEdgesRequest> ParseFindEdges(ReadOnlyMemory<byte> utf8) => Bounded(utf8, root =>
     {
-        var f = Object(root, "atMs", "?category", "?confirmOutside");
+        var f = Object(root, "atMs", "?category", "?confirmOutsideHost");
         long atMs = Integer(f["atMs"], 0);
         string? category = null;
         if (Optional(f, "category") is { } catEl && catEl.ValueKind != System.Text.Json.JsonValueKind.Null)
@@ -185,8 +185,8 @@ public static class MarkingRequests
                 category = raw;
             }
         }
-        bool confirmOutside = Optional(f, "confirmOutside") is { } co && Boolean(co);
-        return new FindEdgesRequest(atMs, category, confirmOutside);
+        string? confirmOutsideHost = Optional(f, "confirmOutsideHost") is { } host ? ReadTrimmedString(host, 256) : null;
+        return new FindEdgesRequest(atMs, category, confirmOutsideHost);
     });
 
     public static readonly string[] EdgeFinderOutsideRules = ["never", "ask", "always"];

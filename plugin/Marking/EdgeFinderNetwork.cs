@@ -46,7 +46,7 @@ internal static class EdgeFinderNetwork
 {
     internal const int MaxResponseBytes = 64 * 1024;
     internal static readonly TimeSpan DefaultConnectTimeout = TimeSpan.FromSeconds(10);
-    internal static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(20);
+    internal static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(60); // a home server may load the model first
 
     /// <summary>
     /// Returns true only when <paramref name="address"/> is in an at-home range:

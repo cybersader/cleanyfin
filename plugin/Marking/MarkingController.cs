@@ -1851,13 +1851,11 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         return Json(new JsonObject
         {
             ["configured"] = plan.Configured,
-            ["location"] = plan.Location,
             ["isOutside"] = plan.IsOutside,
             ["host"] = plan.Host,
             ["outsideRule"] = plan.OutsideRule,
             ["maxStills"] = plan.MaxStills,
             ["insecureOutsideKey"] = plan.InsecureOutsideKey,
-            ["supportedCategories"] = new JsonArray(EdgeFinderSpan.SupportedPictureCategories.Select(c => (JsonNode)c).ToArray()),
         });
     });
 
@@ -1896,7 +1894,12 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             HttpContext.RequestAborted).ConfigureAwait(false);
 
         if (outcome.Refusal is not null || outcome.Suggestion is null)
-            return Refuse(outcome.Refusal ?? "EdgeFinderFailed", outcome.StatusCode);
+        {
+            // Say how many stills had already gone out, so a failed search never looks like nothing was sent.
+            var refusal = outcome.Refusal ?? "EdgeFinderFailed";
+            Response.Headers["X-Cleanyfin-Refusal"] = refusal;
+            return Json(new JsonObject { ["refusal"] = refusal, ["sentStills"] = outcome.SentStills, ["host"] = outcome.Host }, outcome.StatusCode);
+        }
 
         var s = outcome.Suggestion;
         var shotsArray = new JsonArray();
@@ -1920,6 +1923,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             ["mayContinueAfter"] = s.MayContinueAfter,
             ["uncertain"] = s.Uncertain,
             ["shots"] = shotsArray,
+            ["stoppedEarly"] = outcome.StoppedEarly,
             ["sentStills"] = outcome.SentStills,
             ["host"] = outcome.Host,
         });
