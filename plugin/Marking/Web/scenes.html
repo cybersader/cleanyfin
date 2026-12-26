@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#100f0d" />
+  <title>Cleanyfin: check scenes</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="assets/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Cleanyfin" />
+  <link rel="stylesheet" href="assets/marking.css" />
+  <link rel="stylesheet" href="assets/scenes.css" />
+</head>
+<body class="scenes" data-view="start">
+  <header class="bar">
+    <div class="brand"><img src="assets/icon.svg" alt="" width="24" height="24" /><h1>Cleanyfin</h1></div>
+    <nav class="seg-nav" aria-label="Cleanyfin pages">
+      <a href="capture">Mark</a>
+      <a href="review" aria-current="page">Review</a>
+      <a href="profiles">Profiles</a>
+      <a href="tools">Tools</a>
+    </nav>
+    <span class="account" data-needs-login hidden><span id="who"></span><button id="signOutBtn" type="button" class="ghost small">Sign out</button></span>
+  </header>
+
+  <aside id="handoffBanner" class="handoff" role="status" hidden>
+    <p id="handoffText" class="handoff-title"></p>
+    <div class="handoff-actions">
+      <button id="handoffOpen" type="button" class="light">Open scene</button>
+      <button id="handoffDismiss" type="button" class="ghost">Not now</button>
+    </div>
+  </aside>
+
+  <form id="login" class="login" hidden>
+    <div class="login-head">
+      <img src="assets/icon.svg" alt="" width="40" height="40" />
+      <div><h2>Sign in</h2><p>Use your Jellyfin account.</p></div>
+    </div>
+    <label>Name <input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" required /></label>
+    <label>Password <input id="password" type="password" autocomplete="current-password" /></label>
+    <button type="submit" class="primary">Sign in</button>
+    <p id="loginStatus" class="status" aria-live="polite"></p>
+  </form>
+
+  <main id="app" data-needs-login hidden>
+    <section id="messageView" class="screen message" hidden>
+      <h2 id="messageHead" tabindex="-1"></h2>
+      <p id="messageText"></p>
+      <button id="messageBtn" type="button" class="light" hidden>Try again</button>
+    </section>
+
+    <section id="moviesView" class="screen" aria-labelledby="moviesHead" hidden>
+      <div class="scroll pad">
+        <h2 id="moviesHead" tabindex="-1">Movies</h2>
+        <p id="moviesSub" class="sub"></p>
+        <ol id="movieList" class="rows"></ol>
+      </div>
+    </section>
+
+    <section id="listView" class="screen" aria-labelledby="listHead" hidden>
+      <div class="top">
+        <button id="listBack" type="button" class="icon-btn" aria-label="Back to movies"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4 6.5 10l6 6" /></svg></button>
+        <p id="listTitle" class="top-title"></p>
+      </div>
+      <div class="scroll pad">
+        <h2 id="listHead" tabindex="-1"></h2>
+        <p id="listSub" class="sub"></p>
+        <p id="listFile" class="sub" role="status" hidden></p>
+        <ol id="sceneList" class="rows"></ol>
+      </div>
+      <div class="foot" id="listFoot" hidden>
+        <p id="listStatus" class="said" role="status" aria-live="polite"></p>
+        <button id="listUndo" type="button" class="undo" hidden>Undo</button>
+        <button id="turnOn" type="button" class="primary wide" hidden></button>
+      </div>
+    </section>
+
+    <section id="sceneView" class="screen" aria-labelledby="sceneHead" hidden>
+      <div class="top">
+        <button id="sceneBack" type="button" class="icon-btn" aria-label="Back to scenes"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4 6.5 10l6 6" /></svg></button>
+        <h2 id="sceneHead" class="top-title" tabindex="-1"></h2>
+      </div>
+      <div id="player" class="player">
+        <video id="video" preload="auto" playsinline disablepictureinpicture></video>
+        <button id="playBtn" type="button" class="play" aria-label="Play">
+          <span class="disc">
+            <svg class="i-play" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3.5v13l11-6.5z" /></svg>
+            <svg class="i-pause" viewBox="0 0 20 20" aria-hidden="true"><path d="M6.5 4v12M13.5 4v12" /></svg>
+          </span>
+        </button>
+        <div id="noVideo" class="no-video" role="status" hidden>
+          <p id="noVideoText"></p>
+          <button id="noVideoBtn" type="button" class="light"></button>
+        </div>
+        <span id="now" class="now" aria-hidden="true"></span>
+      </div>
+      <div class="scroll work">
+        <div class="trim-area">
+          <div id="trim" class="trim">
+            <div id="cuts" aria-hidden="true"></div>
+            <div id="sel" class="sel" aria-hidden="true"></div>
+            <div id="playhead" class="playhead" aria-hidden="true"></div>
+            <div id="handleStart" class="handle start" role="slider" tabindex="0" aria-label="Start" aria-orientation="horizontal"></div>
+            <div id="handleEnd" class="handle end" role="slider" tabindex="0" aria-label="End" aria-orientation="horizontal"></div>
+            <div id="pressLine" class="press" aria-hidden="true"></div>
+          </div>
+          <p class="ends"><span id="viewFrom"></span><span id="pressNote"></span><span id="viewTo"></span></p>
+        </div>
+
+        <div class="say">
+          <h3 id="sayHead"></h3>
+          <p id="sayText"></p>
+          <div class="nudge" id="nudge">
+            <span id="nudgeLabel"></span>
+            <button id="earlier" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4 6.5 10l6 6" /></svg>Earlier</button>
+            <button id="later" type="button">Later<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4 6 6-6 6" /></svg></button>
+          </div>
+        </div>
+
+        <div class="help">
+          <div class="two">
+            <button id="findBtn" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6V3h3M14 3h3v3M17 14v3h-3M6 17H3v-3M7 10h6" /></svg><span id="findText">Find the scene</span></button>
+            <button id="previewBtn" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4.5v11l7-5.5zM10 4.5v11l7-5.5z" /></svg><span id="previewText">Preview skip</span></button>
+          </div>
+          <div id="consent" class="consent" role="alertdialog" aria-labelledby="consentText" hidden>
+            <p id="consentText"></p>
+            <div class="two">
+              <button id="consentSend" type="button" class="light">Send stills</button>
+              <button id="consentCancel" type="button">Cancel</button>
+            </div>
+          </div>
+          <p id="findStatus" class="said" role="status" aria-live="polite"></p>
+        </div>
+
+        <div class="choices">
+          <div>
+            <p id="whatLabel" class="lab">What is it?</p>
+            <div id="what" class="chips" role="group" aria-labelledby="whatLabel"></div>
+            <p id="whatError" class="said bad" role="alert"></p>
+          </div>
+          <div>
+            <p id="strongLabel" class="lab">How strong?</p>
+            <div id="strong" class="chips" role="group" aria-labelledby="strongLabel"></div>
+          </div>
+          <div>
+            <p id="doLabel" class="lab">What should happen?</p>
+            <div id="doWhat" class="chips" role="group" aria-labelledby="doLabel"></div>
+          </div>
+        </div>
+      </div>
+      <div class="foot">
+        <p id="sceneStatus" class="said" role="status" aria-live="polite"></p>
+        <button id="sceneUndo" type="button" class="undo" hidden>Undo</button>
+        <div class="decide" id="decide">
+          <button id="dropBtn" type="button">Not this one</button>
+          <button id="approveBtn" type="button" class="primary">Approve and next</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="idleView" class="screen message" hidden>
+      <h2>Pick a scene</h2>
+      <p>Choose one on the left to trim and approve it.</p>
+    </section>
+  </main>
+
+  <template id="rowTemplate">
+    <li>
+      <button type="button" class="row">
+        <span class="row-main"><strong></strong><em></em></span>
+        <span class="row-state"><svg class="tick" viewBox="0 0 20 20" aria-hidden="true"><path d="m4 10.5 4 4 8-9" /></svg><span></span></span>
+        <svg class="chev" viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4 6 6-6 6" /></svg>
+      </button>
+    </li>
+  </template>
+  <script type="module" src="assets/scenes.js"></script>
+</body>
+</html>

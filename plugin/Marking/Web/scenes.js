@@ -1,0 +1,1266 @@
+// The review page: movies with something to check, the scenes of one movie, and one scene to trim and approve.
+// The address bar holds where you are (?item=…&scene=…), so Back, reload and links from the TV all work.
+import { $, loginForm, marking, markingBlob, session, signOut, streamUrl } from './common.js';
+import {
+  CATEGORY_LABELS, MAIN_CATEGORIES, MORE_CATEGORIES, STATE_LABELS, buildScenes, clock, cutsFrom, exactValues, fileNote,
+  finderNote, fitView, growView, handleInset, howLong, listHeading, mergeCuts, moveEnd, movieNote, needsSaving,
+  nextToCheck, previewPlan, previewStep, problem, reachable, sceneNote, snap, tally, titleOf, toFraction, toMs,
+  turnOnLabel, turnedOnMessage,
+} from './scenes-core.js';
+import { auditionWindow, edgeFinderConfirmMessage, formatEdgeFinderRefusal, isEdgePictureCategory } from './tools-core.js';
+
+const video = $('video');
+const wide = window.matchMedia('(min-width: 900px)');
+const S = {
+  me: null, view: 'start', gen: 0, movies: [],
+  itemId: null, detail: null, scenes: [], poll: null,
+  // The open scene: its id, the scene as loaded, the values on screen, the trimmer's view and the end last touched.
+  cur: null, lastSceneId: null, busy: false, undo: null, moreOpen: false,
+  cuts: [], cutsState: 'none', cutsAbort: null, cutsCache: new Map(),
+  find: null, consent: null,
+  videoItem: null, noVideo: false, want: null, drag: null, preview: null, sound: null,
+  handoff: null, handoffGen: 0, needsListBehind: false,
+};
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A marking call that answers { status: 0 } when Jellyfin cannot be reached, and asks for a sign-in when it ended. */
+async function api(path, options) {
+  try {
+    const res = await marking(path, options);
+    if (res.status === 401) signInAgain();
+    return res;
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err;
+    return { status: 0, body: null, refusal: null };
+  }
+}
+
+function signInAgain() {
+  leaveScene();
+  for (const el of document.querySelectorAll('[data-needs-login]')) el.hidden = true;
+  $('handoffBanner').hidden = true;
+  $('login').hidden = false;
+  $('loginStatus').textContent = 'Your sign-in has ended. Sign in again to carry on.';
+  S.me = null;
+}
+
+// ---------------- where we are ----------------
+
+function here() {
+  const p = new URLSearchParams(location.search);
+  return { item: p.get('item'), scene: p.get('scene'), at: p.has('at') ? Number(p.get('at')) : NaN, capture: p.get('capture') };
+}
+
+function address(item, scene) {
+  const u = new URL(location.href);
+  u.search = '';
+  u.hash = '';
+  if (item) u.searchParams.set('item', item);
+  if (scene) u.searchParams.set('scene', scene);
+  return u;
+}
+
+function go(item, scene, how = 'push') {
+  const was = history.state ?? {};
+  const depth = was.depth ?? 0;
+  const next = how === 'push' ? { depth: depth + 1, list: Boolean(scene) && S.view === 'list' } : { depth, list: Boolean(scene) && Boolean(was.list) };
+  history[how === 'push' ? 'pushState' : 'replaceState'](next, '', address(item, scene));
+  return open();
+}
+
+const toList = () => (history.state?.list ? history.back() : void go(S.itemId, null, 'replace'));
+const toMovies = () => (history.state?.depth === 1 ? history.back() : void go(null, null, 'replace'));
+
+/**
+ * A link from the TV opens a scene directly, with no list behind it. Browsers skip history entries a page adds on its
+ * own, so the list is put behind the scene at the person's first tap or key, and Back then goes to the list.
+ */
+function putListBehind() {
+  if (!S.needsListBehind) return;
+  S.needsListBehind = false;
+  if (!S.cur || history.state?.list) return;
+  const depth = history.state?.depth ?? 0;
+  const at = location.href;
+  history.replaceState({ depth }, '', address(S.itemId, null));
+  history.pushState({ depth: depth + 1, list: true }, '', at);
+}
+for (const ev of ['click', 'keydown']) document.addEventListener(ev, putListBehind, true);
+
+function show(view) {
+  S.view = view;
+  document.body.dataset.view = view;
+  $('messageView').hidden = view !== 'message';
+  $('moviesView').hidden = view !== 'movies';
+  $('listView').hidden = !(view === 'list' || (view === 'scene' && wide.matches));
+  $('sceneView').hidden = view !== 'scene';
+  $('idleView').hidden = !(view === 'list' && wide.matches);
+}
+
+function message(head, text, retry = null) {
+  leaveScene();
+  $('messageHead').textContent = head;
+  $('messageText').textContent = text;
+  $('messageBtn').hidden = !retry;
+  $('messageBtn').onclick = retry;
+  show('message');
+}
+
+/** Draws whatever the address says. Runs on load, on Back and Forward, and after every step inside the page. */
+async function open() {
+  if (!S.me?.mayMark) return;
+  const gen = ++S.gen;
+  const { item, scene } = here();
+  if (S.cur && (S.cur.id !== scene || S.itemId !== item)) leaveScene();
+  if (!item) {
+    closeItem();
+    if (!(await loadMovies(gen))) return;
+    show('movies');
+    document.title = 'Cleanyfin: check scenes';
+    return;
+  }
+  if (S.itemId !== item) {
+    closeItem();
+    S.itemId = item;
+    if (!(await loadItem())) return;
+    if (gen !== S.gen) return;
+  }
+  const chosen = scene ? S.scenes.find((s) => s.id === scene) : null;
+  if (scene && !chosen) return void go(item, null, 'replace');
+  if (!scene && wide.matches) {
+    const first = S.scenes.find((s) => s.state === 'check');
+    if (first) return void go(item, first.id, 'replace');
+  }
+  if (chosen) openScene(chosen);
+  else {
+    show('list');
+    renderList();
+    document.title = `Cleanyfin: ${titleOf(S.detail.item)}`;
+    const row = S.lastSceneId && $('sceneList').querySelector(`[data-id="${CSS.escape(S.lastSceneId)}"]`);
+    if (row) row.focus({ preventScroll: true }); else $('listHead').focus({ preventScroll: true });
+  }
+}
+
+window.addEventListener('popstate', () => void open());
+wide.addEventListener('change', () => {
+  if (!['list', 'scene'].includes(S.view)) return;
+  show(S.view);
+  if (!S.cur) return;
+  S.needsListBehind = !history.state?.list && !wide.matches;
+  drawTrim();
+});
+
+// ---------------- movies ----------------
+
+async function loadMovies(gen) {
+  const res = await api('items');
+  if (gen !== S.gen) return false;
+  if (res.status !== 200) {
+    message('The movies could not be loaded', problem(res, 'load your movies'), () => void open());
+    return false;
+  }
+  S.movies = res.body?.items ?? [];
+  $('moviesSub').textContent = S.movies.length
+    ? 'Pick a movie to check the scenes you marked.'
+    : 'No scenes yet. Press your Cleanyfin button on the TV remote during a movie, or open Mark on your phone while the movie plays.';
+  $('movieList').replaceChildren(...S.movies.map((it) => row({
+    id: it.itemId, main: titleOf(it), note: movieDetail(it), state: it.toCheck > 0 ? 'check' : it.waiting > 0 ? 'waiting' : 'on',
+    says: movieNote(it), onPick: () => void go(it.itemId, null),
+  })));
+  return true;
+}
+
+function movieDetail(it) {
+  if (!it.lastPressAtUnix) return '';
+  const day = new Date(it.lastPressAtUnix * 1000);
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(day).setHours(0, 0, 0, 0)) / 86_400_000);
+  const when = days <= 0 ? 'today' : days === 1 ? 'yesterday' : day.toLocaleDateString(undefined, { month: 'long', day: 'numeric', ...(days > 300 ? { year: 'numeric' } : {}) });
+  return `Marked ${when}`;
+}
+
+function row({ id, main, note, state, says, onPick, current = false }) {
+  const li = $('rowTemplate').content.firstElementChild.cloneNode(true);
+  const btn = li.querySelector('.row');
+  btn.dataset.id = id;
+  btn.dataset.state = state;
+  if (current) btn.setAttribute('aria-current', 'true');
+  btn.querySelector('strong').textContent = main;
+  btn.querySelector('em').textContent = note;
+  btn.querySelector('.row-state > span').textContent = says;
+  btn.addEventListener('click', onPick);
+  return li;
+}
+
+// ---------------- the scenes of one movie ----------------
+
+function closeItem() {
+  clearTimeout(S.poll);
+  Object.assign(S, { itemId: null, detail: null, scenes: [], undo: null, lastSceneId: null });
+  S.cutsCache.clear();
+  say('list', '');
+  unloadVideo();
+}
+
+/** Reads the title again. Keeps what is on screen in the open scene unless someone else changed that scene. */
+async function loadItem({ quiet = false } = {}) {
+  const itemId = S.itemId;
+  const res = await api(`items/${itemId}`);
+  if (S.itemId !== itemId) return false;
+  if (res.status !== 200) {
+    if (quiet) return false;
+    message('This movie could not be opened', problem(res, 'open this movie'), () => void open());
+    S.itemId = null;
+    return false;
+  }
+  S.detail = res.body;
+  S.scenes = buildScenes(res.body);
+  clearTimeout(S.poll);
+  if (fileNote(res.body)?.busy) S.poll = setTimeout(() => void refresh(), 2000);
+  return true;
+}
+
+async function refresh() {
+  if (!S.itemId || !S.me) return;
+  // Never under a moving finger or a running save; look again shortly instead.
+  if (S.busy || S.drag || !(await loadItem({ quiet: true }))) {
+    clearTimeout(S.poll);
+    if (fileNote(S.detail)?.busy) S.poll = setTimeout(() => void refresh(), 2000);
+    return;
+  }
+  renderList();
+  if (S.cur) {
+    const now = S.scenes.find((s) => s.id === S.cur.id);
+    if (now && now.mark?.rev === S.cur.scene.mark?.rev && now.mark?.state === S.cur.scene.mark?.state) S.cur.scene = now;
+    drawScene();
+  }
+}
+
+const durationMs = () => S.detail?.binding?.durationMs || S.detail?.item?.runtimeMs || null;
+
+function renderList() {
+  if (!S.detail) return;
+  const t = tally(S.scenes);
+  const { head, sub } = listHeading(t, S.scenes.length);
+  const mine = S.scenes.filter((s) => s.state === 'check').every((s) => s.press?.author === S.me.user);
+  $('listTitle').textContent = titleOf(S.detail.item);
+  $('listHead').textContent = head;
+  $('listSub').textContent = sub ?? (mine ? 'You pressed the button at these moments.' : 'These moments were marked during the movie.');
+  const file = fileNote(S.detail);
+  $('listFile').hidden = !file;
+  $('listFile').textContent = file?.text ?? '';
+  const focused = $('sceneList').contains(document.activeElement) ? document.activeElement.dataset.id : null;
+  $('sceneList').replaceChildren(...S.scenes.map((s) => {
+    const li = row({
+      id: s.id, main: clock(s.atMs), note: sceneNote(s), state: s.state, says: STATE_LABELS[s.state], current: S.cur?.id === s.id,
+      // Beside an open scene the list switches scenes in place, so Back still leaves the movie in one step.
+      onPick: () => void go(S.itemId, s.id, S.view === 'scene' ? 'replace' : 'push'),
+    });
+    if (s.state === 'unused' && S.me.mayReview) {
+      const undo = document.createElement('button');
+      undo.type = 'button';
+      undo.className = 'row-undo';
+      undo.textContent = 'Undo';
+      undo.setAttribute('aria-label', `Undo, use the scene at ${clock(s.atMs)} again`);
+      undo.addEventListener('click', () => void undoDrop(s));
+      li.append(undo);
+    }
+    return li;
+  }));
+  if (focused) $('sceneList').querySelector(`[data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+  const label = S.me.mayReview && S.detail.binding ? turnOnLabel(t) : '';
+  $('turnOn').hidden = !label;
+  if (!S.busy) $('turnOn').textContent = label;
+  $('turnOn').disabled = S.busy;
+  $('idleView').querySelector('h2').textContent = t.toCheck || !S.scenes.length ? 'Pick a scene' : 'Every scene is checked';
+  $('idleView').querySelector('p').textContent = t.toCheck ? 'Choose one on the left to trim and approve it.'
+    : label ? 'Turn them on with the button on the left, or choose a scene to change it.' : 'Choose a scene on the left to change it.';
+  drawFeet();
+}
+
+/** One line of news in the bottom bar of the list or the scene, with Undo when it can be taken back. */
+function say(where, text, tone = '', undo = null) {
+  const el = $(where === 'list' ? 'listStatus' : 'sceneStatus');
+  el.textContent = text;
+  el.dataset.tone = tone;
+  if (undo) S.undo = { id: undo, where };
+  else if (S.undo?.where === where) S.undo = null;
+  drawFeet();
+}
+
+function drawFeet() {
+  $('listUndo').hidden = S.undo?.where !== 'list';
+  $('sceneUndo').hidden = S.undo?.where !== 'scene';
+  $('listFoot').hidden = !$('listStatus').textContent && $('turnOn').hidden;
+}
+
+function setBusy(on) {
+  S.busy = on;
+  for (const el of document.querySelectorAll('#listUndo, #sceneUndo, .row-undo, #turnOn')) el.disabled = on;
+  if (S.cur) drawDecision();
+}
+
+async function turnOn() {
+  if (S.busy) return;
+  const before = tally(S.scenes);
+  const muted = S.scenes.filter((s) => ['approved', 'on'].includes(s.state) && s.action === 'mute').length;
+  setBusy(true);
+  $('turnOn').textContent = 'Turning on…';
+  say('list', '');
+  const res = await api(`items/${S.itemId}/publish`, { method: 'POST', body: {} });
+  const ok = res.status === 200;
+  await loadItem({ quiet: true });
+  setBusy(false);
+  renderList();
+  if (ok) say('list', turnedOnMessage(res.body, { muted, dropped: before.onButUnchecked }), 'good');
+  else say('list', problem(res, 'turn on the skips'), 'bad');
+}
+
+// ---------------- one scene ----------------
+
+const draftKey = (id) => `cleanyfin-review:${S.itemId}:${id}`;
+const original = (s) => ({ startMs: s.startMs, endMs: s.endMs, category: s.category, severity: s.severity, action: s.action });
+const stamp = (s) => (s.mark ? `${s.mark.ref}@${s.mark.rev}:${s.mark.state}` : 'press');
+
+/** Trims survive a reload, in this tab only, until the scene is decided or someone else changes it. */
+function keepDraft() {
+  const { scene, v } = S.cur;
+  try {
+    if (JSON.stringify(v) === JSON.stringify(original(scene))) sessionStorage.removeItem(draftKey(scene.id));
+    else sessionStorage.setItem(draftKey(scene.id), JSON.stringify({ stamp: stamp(scene), v }));
+  } catch { /* private mode: the trim simply does not survive a reload */ }
+}
+function readDraft(scene) {
+  try {
+    const d = JSON.parse(sessionStorage.getItem(draftKey(scene.id)) ?? 'null');
+    return d?.stamp === stamp(scene) && Number.isFinite(d.v?.startMs) && d.v.endMs > d.v.startMs ? d.v : null;
+  } catch { return null; }
+}
+const dropDraft = (id) => { try { sessionStorage.removeItem(draftKey(id)); } catch { /* nothing was kept */ } };
+
+function canEdit(s = S.cur?.scene) {
+  if (!s || !S.me) return false;
+  return S.me.mayReview || !s.mark || (s.mark.state === 'proposed' && s.mark.provenance?.by === S.me.user);
+}
+
+/** What the gold button does here: approve, save for someone else to approve, or simply move on. */
+function decision() {
+  const { scene, v } = S.cur;
+  const changed = needsSaving(scene, v) || scene.replaced;
+  const m = scene.mark;
+  if (!canEdit()) return 'next';
+  const mayApprove = S.me.mayReview && (S.me.selfApproval !== false || (!changed && m && m.provenance?.by !== S.me.user && m.editedBy !== S.me.user));
+  if (!changed && ['approved', 'on'].includes(scene.state)) return 'done';
+  if (mayApprove) return 'approve';
+  return changed ? 'save' : 'next';
+}
+
+function openScene(scene) {
+  if (S.cur?.id === scene.id) { show('scene'); renderList(); return; }
+  const v = readDraft(scene) ?? original(scene);
+  S.cur = { id: scene.id, scene, v, last: 'start', view: null };
+  S.lastSceneId = scene.id;
+  S.moreOpen = false;
+  S.needsListBehind = !history.state?.list && !wide.matches;
+  say('list', '');
+  $('findStatus').textContent = '';
+  $('whatError').textContent = '';
+  closeConsent();
+  refit(false);
+  show('scene');
+  $('sceneView').querySelector('.work').scrollTop = 0;
+  renderList();
+  drawScene();
+  loadVideo();
+  seek(v.startMs);
+  if (canEdit(scene)) void loadCuts(scene);
+  $('sceneHead').focus({ preventScroll: true });
+  $('sceneList').querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
+}
+
+function leaveScene() {
+  if (!S.cur) return;
+  stopCuts();
+  stopFind();
+  stopPreview();
+  stopSound();
+  video.pause();
+  S.drag = null;
+  S.cur = null;
+  S.cuts = [];
+  S.cutsState = 'none';
+  $('sceneStatus').textContent = '';
+}
+
+const anchorMs = (s) => s.press?.atMs ?? Math.round((s.startMs + s.endMs) / 2);
+
+function drawScene() {
+  const { scene } = S.cur;
+  const i = S.scenes.findIndex((s) => s.id === scene.id);
+  $('sceneHead').textContent = S.scenes.length > 1 ? `Scene ${i + 1} of ${S.scenes.length}` : `Scene at ${clock(scene.atMs)}`;
+  document.title = `Cleanyfin: scene at ${clock(scene.atMs)}`;
+  drawTrim();
+  drawChoices();
+  drawDecision();
+}
+
+function chip(text, pressed, onPick, attrs = {}) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = text;
+  if (pressed != null) b.setAttribute('aria-pressed', String(pressed));
+  for (const [k, val] of Object.entries(attrs)) b.setAttribute(k, val);
+  b.disabled = !canEdit();
+  b.addEventListener('click', onPick);
+  return b;
+}
+
+/** Redraws a chip group without losing the keyboard's place in it. */
+function fill(group, chips) {
+  const at = [...group.children].indexOf(document.activeElement);
+  const was = at >= 0 ? document.activeElement.textContent : null;
+  group.replaceChildren(...chips);
+  if (was) ([...group.children].find((b) => b.textContent === was) ?? group.children[Math.min(at, group.children.length - 1)])?.focus();
+}
+
+function choose(change) {
+  Object.assign(S.cur.v, change);
+  if ('category' in change) {
+    $('whatError').textContent = '';
+    closeConsent();
+  }
+  say('scene', '');
+  keepDraft();
+  drawTrim();
+  drawChoices();
+  drawDecision();
+}
+
+function drawChoices() {
+  const { v, scene } = S.cur;
+  const shown = [...MAIN_CATEGORIES, ...(S.moreOpen ? MORE_CATEGORIES : MORE_CATEGORIES.filter((c) => c === v.category))];
+  fill($('what'), [
+    ...shown.map((c) => chip(CATEGORY_LABELS[c], v.category === c, () => choose({ category: c }))),
+    chip(S.moreOpen ? 'Fewer' : 'More', null, () => { S.moreOpen = !S.moreOpen; drawChoices(); }, { 'aria-expanded': String(S.moreOpen) }),
+  ]);
+  $('what').lastElementChild.disabled = false;
+  // Values this page does not offer stay visible on a scene that already has them, so nothing changes silently.
+  const strong = [[1, 'Mild'], [2, 'Strong'], [3, 'Extreme']];
+  if (scene.severity === 0) strong.unshift([0, 'Not rated']);
+  fill($('strong'), strong.map(([n, text]) => chip(text, v.severity === n, () => choose({ severity: n }))));
+  const acts = [['skip', 'Skip it'], ['mute', 'Mute the sound']];
+  if (scene.action === 'cut') acts.push(['cut', 'Cut it out exactly']);
+  if (scene.action === 'mark') acts.push(['mark', 'Only note it']);
+  fill($('doWhat'), acts.map(([a, text]) => chip(text, v.action === a, () => choose({ action: a }))));
+}
+
+function drawDecision() {
+  const { scene } = S.cur;
+  const what = decision();
+  const next = nextToCheck(S.scenes, scene.id);
+  const file = fileNote(S.detail);
+  const approve = $('approveBtn');
+  approve.textContent = S.busy ? 'Saving…' : {
+    approve: ['approved', 'on'].includes(scene.state) ? 'Approve changes' : next ? 'Approve and next' : 'Approve',
+    save: 'Save for approval', next: next ? 'Next scene' : 'Back to scenes', done: 'Done',
+  }[what];
+  approve.disabled = S.busy || (Boolean(file) && ['approve', 'save'].includes(what));
+  const drop = $('dropBtn');
+  drop.hidden = !S.me.mayReview || scene.state === 'unused';
+  drop.disabled = S.busy || (Boolean(file) && !scene.mark);
+  $('decide').dataset.only = drop.hidden ? '1' : '0';
+  $('findBtn').disabled = !canEdit() || (S.busy && !S.find);
+  $('trim').dataset.locked = canEdit() ? '0' : '1';
+  const standing = file?.text ?? (!canEdit() ? 'Someone else marked this scene, so only a household reviewer can change it.'
+    : what === 'next' ? 'You saved this one, so someone else has to approve it.'
+      : scene.replaced ? 'The movie file was replaced after this was approved. Check the start and end again.' : '');
+  if (standing && (!$('sceneStatus').textContent || $('sceneStatus').dataset.tone === 'standing')) say('scene', standing, 'standing');
+  else if (!standing && $('sceneStatus').dataset.tone === 'standing') say('scene', '');
+}
+
+// ---------------- approve, drop, undo ----------------
+
+/** Moves on after a decision: the next scene to check, or the list when none is left. */
+async function moveOn(fromId, text, undo = null) {
+  const next = nextToCheck(S.scenes, fromId);
+  const left = tally(S.scenes).toCheck;
+  if (next) {
+    await go(S.itemId, next, 'replace');
+    say('scene', `${text} ${left === 1 ? 'This is the last one to check.' : `${left} left to check.`}`, 'good', undo);
+    return;
+  }
+  const news = () => { renderList(); say('list', text, 'good', undo); };
+  if (history.state?.list) {
+    // Back is what a person expects after the last scene, and it leaves no stale scene in the history.
+    window.addEventListener('popstate', () => setTimeout(news, 0), { once: true });
+    history.back();
+  } else {
+    await go(S.itemId, null, 'replace');
+    news();
+  }
+}
+
+/** Someone else changed the scene first: show theirs, keep nothing of ours, and say so. */
+async function showNewest(id, res) {
+  dropDraft(id);
+  if (!(await loadItem())) return;
+  const now = S.scenes.find((s) => s.id === id);
+  leaveScene();
+  if (now) openScene(now); else await go(S.itemId, null, 'replace');
+  say(now ? 'scene' : 'list', problem(res), 'bad');
+}
+
+const STALE = { status: 409, refusal: 'StaleRevision' };
+const isStale = (res) => res.status === 409 && ['StaleRevision', 'NotProposed'].includes(res.refusal);
+const markPath = (ref, verb = '') => `marks/${encodeURIComponent(ref)}${verb && `/${verb}`}`;
+const post = (path, body) => api(path, { method: 'POST', body });
+
+/** A press can only be decided once: another phone may have done it since this page read the list. */
+async function pressStillOpen(scene) {
+  const res = await api(`items/${S.itemId}`);
+  if (res.status !== 200) return res;
+  const now = buildScenes(res.body).find((s) => s.id === scene.id);
+  return now && stamp(now) === stamp(scene) ? null : STALE;
+}
+
+async function approve() {
+  if (S.busy || !S.cur) return;
+  const what = decision();
+  const { scene, v, id } = S.cur;
+  if (what === 'done') return toList();
+  if (what === 'next') {
+    const next = nextToCheck(S.scenes, id);
+    return next ? void go(S.itemId, next, 'replace') : toList();
+  }
+  if (!v.category) {
+    $('whatError').textContent = 'Choose what it is first.';
+    $('what').scrollIntoView({ block: 'center' });
+    $('what').firstElementChild.focus({ preventScroll: true });
+    return;
+  }
+  if (scene.replaced && !scene.press) {
+    say('scene', 'This scene came from a subtitle scan or an import of the old file. Choose "Not this one", then scan or import again in Tools.', 'bad');
+    return;
+  }
+  stopFind();
+  stopPreview();
+  stopSound();
+  setBusy(true);
+  say('scene', '');
+  let res = { status: 200, body: scene.mark };
+  const exact = exactValues(scene, v);
+  if (!scene.mark || scene.replaced) {
+    res = (await pressStillOpen(scene)) ?? await post('marks', { captureRef: scene.press.ref, exact });
+  } else if (needsSaving(scene, v) || scene.state === 'unused') {
+    res = await api(markPath(scene.mark.ref), { method: 'PUT', body: { rev: scene.mark.rev, ...exact } });
+  }
+  const saved = res.status === 200 || res.status === 201 ? res.body : null;
+  // Exactly the revision that was just saved, or the one on screen, is approved: never a newer one from elsewhere.
+  if (saved && what === 'approve') res = await post(markPath(saved.ref, 'accept'), { rev: saved.rev });
+  const approved = saved && res.status === 200;
+  // A scene from a replaced file is done again on the new file; the old one must go, or nothing can be turned on.
+  if (approved && scene.replaced) await post(markPath(scene.mark.ref, 'withdraw'), { rev: scene.mark.rev });
+  if (S.cur?.id !== id) { setBusy(false); return; }
+  if (isStale(res)) { setBusy(false); return showNewest(id, res); }
+  if (saved) {
+    dropDraft(id);
+    await loadItem({ quiet: true });
+  }
+  setBusy(false);
+  if (!S.cur) return;
+  if (what === 'approve' ? approved : saved) return moveOn(id, what === 'approve' ? 'Approved.' : 'Saved. A household reviewer still has to approve it.');
+  if (saved) {
+    // Saved but not approved: carry on from the saved version, with the reason.
+    const now = S.scenes.find((s) => s.id === id || s.mark?.ref === saved.ref);
+    if (now) { S.cur.scene = now; S.cur.v = original(now); }
+    renderList();
+    drawScene();
+  }
+  say('scene', problem(res, 'approve this scene'), 'bad');
+}
+
+async function drop() {
+  if (S.busy || !S.cur) return;
+  const { scene, id } = S.cur;
+  stopFind();
+  stopPreview();
+  stopSound();
+  setBusy(true);
+  say('scene', '');
+  let mark = scene.mark;
+  let res = { status: 200 };
+  if (!mark) {
+    // A bare press has nothing to turn down yet, so it becomes a rough mark first and that is what is turned down.
+    res = (await pressStillOpen(scene)) ?? await post('marks', { captureRef: scene.press.ref });
+    mark = res.status === 201 ? res.body : null;
+  }
+  if (mark) res = await post(markPath(mark.ref, mark.state === 'accepted' ? 'withdraw' : 'reject'), { rev: mark.rev });
+  if (S.cur?.id !== id) { setBusy(false); return; }
+  if (isStale(res)) { setBusy(false); return showNewest(id, res); }
+  if (res.status !== 200) {
+    await loadItem({ quiet: true });
+    setBusy(false);
+    say('scene', problem(res, 'drop this scene'), 'bad');
+    return;
+  }
+  dropDraft(id);
+  await loadItem({ quiet: true });
+  setBusy(false);
+  if (S.cur) await moveOn(id, `The scene at ${clock(scene.atMs)} will not be used.`, id);
+}
+
+/** Puts a dropped scene back as it was: to check, or approved if it had been approved. */
+async function undoDrop(scene) {
+  if (S.busy || !scene?.mark) return;
+  const m = scene.mark;
+  setBusy(true);
+  let res;
+  if (scene.refined && m.category) {
+    res = await api(markPath(m.ref), { method: 'PUT', body: { rev: m.rev, ...exactValues(scene, original(scene)) } });
+    if (res.status === 200 && m.state === 'withdrawn') res = await post(markPath(m.ref, 'accept'), { rev: res.body.rev });
+  } else {
+    res = await post('marks', { captureRef: scene.press.ref });
+  }
+  await loadItem({ quiet: true });
+  setBusy(false);
+  const ok = res.status === 200 || res.status === 201;
+  renderList();
+  if (S.cur) {
+    const now = S.scenes.find((s) => s.id === S.cur.id);
+    if (now && stamp(now) !== stamp(S.cur.scene)) { leaveScene(); openScene(now); } else drawScene();
+  }
+  const text = ok ? `The scene at ${clock(scene.atMs)} is back${m.state === 'withdrawn' ? ' and approved' : ' in the list to check'}.` : problem(res, 'bring this scene back');
+  say(S.cur ? 'scene' : 'list', text, ok ? 'good' : 'bad');
+}
+
+// ---------------- trimmer ----------------
+
+const trim = $('trim');
+const ends = { start: $('handleStart'), end: $('handleEnd') };
+const valueOf = (which) => S.cur.v[which === 'start' ? 'startMs' : 'endMs'];
+
+function refit(settle = true) {
+  const { v, scene } = S.cur;
+  S.cur.view = fitView({ startMs: v.startMs, endMs: v.endMs, pressMs: scene.press?.atMs ?? null, durationMs: durationMs() });
+  if (!settle) return;
+  trim.dataset.settle = '1';
+  setTimeout(() => { trim.dataset.settle = '0'; }, 220);
+}
+
+function drawTrim() {
+  const { v, view, scene, last } = S.cur;
+  const at = (ms) => `${toFraction(view, ms) * 100}%`;
+  const width = trim.clientWidth || 1;
+  $('sel').style.left = at(v.startMs);
+  $('sel').style.width = `${((v.endMs - v.startMs) / (view.b - view.a)) * 100}%`;
+  const inset = `${handleInset(((v.endMs - v.startMs) / (view.b - view.a)) * width)}px`;
+  for (const which of ['start', 'end']) {
+    const h = ends[which];
+    h.style.left = at(valueOf(which));
+    h.style.setProperty('--in', inset);
+    h.setAttribute('aria-valuemin', '0');
+    h.setAttribute('aria-valuemax', String(Math.round((durationMs() ?? view.b) / 100) / 10));
+    h.setAttribute('aria-valuenow', String(Math.round(valueOf(which) / 100) / 10));
+    h.setAttribute('aria-valuetext', clock(valueOf(which), true));
+    h.setAttribute('aria-disabled', String(!canEdit()));
+  }
+  $('cuts').replaceChildren(...S.cuts.filter((c) => c > view.a && c < view.b).map((c) => {
+    const tick = document.createElement('div');
+    tick.className = 'cut';
+    tick.style.left = at(c);
+    return tick;
+  }));
+  const press = scene.press?.atMs;
+  const inView = press != null && press >= view.a && press <= view.b;
+  $('pressLine').hidden = !inView;
+  if (inView) $('pressLine').style.left = at(press);
+  $('pressNote').textContent = press == null ? '' : inView ? 'Dashed line: your press' : `Your press: ${clock(press)}`;
+  $('viewFrom').textContent = clock(view.a);
+  $('viewTo').textContent = clock(view.b);
+  const verb = { mute: 'Mutes', mark: 'Notes' }[v.action] ?? 'Skips';
+  $('sayHead').textContent = `${verb} ${howLong(v.endMs - v.startMs)}`;
+  const how = !canEdit() ? '' : S.cutsState === 'loading' ? ' Drag the gold handles. Still looking for camera cuts to snap to.'
+    : S.cuts.length ? ' Drag the gold handles. They snap to camera cuts.' : ' Drag the gold handles.';
+  $('sayText').textContent = `${clock(v.startMs, true)} to ${clock(v.endMs, true)}.${how}`;
+  $('nudge').hidden = !canEdit();
+  $('nudgeLabel').textContent = `Move the ${last}`;
+  $('earlier').setAttribute('aria-label', `Move the ${last} 0.1 seconds earlier`);
+  $('later').setAttribute('aria-label', `Move the ${last} 0.1 seconds later`);
+  drawPlayhead();
+}
+
+function moveTo(which, ms) {
+  Object.assign(S.cur.v, moveEnd(which, ms, S.cur.v, durationMs()));
+  S.cur.last = which;
+}
+
+/** One end moved by the keyboard or the small buttons: exact, without snapping. */
+function nudge(which, byMs) {
+  if (!S.cur || !canEdit() || S.busy) return;
+  stopPreview();
+  stopSound();
+  video.pause();
+  moveTo(which, valueOf(which) + byMs);
+  if (!reachable(S.cur.view, S.cur.v.startMs, S.cur.v.endMs, durationMs())) refit();
+  seek(valueOf(which));
+  say('scene', '');
+  keepDraft();
+  drawTrim();
+  drawDecision();
+}
+
+const EDGE_PX = 20;
+function dragStep(t) {
+  const d = S.drag;
+  if (!d || !S.cur) return;
+  const box = trim.getBoundingClientRect();
+  const x = d.x - d.grab - box.left;
+  // Held at the edge of the strip, the strip shows more of the movie on that side.
+  const side = !d.moved ? 0 : x < EDGE_PX ? -1 : x > box.width - EDGE_PX ? 1 : 0;
+  if (side && d.t) {
+    const { view } = S.cur;
+    const grown = growView(view, side, (view.b - view.a) * 0.9 * Math.min(0.1, (t - d.t) / 1000), durationMs());
+    if (grown.a !== view.a || grown.b !== view.b) { S.cur.view = grown; d.grew = true; dragTo(); }
+  }
+  d.t = t;
+  d.raf = requestAnimationFrame(dragStep);
+}
+
+function dragTo() {
+  const d = S.drag;
+  const box = trim.getBoundingClientRect();
+  const f = Math.min(1, Math.max(0, (d.x - d.grab - box.left) / box.width));
+  const { view } = S.cur;
+  moveTo(d.which, snap(toMs(view, f), S.cuts, (view.b - view.a) / box.width));
+  seek(valueOf(d.which));
+  drawTrim();
+}
+
+for (const which of ['start', 'end']) {
+  const h = ends[which];
+  h.addEventListener('pointerdown', (e) => {
+    if (!S.cur || !canEdit() || S.busy || S.drag || e.button > 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    h.setPointerCapture(e.pointerId);
+    h.focus({ preventScroll: true });
+    stopPreview();
+    stopSound();
+    video.pause();
+    say('scene', '');
+    const box = trim.getBoundingClientRect();
+    // The handle stays under the finger where it was grabbed, so touching it alone never moves it.
+    const grab = e.clientX - (box.left + toFraction(S.cur.view, valueOf(which)) * box.width);
+    S.drag = { which, id: e.pointerId, from: e.clientX, x: e.clientX, grab, moved: false, grew: false, t: 0, raf: 0 };
+    S.cur.last = which;
+    seek(valueOf(which));
+    drawTrim();
+    S.drag.raf = requestAnimationFrame(dragStep);
+  });
+  h.addEventListener('pointermove', (e) => {
+    const d = S.drag;
+    if (!d || d.id !== e.pointerId || !S.cur) return;
+    d.x = e.clientX;
+    if (!d.moved && Math.abs(d.x - d.from) < 3) return;
+    d.moved = true;
+    dragTo();
+  });
+  const drop = (e) => {
+    const d = S.drag;
+    if (!d || d.id !== e.pointerId) return;
+    cancelAnimationFrame(d.raf);
+    S.drag = null;
+    if (!S.cur) return;
+    if (d.grew || !reachable(S.cur.view, S.cur.v.startMs, S.cur.v.endMs, durationMs())) refit();
+    keepDraft();
+    drawTrim();
+    drawDecision();
+  };
+  h.addEventListener('pointerup', drop);
+  h.addEventListener('pointercancel', drop);
+  h.addEventListener('lostpointercapture', drop);
+  h.addEventListener('focus', () => { if (S.cur && S.cur.last !== which) { S.cur.last = which; drawTrim(); } });
+  h.addEventListener('keydown', (e) => {
+    const dir = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key];
+    if (!dir || e.altKey || e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    nudge(which, dir * (e.shiftKey ? 1000 : 100));
+  });
+}
+
+// Anywhere else on the strip moves the picture, never the scene.
+trim.addEventListener('pointerdown', (e) => {
+  if (!S.cur || e.button > 0) return;
+  e.preventDefault();
+  trim.setPointerCapture(e.pointerId);
+  stopPreview();
+  stopSound();
+  const to = (ev) => {
+    const box = trim.getBoundingClientRect();
+    seek(toMs(S.cur.view, Math.min(1, Math.max(0, (ev.clientX - box.left) / box.width))));
+  };
+  to(e);
+  const move = (ev) => { if (ev.pointerId === e.pointerId && S.cur) to(ev); };
+  trim.addEventListener('pointermove', move);
+  for (const ev of ['pointerup', 'pointercancel']) trim.addEventListener(ev, () => trim.removeEventListener('pointermove', move), { once: true });
+});
+
+for (const [id, by] of [['earlier', -100], ['later', 100]]) {
+  // A press moves 0.1 seconds; holding keeps going.
+  let timer = null;
+  let held = false;
+  const stop = () => { clearTimeout(timer); timer = null; };
+  $(id).addEventListener('pointerdown', () => {
+    held = false;
+    stop();
+    const again = () => { held = true; nudge(S.cur?.last, by); timer = setTimeout(again, 110); };
+    timer = setTimeout(again, 450);
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave', 'blur']) $(id).addEventListener(ev, stop);
+  $(id).addEventListener('contextmenu', (e) => e.preventDefault());
+  $(id).addEventListener('click', () => { stop(); if (!held) nudge(S.cur?.last, by); held = false; });
+}
+window.addEventListener('resize', () => { if (S.cur) drawTrim(); });
+
+// ---------------- video ----------------
+
+const track = () => S.detail?.binding?.tracks?.find((t) => t.kind === 'video') ?? null;
+const toMedia = (ms) => { const c = track(); return c ? (ms - c.anchorSourceMs) / 1000 + (c.anchorPts * c.timeBase[0]) / c.timeBase[1] : ms / 1000; };
+const toSource = (t) => { const c = track(); return c ? c.anchorSourceMs + t * 1000 - (c.anchorPts * c.timeBase[0] * 1000) / c.timeBase[1] : t * 1000; };
+const nowMs = () => Math.max(0, toSource(video.currentTime));
+
+function loadVideo() {
+  if (S.videoItem === S.itemId) return;
+  S.videoItem = S.itemId;
+  S.noVideo = false;
+  $('noVideo').hidden = true;
+  $('player').dataset.loading = '1';
+  // The start time in the address makes iPhones paint that frame before the first tap on Play.
+  video.src = `${streamUrl(S.itemId)}#t=${Math.max(0, toMedia(S.cur.v.startMs)).toFixed(3)}`;
+  drawPreviewButton();
+}
+
+function unloadVideo() {
+  if (!S.videoItem) return;
+  S.videoItem = null;
+  video.removeAttribute('src');
+  video.load();
+}
+
+/** Shows a moment. Seeks are sent one at a time, always the newest, so dragging stays smooth on a slow phone. */
+function seek(ms) {
+  S.want = Math.max(0, ms);
+  showNow(S.want);
+  pumpSeek();
+}
+function pumpSeek() {
+  if (S.want == null || S.noVideo || video.readyState < 1 || video.seeking) return;
+  const t = Math.max(0, toMedia(S.want));
+  S.want = null;
+  video.currentTime = Number.isFinite(video.duration) ? Math.min(t, Math.max(0, video.duration - 0.05)) : t;
+}
+
+let shownMs = 0;
+function showNow(ms) {
+  shownMs = ms;
+  $('now').textContent = clock(ms, true);
+  drawPlayhead();
+}
+function drawPlayhead() {
+  if (!S.cur) return;
+  const f = toFraction(S.cur.view, shownMs);
+  $('playhead').hidden = f < 0 || f > 1;
+  $('playhead').style.left = `${f * 100}%`;
+}
+
+let following = 0;
+function follow(run) {
+  if (run !== following || video.paused || !S.cur) return;
+  const now = nowMs();
+  if (S.preview && !video.seeking) {
+    const step = previewStep(S.preview, now);
+    video.muted = step === 'silent';
+    if (step === 'stop') { stopPreview(); seek(S.cur.v.startMs); return; }
+    if (step === 'jump') video.currentTime = toMedia(S.preview.endMs) + 0.02;
+  }
+  showNow(nowMs());
+  requestAnimationFrame(() => follow(run));
+}
+
+video.addEventListener('loadedmetadata', pumpSeek);
+video.addEventListener('seeked', () => { if (S.want == null && !S.drag && video.paused && S.cur) showNow(shownMs); pumpSeek(); });
+video.addEventListener('loadeddata', () => {
+  $('player').dataset.loading = '0';
+  // Some browsers play the sound of a file whose picture they cannot decode.
+  if (S.videoItem && video.videoWidth === 0) cannotPlay();
+});
+video.addEventListener('waiting', () => { $('player').dataset.loading = '1'; });
+for (const ev of ['playing', 'canplay', 'pause']) video.addEventListener(ev, () => { $('player').dataset.loading = '0'; });
+video.addEventListener('play', () => { $('playBtn').dataset.playing = '1'; $('playBtn').setAttribute('aria-label', 'Pause'); follow(++following); });
+video.addEventListener('pause', () => {
+  $('playBtn').dataset.playing = '0';
+  $('playBtn').setAttribute('aria-label', 'Play');
+  if (S.preview && !video.ended && !video.seeking) stopPreview();
+});
+video.addEventListener('ended', () => stopPreview());
+video.addEventListener('error', async () => {
+  const itemId = S.videoItem;
+  if (!itemId || !video.getAttribute('src')) return;
+  // A file the browser cannot decode and a server that did not answer look the same to the player, so ask.
+  const res = await fetch(streamUrl(itemId), { headers: { Range: 'bytes=0-0' } }).catch(() => null);
+  if (S.videoItem === itemId) cannotPlay(res?.ok ? null : 'load');
+});
+
+function cannotPlay(why = null) {
+  stopPreview();
+  S.noVideo = true;
+  $('player').dataset.loading = '0';
+  $('noVideoText').textContent = why === 'load'
+    ? 'The movie did not load. Check the connection to Jellyfin, then try again.'
+    : 'This browser cannot play this movie file. You can still set the start and end here, and use Play the sound to check them.';
+  $('noVideoBtn').hidden = why !== 'load';
+  $('noVideoBtn').textContent = 'Try again';
+  $('noVideo').hidden = false;
+  drawPreviewButton();
+}
+$('noVideoBtn').addEventListener('click', () => { S.videoItem = null; loadVideo(); if (S.cur) seek(S.cur.v.startMs); });
+
+$('playBtn').addEventListener('click', () => {
+  if (S.preview) { stopPreview(); return; }
+  stopSound();
+  video.muted = false;
+  if (video.paused) video.play().catch(() => {}); else video.pause();
+});
+
+function drawPreviewButton() {
+  $('previewText').textContent = S.noVideo ? (S.sound ? 'Stop the sound' : 'Play the sound')
+    : S.preview ? 'Stop preview' : S.cur?.v.action === 'mute' ? 'Preview mute' : 'Preview skip';
+}
+
+function startPreview() {
+  S.preview = previewPlan(S.cur.v, durationMs());
+  S.want = null;
+  video.currentTime = Math.max(0, toMedia(S.preview.fromMs));
+  drawPreviewButton();
+  video.play().catch(() => { stopPreview(); say('scene', 'The preview did not start. Tap Preview again.', 'bad'); });
+}
+function stopPreview() {
+  if (!S.preview) return;
+  S.preview = null;
+  video.muted = false;
+  video.pause();
+  drawPreviewButton();
+}
+
+/** For a file this browser cannot play: up to 15 seconds of its sound around the scene, made by Jellyfin on the spot. */
+async function playSound() {
+  const win = auditionWindow(S.cur.v.startMs, S.cur.v.endMs, durationMs());
+  if (!win) return;
+  const sound = { abort: new AbortController(), audio: null, url: null };
+  S.sound = sound;
+  drawPreviewButton();
+  say('scene', 'Getting the sound…');
+  let res;
+  try { res = await markingBlob(`items/${S.itemId}/audio-preview?startMs=${win[0]}&endMs=${win[1]}`, { signal: sound.abort.signal }); } catch { res = { status: 0 }; }
+  if (S.sound !== sound) return;
+  if (!res.blob) { stopSound(); say('scene', 'Jellyfin could not make a sound preview of this scene. Try again in a moment.', 'bad'); return; }
+  sound.url = URL.createObjectURL(res.blob);
+  sound.audio = new Audio(sound.url);
+  const { startMs, endMs, action } = S.cur.v;
+  const tick = () => {
+    if (S.sound !== sound) return;
+    const now = win[0] + sound.audio.currentTime * 1000;
+    sound.audio.muted = action === 'mute' && now >= startMs && now < endMs;
+    showNow(now);
+    requestAnimationFrame(tick);
+  };
+  sound.audio.addEventListener('ended', () => { if (S.sound === sound) { stopSound(); say('scene', ''); } });
+  say('scene', endMs + 1000 > win[1] ? 'Playing the first 15 seconds.' : 'Playing the sound from 2 seconds before the start.');
+  sound.audio.play().then(tick, () => { if (S.sound === sound) { stopSound(); say('scene', 'The sound did not start. Tap Play the sound again.', 'bad'); } });
+}
+function stopSound() {
+  const s = S.sound;
+  if (!s) return;
+  S.sound = null;
+  s.abort.abort();
+  s.audio?.pause();
+  if (s.url) URL.revokeObjectURL(s.url);
+  drawPreviewButton();
+}
+
+$('previewBtn').addEventListener('click', () => {
+  if (!S.cur) return;
+  if (S.preview) return stopPreview();
+  if (S.sound) { stopSound(); say('scene', ''); return; }
+  if (S.noVideo) void playSound(); else startPreview();
+});
+
+// ---------------- camera cuts, looked up quietly in the background ----------------
+
+function stopCuts() {
+  S.cutsAbort?.abort();
+  S.cutsAbort = null;
+  if (S.cutsState === 'loading') S.cutsState = 'none';
+}
+
+function addCuts(scene, shots) {
+  const all = mergeCuts(S.cutsCache.get(scene.id) ?? [], cutsFrom(shots));
+  S.cutsCache.set(scene.id, all);
+  if (S.cur?.id === scene.id) { S.cuts = all; S.cutsState = 'ready'; if (!S.drag) drawTrim(); }
+}
+
+/**
+ * The server reads a stretch of the movie to find cuts, one search at a time, and that can take minutes. Trimming works
+ * meanwhile. A busy server is asked again later without bothering anyone, and any failure only means no ticks.
+ */
+async function loadCuts(scene) {
+  stopCuts();
+  const known = S.cutsCache.get(scene.id);
+  if (known) { S.cuts = known; S.cutsState = 'ready'; drawTrim(); return; }
+  const ctrl = new AbortController();
+  S.cutsAbort = ctrl;
+  S.cutsState = 'loading';
+  drawTrim();
+  const itemId = S.itemId;
+  try {
+    // Someone stepping quickly through the list should not start a search for every scene they pass.
+    await sleep(500);
+    for (let tries = 0; tries < 60 && !ctrl.signal.aborted; tries++) {
+      const res = await api(`items/${itemId}/find-edges`, { method: 'POST', body: { atMs: anchorMs(scene) }, signal: ctrl.signal });
+      if (ctrl.signal.aborted) return;
+      if (res.status === 200) { addCuts(scene, res.body?.shots); return; }
+      if (res.refusal !== 'SearchAlreadyRunning') break;
+      await sleep(5000);
+    }
+  } catch { /* stopped, or the connection dropped */ }
+  if (S.cutsAbort === ctrl) { S.cutsAbort = null; S.cutsState = 'none'; if (S.cur) drawTrim(); }
+}
+
+// ---------------- find the scene ----------------
+
+const findSay = (text, tone = '') => { $('findStatus').textContent = text; $('findStatus').dataset.tone = tone; };
+const onScreen = () => (S.cur ? `${S.itemId}|${S.cur.id}|${S.cur.scene.mark?.rev}|${S.cur.v.startMs}|${S.cur.v.endMs}|${S.cur.v.category}` : null);
+
+function closeConsent() {
+  S.consent = null;
+  $('consent').hidden = true;
+}
+
+function drawFind() {
+  $('findText').textContent = S.find ? 'Stop searching' : 'Find the scene';
+  $('findBtn').setAttribute('aria-busy', String(Boolean(S.find)));
+}
+
+function stopFind() {
+  const was = S.find;
+  S.find = null;
+  was?.ctrl.abort();
+  closeConsent();
+  drawFind();
+  return was;
+}
+
+const answered = (res) => res.status !== 409 || res.refusal !== 'SearchAlreadyRunning';
+
+async function find(confirmHost = null) {
+  if (!S.cur || !canEdit() || S.find) return;
+  // The quiet search for cuts gives way: the server runs one at a time, and this one returns the cuts as well.
+  stopCuts();
+  stopPreview();
+  stopSound();
+  closeConsent();
+  const { scene, v } = S.cur;
+  const run = { ctrl: new AbortController(), sentTo: confirmHost };
+  S.find = run;
+  drawFind();
+  drawTrim();
+  const itemId = S.itemId;
+  const { category } = v;
+  const mine = () => S.find === run;
+  const end = (text, tone) => {
+    S.find = null;
+    drawFind();
+    if (text != null) findSay(text, tone);
+    if (S.cur && S.cutsState !== 'ready' && !S.consent) void loadCuts(S.cur.scene);
+  };
+  const ask = (plan) => {
+    const text = edgeFinderConfirmMessage(plan);
+    if (!text) return end('Could not tell where the stills would go, so nothing was sent.', 'bad');
+    S.consent = { host: plan.host };
+    end('');
+    $('consentText').textContent = text;
+    $('consent').hidden = false;
+    $('consent').scrollIntoView({ block: 'nearest' });
+    $('consentSend').focus({ preventScroll: true });
+  };
+  try {
+    let model = Boolean(confirmHost);
+    if (!confirmHost && isEdgePictureCategory(category)) {
+      findSay('Getting ready to search…');
+      const res = await api(`items/${itemId}/find-edges/plan`, { signal: run.ctrl.signal });
+      if (!mine()) return;
+      if (res.status !== 200) return end(res.status ? formatEdgeFinderRefusal(res.refusal, res.status) : problem(res, 'start the search'), 'bad');
+      const plan = res.body;
+      model = Boolean(plan?.configured);
+      if (model && plan.isOutside) {
+        if (plan.outsideRule === 'never') return end(`${formatEdgeFinderRefusal('OutsideModelNotAllowed', 403)} Nothing was sent.`, 'bad');
+        if (plan.insecureOutsideKey) return end(formatEdgeFinderRefusal('InsecureOutsideKey', 422), 'bad');
+        if (plan.outsideRule === 'ask') return ask(plan);
+        run.sentTo = plan.host;
+      }
+    }
+    findSay(model ? 'Looking at the pictures around your press. This can take a few minutes.' : 'Looking for camera cuts. This can take a minute.');
+    const before = onScreen();
+    const body = { atMs: anchorMs(scene), ...(category ? { category } : {}), ...(confirmHost ? { confirmOutsideHost: confirmHost } : {}) };
+    let res;
+    // The search this one replaced may need a moment to let go of the server.
+    for (let tries = 0; tries < 10; tries++) {
+      res = await api(`items/${itemId}/find-edges`, { method: 'POST', body, signal: run.ctrl.signal });
+      if (!mine() || answered(res)) break;
+      await sleep(700);
+      if (!mine()) return;
+    }
+    if (!mine()) return;
+    if (res.status === 409 && res.refusal === 'OutsideConfirmationRequired') {
+      const again = await api(`items/${itemId}/find-edges/plan`, { signal: run.ctrl.signal });
+      if (mine()) ask(again.body);
+      return;
+    }
+    if (res.status !== 200) {
+      const sent = res.body?.sentStills > 0 && res.body.host ? ` ${res.body.sentStills} still(s) may already have gone to ${res.body.host}.` : '';
+      return end((res.status ? formatEdgeFinderRefusal(res.refusal, res.status) : problem(res, 'finish the search')) + sent, 'bad');
+    }
+    addCuts(scene, res.body?.shots);
+    if (before !== onScreen()) return end('You changed this scene during the search, so its start and end were left alone. Search again if you still want a suggestion.', 'bad');
+    const r = res.body;
+    if (r?.found && r.startMs != null && r.endMs > r.startMs) {
+      Object.assign(S.cur.v, moveEnd('end', r.endMs, { startMs: Math.max(0, Math.round(r.startMs)), endMs: r.endMs }, durationMs()));
+      S.cur.last = 'start';
+      refit();
+      seek(S.cur.v.startMs);
+      keepDraft();
+      drawDecision();
+    }
+    end(finderNote(r, category));
+    drawTrim();
+  } catch {
+    if (mine()) end('The search was interrupted. Try again.', 'bad');
+  }
+}
+
+$('findBtn').addEventListener('click', () => {
+  if (!S.find) return void find();
+  const was = stopFind();
+  findSay(was.sentTo ? `Search stopped. Some stills may already have gone to ${was.sentTo}.` : 'Search stopped. Nothing was changed.');
+  if (S.cur) void loadCuts(S.cur.scene);
+});
+$('consentSend').addEventListener('click', () => { const c = S.consent; if (c) void find(c.host); $('findBtn').focus({ preventScroll: true }); });
+$('consentCancel').addEventListener('click', () => {
+  closeConsent();
+  findSay('Search canceled. Nothing was sent.');
+  if (S.cur && S.cutsState !== 'ready') void loadCuts(S.cur.scene);
+  $('findBtn').focus({ preventScroll: true });
+});
+
+// ---------------- opened from the TV ----------------
+
+/** Finds the scene a link or the TV means: the press itself, or the nearest scene within half a minute. */
+function sceneFor(capture, atMs) {
+  const exact = capture && S.scenes.find((s) => s.press?.ref === capture || s.mark?.provenance?.from?.includes(capture));
+  if (exact) return exact;
+  if (!Number.isFinite(atMs)) return null;
+  const near = (s) => Math.min(Math.abs((s.press?.atMs ?? s.atMs) - atMs), Math.abs(s.atMs - atMs));
+  const [best] = [...S.scenes].sort((a, b) => near(a) - near(b));
+  return best && near(best) <= 30_000 ? best : null;
+}
+
+async function openFromLink(item, capture, atMs, how) {
+  if (S.itemId !== item) {
+    leaveScene();
+    closeItem();
+    S.itemId = item;
+    if (!(await loadItem())) return;
+  } else if (!(await loadItem())) return;
+  const scene = sceneFor(capture, atMs);
+  await go(item, scene?.id ?? null, how);
+  if (!scene && Number.isFinite(atMs)) {
+    say('list', capture
+      ? `Your press at ${clock(atMs)} has not reached Jellyfin yet. Open this page again in a moment.`
+      : `There is no saved scene near ${clock(atMs)}. Press the button during the movie, or add one in Tools.`);
+  }
+}
+
+async function checkHandoff() {
+  if (!session() || !S.me?.mayMark) return;
+  const gen = S.handoffGen;
+  const res = await api('handoff');
+  if (gen !== S.handoffGen) return;
+  const h = res.status === 200 && res.body?.active ? res.body : null;
+  // Nothing to offer when that scene is already open.
+  const open = h && S.cur && h.captureRef && S.cur.scene.press?.ref === h.captureRef;
+  S.handoff = open ? null : h;
+  $('handoffBanner').hidden = !S.handoff;
+  if (S.handoff) $('handoffText').textContent = `Open the scene you just marked in ${h.itemName ?? 'this movie'} at ${clock(h.atMs)}?`;
+}
+
+async function closeHandoff() {
+  S.handoffGen++;
+  S.handoff = null;
+  $('handoffBanner').hidden = true;
+  await api('handoff', { method: 'DELETE' });
+}
+
+$('handoffOpen').addEventListener('click', async () => {
+  const h = S.handoff;
+  if (!h) return;
+  await closeHandoff();
+  // Trims on the open scene are kept in this tab, so switching loses nothing.
+  await openFromLink(h.itemId, h.captureRef ?? null, Number(h.atMs), S.view === 'scene' ? 'replace' : 'push');
+});
+$('handoffDismiss').addEventListener('click', () => void closeHandoff());
+
+// ---------------- wiring ----------------
+
+$('listBack').addEventListener('click', toMovies);
+$('sceneBack').addEventListener('click', toList);
+$('turnOn').addEventListener('click', () => void turnOn());
+$('approveBtn').addEventListener('click', () => void approve());
+$('dropBtn').addEventListener('click', () => void drop());
+for (const id of ['listUndo', 'sceneUndo']) $(id).addEventListener('click', () => void undoDrop(S.scenes.find((s) => s.id === S.undo?.id)));
+$('signOutBtn').addEventListener('click', async () => {
+  try { for (const k of Object.keys(sessionStorage)) if (k.startsWith('cleanyfin-review:')) sessionStorage.removeItem(k); } catch { /* nothing kept */ }
+  await signOut();
+  location.reload();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') { video.pause(); return; }
+  void checkHandoff();
+  // Presses made during the movie should be here when the parent looks at the phone again.
+  if (S.view === 'movies') void loadMovies(S.gen);
+  else if (S.view === 'list') void refresh();
+});
+
+let watching = null;
+loginForm('Browser', async () => {
+  const me = await api('me');
+  if (me.status === 401) return;
+  if (me.status !== 200) {
+    message(me.refusal === 'NotAPerson' ? 'Sign in as a person' : 'This page could not start', problem(me, 'load this page'), () => location.reload());
+    return;
+  }
+  S.me = me.body;
+  $('loginStatus').textContent = '';
+  $('who').textContent = session()?.name ?? '';
+  if (!S.me.mayMark) {
+    message('This account cannot check scenes', 'It can mark moments during a movie, and a household reviewer checks them. By default every Jellyfin administrator is a reviewer. To check scenes here, sign out and sign in with such an account.');
+    return;
+  }
+  watching ??= window.setInterval(() => { if (document.visibilityState === 'visible') void checkHandoff(); }, 15_000);
+  const link = here();
+  if (link.item && (link.capture || Number.isFinite(link.at))) await openFromLink(link.item, link.capture, link.at, 'replace');
+  else {
+    await open();
+    // With one movie to check there is nothing to pick.
+    const todo = S.movies.filter((m) => m.toCheck > 0);
+    if (S.view === 'movies' && todo.length === 1) await go(todo[0].itemId, null, 'push');
+  }
+  void checkHandoff();
+});
