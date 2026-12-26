@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
-  CATEGORY_LABELS, MAIN_CATEGORIES, MORE_CATEGORIES, buildScenes, clock, cutsFrom, exactValues, fileNote, finderNote,
-  fitView, growView, handleInset, howLong, listHeading, mergeCuts, moveEnd, movieNote, needsSaving, nextToCheck,
+  CATEGORY_LABELS, MAIN_CATEGORIES, MORE_CATEGORIES, buildScenes, canAct, clock, cutNeedsTools, cutsFrom, exactValues, fileNote, finderNote,
+  fitView, growView, handleInset, howLong, knownMarks, listHeading, mergeCuts, moveEnd, movieNote, needsSaving, nextToCheck,
   pressRange, previewPlan, previewStep, problem, reachable, sceneNote, settled, snap, tally, titleOf, toFraction, toMs,
-  turnOnLabel, turnedOnMessage,
+  turnOffWarning, turnOnLabel, turnedOnMessage,
 } from '../../../plugin/Marking/Web/scenes-core.js';
 
 const press = (ref, atMs, more = {}) => ({ ref, atMs, kind: 'point', category: 'sex_nudity', window: { beforeMs: 5000, afterMs: 1500 }, ...more });
@@ -57,18 +57,21 @@ test('a dropped scene stays as "Not used" until something newer stands for the s
 });
 
 test('turned on, changed since, and still on the TV are told apart', () => {
-  const s = buildScenes(detail([], [
+  const d = detail([], [
     mark('mark:on', 'accepted', null, { turnedOn: 'current' }),
     mark('mark:edited', 'accepted', null, { turnedOn: 'older', startMs: 11_000 }),
     mark('mark:gone', 'withdrawn', null, { turnedOn: 'current', startMs: 12_000 }),
     mark('mark:open', 'proposed', null, { turnedOn: 'older', startMs: 13_000 }),
-  ]));
+  ]);
+  const s = buildScenes(d);
   assert.deepEqual(s.map((x) => [x.state, x.behind]), [['on', false], ['approved', true], ['unused', true], ['check', true]]);
   assert.match(sceneNote(s[1]), /changed since it was turned on/);
   assert.match(sceneNote(s[2]), /still on the TV for now/);
-  const t = tally(s);
+  const t = tally(s, d);
   assert.deepEqual([t.toCheck, t.turnOn, t.again, t.turnOff, t.onButUnchecked, t.on], [1, 1, 1, 1, 1, 1]);
-  assert.equal(turnOnLabel(t), 'Turn on 1 and turn off 1');
+  // The one waiting for a check goes off as well, and the page says so before the tap.
+  assert.equal(turnOnLabel(t), 'Turn on 1 and turn off 2');
+  assert.match(turnOffWarning(t), /1 scene is on now but has a newer version to check.*turns it off until you approve/);
 });
 
 test('a replaced file sends its scenes back to be checked, but only once the new file is known', () => {
@@ -98,9 +101,73 @@ test('headings and the bottom bar say what is left', () => {
 
 test('the next scene is the next one to check, wrapping once', () => {
   const scenes = [['a', 'check'], ['b', 'on'], ['c', 'check'], ['d', 'unused']].map(([id, state]) => ({ id, state }));
-  assert.equal(nextToCheck(scenes, 'a'), 'c');
-  assert.equal(nextToCheck(scenes, 'c'), 'a');
-  assert.equal(nextToCheck([{ id: 'a', state: 'check' }], 'a'), null);
+  const me = { user: 'me', mayReview: true, selfApproval: true };
+  assert.equal(nextToCheck(scenes, 'a', me), 'c');
+  assert.equal(nextToCheck(scenes, 'c', me), 'a');
+  assert.equal(nextToCheck([{ id: 'a', state: 'check' }], 'a', me), null);
+});
+
+test('a person is only sent on to scenes they can take further', () => {
+  const by = (id, who, more = {}) => ({ id, state: 'check', refined: true, mark: { provenance: { by: who }, editedBy: who, ...more } });
+  const parent = { user: 'parent', mayReview: true, selfApproval: false };
+  const kid = { user: 'kid', mayReview: false, mayMark: true, selfApproval: false };
+  const press = { id: 'press', state: 'check', mark: null };
+  assert.equal(canAct(by('a', 'parent'), parent), false);
+  assert.equal(canAct(by('a', 'parent'), { ...parent, selfApproval: true }), true);
+  assert.equal(canAct(by('b', 'kid'), parent), true);
+  assert.equal(canAct(by('b', 'kid', { editedBy: 'parent' }), parent), false);
+  assert.equal(canAct({ ...by('c', 'parent'), refined: false }, parent), true); // a rough one can still be saved
+  assert.equal(canAct({ ...by('c', 'parent'), replaced: true }, parent), true);
+  assert.equal(canAct(press, kid), true);
+  assert.equal(canAct(by('d', 'kid'), kid), false);
+  // Two scenes this parent saved themselves: no going round between them.
+  assert.equal(nextToCheck([by('a', 'parent'), by('b', 'parent')], 'a', parent), null);
+  assert.equal(nextToCheck([by('a', 'parent'), by('b', 'parent'), press], 'a', parent), 'press');
+});
+
+test('a dropped mark counts as still on even when another mark stands for its press', () => {
+  const d = detail([press('cap:a', 20_000)], [mark('mark:1', 'withdrawn', 'cap:a', { turnedOn: 'current' }), mark('mark:2', 'accepted', 'cap:a', { turnedOn: 'current' })]);
+  const scenes = buildScenes(d);
+  assert.equal(scenes.length, 1);
+  assert.deepEqual([tally(scenes, d).turnOff, turnOnLabel(tally(scenes, d))], [1, 'Turn off 1 dropped scene']);
+  // Withdrawn because the scene was approved again on the new file: nothing left to turn off.
+  const redone = detail([press('cap:a', 20_000)], [mark('mark:1', 'withdrawn', 'cap:a', { turnedOn: 'current', fileChanged: true }), mark('mark:2', 'accepted', 'cap:a')]);
+  assert.equal(turnOnLabel(tally(buildScenes(redone), redone)), 'Turn on 1 approved skip');
+});
+
+test('the marks a decision was based on are named exactly', () => {
+  const d = detail([press('cap:a', 1), press('cap:b', 2)], [mark('mark:1', 'rejected', 'cap:a'), mark('mark:2', 'proposed', 'cap:b')]);
+  assert.deepEqual(knownMarks(d, 'cap:a'), [{ ref: 'mark:1', rev: 1, state: 'rejected' }]);
+  assert.deepEqual(knownMarks(d, 'cap:c'), []);
+});
+
+test('a scene placed again on the new file hides the old one until that is approved', () => {
+  const old = mark('mark:old', 'accepted', 'cap:a', { fileChanged: true, turnedOn: 'current' });
+  const rows = (m) => buildScenes(detail([press('cap:a', 20_000)], [old, m])).map((s) => s.mark.ref);
+  assert.deepEqual(rows(mark('mark:new', 'proposed', 'cap:a')), ['mark:new']);
+  // Dropped again: the old one still needs a decision, so it is back.
+  assert.deepEqual(rows(mark('mark:new', 'rejected', 'cap:a')), ['mark:old']);
+});
+
+test('an exact cut keeps its times unless Tools sets them', () => {
+  const [s] = buildScenes(detail([], [mark('mark:1', 'accepted', null, { action: 'cut' })]));
+  const v = { startMs: s.startMs, endMs: s.endMs, category: s.category, severity: s.severity, action: 'cut' };
+  assert.equal(cutNeedsTools(s, v), false);
+  assert.equal(cutNeedsTools(s, { ...v, severity: 3 }), false);
+  assert.equal(cutNeedsTools(s, { ...v, endMs: v.endMs + 100 }), true);
+  assert.equal(cutNeedsTools(s, { ...v, endMs: v.endMs + 100, action: 'skip' }), false);
+  assert.equal(cutNeedsTools({ ...s, replaced: true }, v), true);
+});
+
+test('a press on a filtered copy never lends its time to the movie', () => {
+  const filtered = press('cap:f', 60_000, { clock: { kind: 'filtered', planRev: 'plan:1' } });
+  const [bare] = buildScenes(detail([filtered]));
+  assert.deepEqual([bare.unplaced, bare.pressMs, bare.state, canAct(bare, { mayReview: true })], [true, null, 'check', false]);
+  assert.match(sceneNote(bare), /filtered copy/);
+  // Mapped by the server into a rough mark: that mark's times count, not the raw press.
+  const [rough] = buildScenes(detail([filtered], [mark('mark:1', 'proposed', 'cap:f', { boundsSource: 'capture-window', startMs: 90_000, endMs: 96_500 })]));
+  assert.deepEqual([rough.unplaced, rough.pressMs, rough.startMs, rough.endMs, rough.atMs], [false, null, 90_000, 96_500, 90_000]);
+  assert.equal(buildScenes(detail([press('cap:s', 60_000, { clock: { kind: 'source' } })]))[0].pressMs, 60_000);
 });
 
 test('only real changes are saved, and a household label goes with its category', () => {
@@ -197,6 +264,7 @@ test('a preview plays up to the scene, jumps or stays silent, and stops', () => 
   const skip = previewPlan({ startMs: 10_000, endMs: 15_000, action: 'skip' });
   assert.deepEqual([6999, 7000, 9999, 10_000, 14_999, 15_000, 18_000].map((t) => previewStep(skip, t)), ['play', 'play', 'play', 'jump', 'jump', 'play', 'stop']);
   assert.equal(previewStep(previewPlan({ startMs: 10_000, endMs: 15_000, action: 'mute' }), 12_000), 'silent');
+  for (const [action, step] of [['cut', 'jump'], ['mark', 'play']]) assert.equal(previewStep(previewPlan({ startMs: 10_000, endMs: 15_000, action }), 12_000), step);
   assert.deepEqual([previewPlan({ startMs: 1000, endMs: 9000 }, 10_000).fromMs, previewPlan({ startMs: 1000, endMs: 9000 }, 10_000).toMs], [0, 10_000]);
 });
 
@@ -228,7 +296,12 @@ test('turning on says what happened, and what has not happened yet', () => {
   assert.match(on({ annotations: 1, emittedSkipSegments: 1 }), /1 skip is turned on/);
   assert.match(on({ segmentsRefreshed: false }), /not picked up the change yet.*next media segment scan/);
   assert.match(on({ segmentType: 'Unknown' }), /ignores the segment type/);
-  assert.match(on({ emittedSkipSegments: 2, notNativelySkippable: 1 }, { muted: 1 }), /1 scene is muted, not skipped/);
+  assert.match(on({ emittedSkipSegments: 2, notNativelySkippable: 1, emittedMutes: 1 }), /1 scene is muted, not skipped/);
+  // A mute the settings leave out is not called muted.
+  const leftOut = on({ emittedSkipSegments: 2, notNativelySkippable: 1, emittedMutes: 0, notes: 0 });
+  assert.match(leftOut, /1 scene was left out by the category/);
+  assert.doesNotMatch(leftOut, /muted, not skipped/);
+  assert.match(on({ emittedSkipSegments: 2, notes: 1 }), /1 scene is a note only/);
   assert.match(on({ emittedSkipSegments: 2 }), /1 scene was left out/);
   assert.match(on({}, { dropped: 1 }), /off until you approve/);
   assert.match(on({ annotations: 0, emittedSkipSegments: 0 }), /Nothing in this movie is skipped/);

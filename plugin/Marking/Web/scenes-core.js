@@ -73,6 +73,9 @@ export function pressRange(press, durationMs = null) {
 
 const isOpen = (m) => m.state === 'proposed' || m.state === 'accepted';
 
+/** When the button was pressed, in movie time. A press made while watching a filtered copy counts on that copy's clock. */
+const pressTime = (press) => (press && (press.clock?.kind ?? 'source') === 'source' ? press.atMs : null);
+
 /**
  * The title's scenes in movie order. A press that became a mark is that mark's row, never a second one; a dropped mark
  * keeps a row only while nothing newer stands for the same press. A mark made on a file that was replaced is back to
@@ -87,15 +90,18 @@ export function buildScenes(detail) {
   const add = (mark, press) => {
     const replaced = Boolean(mark && detail.binding && mark.fileChanged && isOpen(mark));
     const refined = mark?.boundsSource === 'reviewer';
-    const range = refined ? { startMs: mark.startMs, endMs: mark.endMs }
-      : press ? pressRange(press, durationMs) : { startMs: mark.startMs, endMs: mark.endMs };
+    const pressMs = pressTime(press);
+    // Without a movie time of its own a press uses its mark's; without a mark either, only Tools can place it.
+    const unplaced = !mark && pressMs == null;
+    const range = unplaced ? { startMs: 0, endMs: 0 }
+      : !refined && pressMs != null ? pressRange(press, durationMs) : { startMs: mark.startMs, endMs: mark.endMs };
     const state = !mark || mark.state === 'proposed' || replaced ? 'check'
       : mark.state !== 'accepted' ? 'unused' : mark.turnedOn === 'current' ? 'on' : 'approved';
     const id = press && !taken.has(press.ref) ? press.ref : mark.ref;
     if (press) taken.add(press.ref);
     scenes.push({
-      id, mark: mark ?? null, press: press ?? null, state, replaced, refined, ...range,
-      atMs: refined ? mark.startMs : press?.atMs ?? range.startMs,
+      id, mark: mark ?? null, press: press ?? null, state, replaced, refined, unplaced, pressMs, ...range,
+      atMs: unplaced ? Number.MAX_SAFE_INTEGER : refined ? mark.startMs : pressMs ?? range.startMs,
       category: mark?.category ?? HINT[press?.category] ?? (CATEGORY_LABELS[press?.category] ? press.category : null),
       label: CATEGORY_LABELS[mark?.category] ?? PRESS_LABELS[press?.category] ?? CATEGORY_LABELS[press?.category] ?? 'Not labeled yet',
       severity: mark?.severity ?? DEFAULT_SEVERITY,
@@ -105,8 +111,12 @@ export function buildScenes(detail) {
     });
   };
   const pressOf = (m) => (m.provenance?.from ?? []).map((r) => presses.get(r)).find(Boolean) ?? null;
+  const redone = standing(detail, ['proposed']);
   // Marks on the current file come first, so they, not a leftover from the old file, stand for the press.
-  for (const m of marks.filter(isOpen).sort((a, b) => Number(Boolean(a.fileChanged)) - Number(Boolean(b.fileChanged)))) add(m, pressOf(m));
+  for (const m of marks.filter(isOpen).sort((a, b) => Number(Boolean(a.fileChanged)) - Number(Boolean(b.fileChanged)))) {
+    // Placed again on the new file and waiting for approval: approving that one retires this one.
+    if (!(m.fileChanged && fromAny(m, redone))) add(m, pressOf(m));
+  }
   for (const m of marks.filter((x) => !isOpen(x)).reverse()) {
     const press = pressOf(m);
     if (!press || !taken.has(press.ref)) add(m, press);
@@ -115,8 +125,21 @@ export function buildScenes(detail) {
   return scenes.sort((a, b) => a.atMs - b.atMs || a.id.localeCompare(b.id));
 }
 
+const fromAny = (m, refs) => (m.provenance?.from ?? []).some((r) => refs.has(r));
+
+/** Presses that a mark on the current file, in one of these states, stands for. */
+function standing(detail, states) {
+  if (!detail?.binding) return new Set();
+  return new Set((detail.marks ?? []).filter((m) => !m.fileChanged && states.includes(m.state)).flatMap((m) => m.provenance?.from ?? []));
+}
+
+/** Every mark that came from a press, as this page has it: the server refuses a decision when that is no longer true. */
+export const knownMarks = (detail, pressRef) => (detail?.marks ?? []).filter((m) => (m.provenance?.from ?? []).includes(pressRef))
+  .map((m) => ({ ref: m.ref, rev: m.rev, state: m.state }));
+
 /** Row text under the time: what it is, how long, and anything the parent has to know about it. */
 export function sceneNote(s) {
+  if (s.unplaced) return `${s.label}, pressed in a filtered copy`;
   const parts = [s.label];
   if (s.refined) parts.push(`${s.action === 'mute' ? 'muted for ' : ''}${howLong(s.endMs - s.startMs, false)}`);
   if (s.replaced) parts.push('the movie file was replaced');
@@ -124,28 +147,44 @@ export function sceneNote(s) {
   return parts.join(', ');
 }
 
-/** Counts for the heading and the bottom bar. "off" are dropped scenes the TV still follows. */
-export function tally(scenes) {
+/**
+ * Counts for the heading and the bottom bar. "turnOff" are dropped marks the TV still follows, counted from the marks
+ * themselves: one of two marks from the same press has no row of its own once it is dropped, but its skip is still on.
+ */
+export function tally(scenes, detail) {
   const n = (f) => scenes.filter(f).length;
+  const now = standing(detail, ['proposed', 'accepted']);
+  const dropped = (detail?.marks ?? []).filter((m) => !isOpen(m) && m.turnedOn && !(detail.binding && m.fileChanged && fromAny(m, now)));
   return {
     toCheck: n((s) => s.state === 'check'), turnOn: n((s) => s.state === 'approved'), on: n((s) => s.state === 'on'),
     again: n((s) => s.state === 'approved' && s.behind),
-    turnOff: n((s) => s.state === 'unused' && s.behind), onButUnchecked: n((s) => s.state === 'check' && s.behind),
+    turnOff: dropped.length, onButUnchecked: n((s) => s.state === 'check' && s.behind && !s.replaced),
     onlySkips: scenes.filter((s) => s.state === 'approved').every((s) => s.action === 'skip' || s.action === 'cut'),
   };
 }
 
 export function turnOnLabel(t) {
   const what = (n) => (t.onlySkips ? plural(n, 'approved skip') : plural(n, 'approved scene'));
-  if (t.turnOn && t.turnOff) return `Turn on ${t.turnOn} and turn off ${t.turnOff}`;
+  if (!t.turnOn && !t.turnOff) return '';
+  // A scene that is on but has a newer version to check goes off too, so the button says so before the tap.
+  const off = t.turnOff + (t.onButUnchecked ?? 0);
+  if (t.turnOn && off) return `Turn on ${t.turnOn} and turn off ${off}`;
   if (t.turnOn) return `Turn on ${what(t.turnOn)}`;
-  return t.turnOff ? `Turn off ${plural(t.turnOff, 'dropped scene')}` : '';
+  return `Turn off ${plural(off, t.onButUnchecked ? 'scene' : 'dropped scene')}`;
+}
+
+/** Why the button above also turns something off that nobody dropped; null when it does not. */
+export function turnOffWarning(t) {
+  if (!t.onButUnchecked || !turnOnLabel(t)) return null;
+  return t.onButUnchecked === 1
+    ? '1 scene is on now but has a newer version to check. The button below turns it off until you approve that version.'
+    : `${t.onButUnchecked} scenes are on now but have newer versions to check. The button below turns them off until you approve those versions.`;
 }
 
 export function listHeading(t, total, fileKnown = true) {
   if (total === 0) return { head: 'No scenes in this movie yet', sub: 'Press your Cleanyfin button on the TV remote during the movie, or use Mark on your phone.' };
   if (t.toCheck) return { head: `${plural(t.toCheck, 'scene')} to check`, sub: null };
-  if (t.turnOn || t.turnOff) return { head: 'All scenes are checked', sub: 'One step left: turn them on with the button below.' };
+  if (t.turnOn || t.turnOff) return { head: 'All scenes are checked', sub: t.turnOn ? 'One step left: turn them on with the button below.' : 'One step left: use the button below so the TV follows.' };
   // Without a checked file nothing is claimed about what the TV does.
   if (!fileKnown) return { head: 'All scenes are checked', sub: '' };
   return { head: 'All scenes are checked', sub: t.on ? 'The approved scenes are turned on.' : 'None of them are used.' };
@@ -156,12 +195,25 @@ export function movieNote(item) {
   return item.waiting > 0 ? 'Not turned on yet' : 'All checked';
 }
 
-/** The next scene still to check after this one in movie order, wrapping once; null when none is left. */
-export function nextToCheck(scenes, id) {
+/**
+ * Whether this person can take a scene to check a step further. In a home where a second person approves, a scene they
+ * saved themselves waits for someone else; a marker who may not approve can only save their own rough presses.
+ */
+export function canAct(scene, me) {
+  if (!me || scene.unplaced || scene.state !== 'check') return false;
+  const m = scene.mark;
+  if (!m || (me.mayReview && (me.selfApproval !== false || scene.replaced))) return true;
+  const mine = m.provenance?.by === me.user;
+  if (!scene.refined) return Boolean(me.mayReview) || mine;
+  return Boolean(me.mayReview) && !mine && m.editedBy !== me.user;
+}
+
+/** The next scene this person can act on after this one in movie order, wrapping once; null when none is left. */
+export function nextToCheck(scenes, id, me) {
   const i = scenes.findIndex((s) => s.id === id);
   for (let k = 1; k <= scenes.length; k++) {
     const s = scenes[(i + k + scenes.length) % scenes.length];
-    if (s.id !== id && s.state === 'check') return s.id;
+    if (s.id !== id && canAct(s, me)) return s.id;
   }
   return null;
 }
@@ -171,6 +223,15 @@ export function needsSaving(scene, v) {
   const m = scene.mark;
   return !m || !scene.refined || m.startMs !== v.startMs || m.endMs !== v.endMs || m.category !== v.category ||
     m.severity !== v.severity || m.action !== v.action;
+}
+
+/**
+ * An exact cut promises that no frame leaks, which this page's playback clock cannot back. One left as it was is fine;
+ * new times for it, or the same times on a new file, need the measured timing in Tools.
+ */
+export function cutNeedsTools(scene, v) {
+  const m = scene.mark;
+  return v.action === 'cut' && (scene.replaced || m?.action !== 'cut' || !scene.refined || m.startMs !== v.startMs || m.endMs !== v.endMs);
 }
 
 /** The exact values to save. A household label stays only while the category it belongs to does. */
@@ -252,14 +313,15 @@ export const mergeCuts = (a, b) => [...new Set([...a, ...b])].sort((x, y) => x -
 // ---------------- preview ----------------
 
 export function previewPlan({ startMs, endMs, action }, durationMs = null) {
-  return { fromMs: Math.max(0, startMs - PREVIEW_PAD_MS), toMs: Math.min(length(durationMs), endMs + PREVIEW_PAD_MS), startMs, endMs, mute: action === 'mute' };
+  return { fromMs: Math.max(0, startMs - PREVIEW_PAD_MS), toMs: Math.min(length(durationMs), endMs + PREVIEW_PAD_MS), startMs, endMs, action };
 }
 
 /** What the player should do at this moment of a preview: play, stay silent, jump past the scene, or stop. */
 export function previewStep(plan, nowMs) {
   if (nowMs >= plan.toMs) return 'stop';
-  if (nowMs >= plan.startMs && nowMs < plan.endMs) return plan.mute ? 'silent' : 'jump';
-  return 'play';
+  if (nowMs < plan.startMs || nowMs >= plan.endMs) return 'play';
+  // A scene that is only noted plays as usual on the TV, so it does here too.
+  return { mute: 'silent', skip: 'jump', cut: 'jump' }[plan.action] ?? 'play';
 }
 
 // ---------------- words ----------------
@@ -303,10 +365,11 @@ export function finderNote(r, category) {
 const TYPE_NAMES = { Commercial: 'Commercials', Intro: 'Intros', Outro: 'Outros', Preview: 'Previews', Recap: 'Recaps' };
 
 /** What turning on did, including what the TV will not do yet. */
-export function turnedOnMessage(b, { muted = 0, dropped = 0 } = {}) {
+export function turnedOnMessage(b, { dropped = 0 } = {}) {
   const skips = b.emittedSkipSegments ?? 0;
-  const other = b.notNativelySkippable ?? 0;
-  const left = Math.max(0, (b.annotations ?? 0) - skips - other);
+  const muted = b.emittedMutes ?? 0;
+  const notes = b.notes ?? 0;
+  const left = Math.max(0, (b.annotations ?? 0) - skips - muted - notes);
   const type = b.segmentType ?? 'Commercial';
   const parts = [];
   if (!b.annotations) parts.push('Done. Nothing in this movie is skipped any more.');
@@ -319,7 +382,7 @@ export function turnedOnMessage(b, { muted = 0, dropped = 0 } = {}) {
       : `In the TV app Wholphin, Skip ${TYPE_NAMES[type] ?? type} has to be on.`);
   }
   if (muted) parts.push(`${plural(muted, 'scene is', 'scenes are')} muted, not skipped. That works in Jellyfin's web player, and on a TV only with muting turned on in the Cleanyfin TV app.`);
-  if (other > muted) parts.push(`${plural(other - muted, 'scene is a note only', 'scenes are notes only')}, so the TV plays it as usual.`);
+  if (notes) parts.push(`${plural(notes, 'scene is a note only', 'scenes are notes only')}, so the TV plays it as usual.`);
   if (left) parts.push(`${plural(left, 'scene was', 'scenes were')} left out by the category or length limits in the Cleanyfin plugin settings.`);
   if (dropped) parts.push(`${plural(dropped, 'scene that was on is', 'scenes that were on are')} off until you approve the new version.`);
   return parts.join(' ');
@@ -347,6 +410,7 @@ export function problem(res, doing = 'save this') {
     UnknownMember: 'Your account is not part of this household yet. Ask the person who runs Jellyfin to add you.',
     SecondReviewerRequired: 'Saved. Your household asks a second person to approve each scene, so someone else has to approve this one.',
     StaleRevision: 'Someone changed this scene while it was open. This is the newest version. Check it and approve again.',
+    FileReplaced: 'The movie file was replaced while this scene was open, so its start and end were set again. Check them and approve again.',
     UnknownItem: 'This movie is no longer in your library, or your account cannot see it.',
     FilteredItemNotSupported: 'This is a filtered copy. Open the original movie instead.',
     VerificationPending: 'The movie file is still being checked. Try again when that is finished.',

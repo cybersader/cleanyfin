@@ -24,16 +24,25 @@ internal static class SceneStates
 
     /// <summary>
     /// <c>ToCheck</c>: presses nobody has decided on, proposed marks, and open marks made on a file that has since been
-    /// replaced. <c>Waiting</c>: approved marks the snapshot lacks, and dropped marks it still holds.
+    /// replaced. <c>Waiting</c>: approved marks the snapshot lacks, and dropped marks it still holds. A mark on a replaced
+    /// file stops counting once a mark on the current file stands for the same press.
     /// </summary>
     internal static (int ToCheck, int Waiting) Count(IReadOnlyCollection<Capture> captures, IReadOnlyCollection<Mark> marks,
         AcceptedAnnotationSnapshot? published, string? bindingRev)
     {
         var decided = marks.SelectMany(m => m.Provenance.From).ToImmutableHashSet();
         int toCheck = captures.Count(c => !decided.Contains(c.Ref)), waiting = 0;
+        bool Replaced(Mark m) => bindingRev is not null && m.BindingRev != bindingRev;
+        ImmutableHashSet<string> Pressed(params string[] states) =>
+            [.. marks.Where(m => !Replaced(m) && states.Contains(m.State)).SelectMany(m => m.Provenance.From)];
+        var redone = Pressed(MarkingService.Proposed);
+        var standing = Pressed(MarkingService.Proposed, MarkingService.Accepted);
         foreach (var mark in marks)
         {
-            var replaced = bindingRev is not null && mark.BindingRev != bindingRev;
+            var replaced = Replaced(mark);
+            var open = mark.State is MarkingService.Proposed or MarkingService.Accepted;
+            if (replaced && mark.Provenance.From.Any((open ? redone : standing).Contains))
+                continue;
             if (mark.State == MarkingService.Proposed || (mark.State == MarkingService.Accepted && replaced))
                 toCheck++;
             else if (mark.State == MarkingService.Accepted ? TurnedOn(mark, published) != Current : TurnedOn(mark, published) is not null)

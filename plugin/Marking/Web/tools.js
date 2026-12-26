@@ -2438,6 +2438,10 @@ $('handoffOpen').addEventListener('click', async () => {
   $('handoffBanner').hidden = true;
   state.handoff = null;
   await marking('handoff', { method: 'DELETE' }).catch(() => null);
+  if (section() !== 'editor') {
+    history.pushState(null, '', '#editor');
+    showSection();
+  }
   $('itemSelect').value = h.itemId;
   await loadItem(h.itemId);
   await applyHandoffFocus(h.itemId, Number(h.atMs), h.captureRef ?? null);

@@ -182,6 +182,105 @@ public class MarkingTests
         Assert.Equal(10520, store.FindMark(MarkRef, 2)!.EndMs);
     }
 
+    [Theory]
+    [InlineData("rejected")]
+    [InlineData("withdrawn")]
+    public void AnEditDoesNotBringBackAMarkSomeoneDroppedMeanwhile(string dropped)
+    {
+        var (service, store) = Household();
+        var draft = Require(service.PlaceFromCapture(Phone[0].Ref, MarkRef, Binding.BindingRev, Golden, Parent));
+        if (dropped == "withdrawn")
+            Require(service.Accept(MarkRef, 1, Parent));
+        var seen = store.FindMark(MarkRef)!.State;
+        Require(dropped == "rejected" ? service.Reject(MarkRef, 1, SecondParent) : service.Withdraw(MarkRef, 1, SecondParent));
+
+        // Same revision, other state: the second phone's edit is refused and the first decision stands.
+        Assert.Equal(draft.Rev, store.FindMark(MarkRef)!.Rev);
+        Assert.Equal(MarkingRefusal.StaleRevision, service.Edit(MarkRef, 1, Golden, Parent, seen).Reason);
+        Assert.Equal(dropped, store.FindMark(MarkRef)!.State);
+        // Someone who saw it dropped may bring it back; callers that do not say what they saw work as before.
+        Assert.Equal("proposed", Require(service.Edit(MarkRef, 1, Golden, Parent, dropped)).State);
+        Assert.Equal(3, Require(service.Edit(MarkRef, 2, Golden, Parent)).Rev);
+    }
+
+    [Fact]
+    public void OnlyTheFirstDecisionOnAPressCountsWhenTheCallerSaysWhatTheySaw()
+    {
+        var (service, store) = Household();
+        var untouched = new PressSeen(Binding.BindingRev, []);
+        var first = Require(service.PlaceFromCapture(Phone[0].Ref, "m:first", Binding.BindingRev, Golden, Parent, untouched));
+        Assert.Equal(MarkingRefusal.StaleRevision, service.PlaceFromCapture(Phone[0].Ref, "m:second", Binding.BindingRev, Golden, SecondParent, untouched).Reason);
+        Assert.Equal(MarkingRefusal.StaleRevision, service.CaptureToDraftMark(Phone[0].Ref, "m:second", Binding.BindingRev, SecondParent, untouched).Reason);
+        Assert.Equal(["m:first"], store.LatestMarks().Select(m => m.Ref));
+        // Another press is unaffected.
+        Require(service.PlaceFromCapture(Phone[1].Ref, "m:other", Binding.BindingRev, Golden, Parent, untouched));
+
+        // The mark the caller knows must still be as they saw it.
+        Require(service.Reject(first.Ref, 1, Parent));
+        PressSeen Known(int rev, string state) => new(null, [new MarkSeen("m:first", rev, state)]);
+        Assert.Equal(MarkingRefusal.StaleRevision, service.CaptureToDraftMark(Phone[0].Ref, "m:third", Binding.BindingRev, Parent, Known(1, "proposed")).Reason);
+        Require(service.CaptureToDraftMark(Phone[0].Ref, "m:third", Binding.BindingRev, Parent, Known(1, "rejected")));
+        // Tools and older callers say nothing and may still add another mark.
+        Require(service.CaptureToDraftMark(Phone[0].Ref, "m:fourth", Binding.BindingRev, Parent));
+    }
+
+    [Fact]
+    public void TimesChosenOnAReplacedFileAreNotPlacedOnTheNewOne()
+    {
+        var (service, store) = Household();
+        Assert.Equal(MarkingRefusal.StaleRevision,
+            service.PlaceFromCapture(Phone[0].Ref, MarkRef, "binding:new", Golden, Parent, new PressSeen(Binding.BindingRev, null)).Reason);
+        Assert.Empty(store.LatestMarks());
+        Require(service.PlaceFromCapture(Phone[0].Ref, MarkRef, "binding:new", Golden, Parent, new PressSeen("binding:new", null)));
+    }
+
+    [Fact]
+    public void ApprovingTheReplacementWithdrawsTheOldFilesMarkEvenForASecondReviewer()
+    {
+        var strict = Gov with { Approval = Gov.Approval with { SelfApproval = false } };
+        var (service, store) = Household(strict);
+        var replaced = Binding with { Sha256 = new string('b', 64), BindingRev = "binding:4" };
+        Require(service.PlaceFromCapture(Phone[0].Ref, "m:old", Binding.BindingRev, Golden, Parent));
+        Require(service.Accept("m:old", 1, SecondParent, Binding));
+        Require(service.PlaceFromCapture(Phone[1].Ref, "m:elsewhere", Binding.BindingRev, Golden, Parent));
+
+        Require(service.PlaceFromCapture(Phone[0].Ref, "m:new", replaced.BindingRev, Golden, Parent));
+        // A refused approval withdraws nothing.
+        Assert.Equal(MarkingRefusal.SecondReviewerRequired, service.Accept("m:new", 1, Parent, replaced).Reason);
+        Assert.Equal("accepted", store.FindMark("m:old")!.State);
+        // Nor does accepting something on the old file.
+        Require(service.Accept("m:elsewhere", 1, SecondParent, replaced));
+        Assert.Equal("accepted", store.FindMark("m:old")!.State);
+
+        Require(service.Accept("m:new", 1, SecondParent, replaced));
+        Assert.Equal("withdrawn", store.FindMark("m:old")!.State);
+        Assert.Equal(["m:elsewhere"], service.StaleMarks(replaced).Select(m => m.Ref));
+        Require(service.Withdraw("m:elsewhere", 1, Parent));
+        Assert.Equal("m:new", Require(service.Publish(replaced, Parent, "home:review:1")).Snapshot.Annotations.Single().Ref);
+    }
+
+    [Fact]
+    public void AFailedWithdrawalLeavesTheReplacementUnapproved()
+    {
+        var store = new RefusesWithdrawals();
+        var service = new MarkingService(store, Gov, Tax, new FixedClock(Issued), store);
+        Require(service.AddCapture(Phone[0]));
+        var replaced = Binding with { Sha256 = new string('b', 64), BindingRev = "binding:4" };
+        Require(service.PlaceFromCapture(Phone[0].Ref, "m:old", Binding.BindingRev, Golden, Parent));
+        Require(service.PlaceFromCapture(Phone[0].Ref, "m:new", replaced.BindingRev, Golden, Parent));
+        Assert.Throws<IOException>(() => service.Accept("m:new", 1, Parent, replaced));
+        Assert.Equal("proposed", store.FindMark("m:new")!.State);
+    }
+
+    private sealed class RefusesWithdrawals : InMemoryMarkingStore
+    {
+        protected override void OnMarkLine(Mark mark)
+        {
+            if (mark.State == MarkingService.Withdrawn)
+                throw new IOException("disk full");
+        }
+    }
+
     [Fact]
     public void OnlyReviewersAcceptOrPublishAndAServiceOnlySuggests()
     {

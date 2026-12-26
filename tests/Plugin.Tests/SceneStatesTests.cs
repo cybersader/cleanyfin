@@ -57,6 +57,14 @@ public class SceneStatesTests
 
         var old = Scene("2", MarkingService.Accepted, "a", Before);
         Assert.Equal((1, 0), SceneStates.Count([Press("a")], [old], On(old), Now));
+        // Placed again on the new file: one scene to check, not two; and once approved, nothing left over to turn off.
+        var again = Scene("3", MarkingService.Proposed, "a");
+        Assert.Equal((1, 0), SceneStates.Count([Press("a")], [old, again], On(old), Now));
+        Assert.Equal((0, 1), SceneStates.Count([Press("a")],
+            [old with { State = MarkingService.Withdrawn }, again with { State = MarkingService.Accepted }], On(old), Now));
+        // Two marks from one press: the dropped one still counts while its skip is on.
+        Assert.Equal((0, 1), SceneStates.Count([Press("a")], [dropped, Scene("4", MarkingService.Accepted, "a")],
+            On(dropped, Scene("4", MarkingService.Accepted, "a")), Now));
         // While the file is still being checked nothing is claimed about it.
         Assert.Equal((0, 0), SceneStates.Count([Press("a")], [old], On(old), null));
     }

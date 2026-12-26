@@ -469,9 +469,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             if (h.Visible(id, user) is not { } video)
                 continue;
             // Only a title someone already worked on is compared with its file and its published snapshot.
-            string? bindingRev = null;
-            if (marks.Length > 0)
-                try { bindingRev = h.Bind(video).BindingRev; } catch (Refused) { /* still being checked, or not bindable */ }
+            var bindingRev = marks.Length > 0 ? CurrentBinding(h, video)?.BindingRev : null;
             var published = marks.Length > 0 ? snapshots.Read(video.Id, events).Snapshot : null;
             var (toCheck, waiting) = SceneStates.Count(captures, marks, published, bindingRev);
             DateTimeOffset? last = captures.Length > 0 ? captures.Max(c => c.CapturedAt) : null;
@@ -679,6 +677,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                 return Refuse(parsed.Reason!.Value);
             if (h.Visible(itemId, user) is not { } video)
                 return Refuse("UnknownItem", 404);
+            var current = CurrentBinding(h, video);
             return h.Use(user, s =>
             {
                 if (!s.Governance.MayReview(s.Actor))
@@ -694,7 +693,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                         results.Add(new JsonObject { ["ref"] = item.Ref, ["rev"] = item.Rev, ["status"] = "refused", ["refusal"] = MarkingRefusal.UnknownMark.ToString() });
                         continue;
                     }
-                    var decided = s.Service.Accept(item.Ref, item.Rev, s.Actor);
+                    var decided = s.Service.Accept(item.Ref, item.Rev, s.Actor, current);
                     if (decided.Accepted)
                     {
                         accepted++;
@@ -919,8 +918,8 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         {
             var markRef = "mark:" + Guid.NewGuid().ToString("N");
             var made = request.Exact is { } exact
-                ? s.Service.PlaceFromCapture(request.CaptureRef, markRef, binding.BindingRev, exact, s.Actor)
-                : s.Service.CaptureToDraftMark(request.CaptureRef, markRef, binding.BindingRev, s.Actor);
+                ? s.Service.PlaceFromCapture(request.CaptureRef, markRef, binding.BindingRev, exact, s.Actor, request.Seen)
+                : s.Service.CaptureToDraftMark(request.CaptureRef, markRef, binding.BindingRev, s.Actor, request.Seen);
             return made.Accepted ? MarkJson(made.Value!, binding, s.Store, 201) : Refuse(made.Reason!.Value);
         });
     });
@@ -932,41 +931,51 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         var parsed = MarkingRequests.ParseEdit(body);
         if (!parsed.Accepted)
             return Refuse(parsed.Reason!.Value);
-        return OnMark(h, user, markRef, s =>
+        return OnMark(h, user, markRef, (s, _) =>
         {
-            var edited = s.Service.Edit(markRef, parsed.Value!.Rev, parsed.Value.Edit, s.Actor);
+            var edited = s.Service.Edit(markRef, parsed.Value!.Rev, parsed.Value.Edit, s.Actor, parsed.Value.ExpectedState);
             return edited.Accepted ? MarkJson(edited.Value!, null, s.Store) : Refuse(edited.Reason!.Value);
         });
     });
 
     [HttpPost("marks/{markRef}/accept")]
-    public Task<IActionResult> Accept(string markRef) => Decide(markRef, (s, rev) => s.Service.Accept(markRef, rev, s.Actor));
+    public Task<IActionResult> Accept(string markRef) => Decide(markRef, (s, rev, current) => s.Service.Accept(markRef, rev, s.Actor, current), bind: true);
 
     [HttpPost("marks/{markRef}/reject")]
-    public Task<IActionResult> Reject(string markRef) => Decide(markRef, (s, rev) => s.Service.Reject(markRef, rev, s.Actor));
+    public Task<IActionResult> Reject(string markRef) => Decide(markRef, (s, rev, _) => s.Service.Reject(markRef, rev, s.Actor));
 
     [HttpPost("marks/{markRef}/withdraw")]
-    public Task<IActionResult> Withdraw(string markRef) => Decide(markRef, (s, rev) => s.Service.Withdraw(markRef, rev, s.Actor));
+    public Task<IActionResult> Withdraw(string markRef) => Decide(markRef, (s, rev, _) => s.Service.Withdraw(markRef, rev, s.Actor));
 
-    private async Task<IActionResult> Decide(string markRef, Func<MarkingSession, int, MarkingResult<AuditEvent>> decide) =>
+    private async Task<IActionResult> Decide(string markRef,
+        Func<MarkingSession, int, SourceBinding?, MarkingResult<AuditEvent>> decide, bool bind = false) =>
         await Act(await Body(), (h, user, body) =>
         {
             var parsed = MarkingRequests.ParseRevision(body);
             if (!parsed.Accepted)
                 return Refuse(parsed.Reason!.Value);
-            return OnMark(h, user, markRef, s =>
+            return OnMark(h, user, markRef, (s, current) =>
             {
-                var decided = decide(s, parsed.Value!.Rev);
+                var decided = decide(s, parsed.Value!.Rev, current);
                 return decided.Accepted ? Json(EventJson(decided.Value!)) : Refuse(decided.Reason!.Value);
-            });
+            }, bind);
         });
 
-    private IActionResult OnMark(HouseholdMarking h, Guid user, string markRef, Func<MarkingSession, IActionResult> body)
+    private IActionResult OnMark(HouseholdMarking h, Guid user, string markRef, Func<MarkingSession, SourceBinding?, IActionResult> body,
+        bool bind = false)
     {
         var item = h.Use(user, s => s.Store.FindMark(markRef) is { } m ? ItemOf(m.BindingRev) : null);
-        if (item == null || h.Visible(item, user) == null)
+        if (item == null || h.Visible(item, user) is not { } video)
             return Refuse(MarkingRefusal.UnknownMark);
-        return h.Use(user, body);
+        var current = bind ? CurrentBinding(h, video) : null;
+        return h.Use(user, s => body(s, current));
+    }
+
+    /// <summary>The file's verified edition, or null while it is being checked or cannot be bound.</summary>
+    private static SourceBinding? CurrentBinding(HouseholdMarking h, Video video)
+    {
+        try { return h.Bind(video); }
+        catch (Refused) { return null; }
     }
 
     // ---------------- publish and audit ----------------

@@ -53,6 +53,8 @@ internal static class SegmentRefresh
         var categories = CleanyfinSegmentProvider.ParseCategories(config?.SegmentCategories);
         result["emittedSkipSegments"] = CleanyfinSegmentProvider.NativeSkipCount(snapshot.Annotations, runTimeTicks, categories);
         result["notNativelySkippable"] = snapshot.Annotations.Count(a => !CleanyfinSegmentProvider.LocalSkipActions.Contains(a.Action));
+        result["emittedMutes"] = CleanyfinSegmentProvider.LiveMuteCount(snapshot.Annotations, runTimeTicks, categories);
+        result["notes"] = snapshot.Annotations.Count(a => string.Equals(a.Action, "mark", StringComparison.OrdinalIgnoreCase));
         result["segmentType"] = CleanyfinSegmentProvider.EffectiveSegmentType(config?.SegmentType).ToString();
         result["segmentsRefreshed"] = refreshed;
     }
