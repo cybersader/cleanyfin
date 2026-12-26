@@ -260,6 +260,37 @@ public class MarkingTests
     }
 
     [Fact]
+    public void OfSeveralOldMarksFromOnePressOnlyTheNamedOneIsWithdrawn()
+    {
+        var (service, store) = Household();
+        var replaced = Binding with { Sha256 = new string('b', 64), BindingRev = "binding:4" };
+        foreach (var old in new[] { "m:old1", "m:old2" })
+        {
+            Require(service.PlaceFromCapture(Phone[0].Ref, old, Binding.BindingRev, Golden, Parent));
+            Require(service.Accept(old, 1, Parent, Binding));
+        }
+        // Nobody said which one it stands in for, so neither goes and publishing still waits.
+        Require(service.PlaceFromCapture(Phone[0].Ref, "m:new1", replaced.BindingRev, Golden, Parent));
+        Require(service.Accept("m:new1", 1, Parent, replaced));
+        Assert.Equal(["m:old1", "m:old2"], service.StaleMarks(replaced).Select(m => m.Ref).Order());
+
+        Require(service.PlaceFromCapture(Phone[0].Ref, "m:new2", replaced.BindingRev, Golden, Parent));
+        Require(service.Accept("m:new2", 1, Parent, replaced, "m:old1"));
+        Assert.Equal(["m:old2"], service.StaleMarks(replaced).Select(m => m.Ref));
+        Assert.Equal(MarkingRefusal.FileChanged, service.Publish(replaced, Parent, "home:review:1").Reason);
+
+        // Approving an edit of the first one later must not take the second old mark along.
+        Require(service.Edit("m:new2", 1, Golden with { EndMs = Golden.EndMs + 100 }, Parent));
+        Require(service.Accept("m:new2", 2, Parent, replaced));
+        Assert.Equal("accepted", store.FindMark("m:old2")!.State);
+
+        // A named mark somebody else already decided on refuses the approval and changes nothing.
+        Require(service.PlaceFromCapture(Phone[0].Ref, "m:new3", replaced.BindingRev, Golden, Parent));
+        Assert.Equal(MarkingRefusal.StaleRevision, service.Accept("m:new3", 1, Parent, replaced, "m:old1").Reason);
+        Assert.Equal("proposed", store.FindMark("m:new3")!.State);
+    }
+
+    [Fact]
     public void AFailedWithdrawalLeavesTheReplacementUnapproved()
     {
         var store = new RefusesWithdrawals();

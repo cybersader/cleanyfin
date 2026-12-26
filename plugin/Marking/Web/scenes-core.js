@@ -114,8 +114,9 @@ export function buildScenes(detail) {
   const redone = standing(detail, ['proposed']);
   // Marks on the current file come first, so they, not a leftover from the old file, stand for the press.
   for (const m of marks.filter(isOpen).sort((a, b) => Number(Boolean(a.fileChanged)) - Number(Boolean(b.fileChanged)))) {
-    // Placed again on the new file and waiting for approval: approving that one retires this one.
-    if (!(m.fileChanged && fromAny(m, redone))) add(m, pressOf(m));
+    // Placed again on the new file and waiting for approval: approving that one retires this one. The server only knows
+    // which one is meant when the press has a single mark on an old file, so of several each keeps its row.
+    if (!(m.fileChanged && fromAny(m, redone) && onlyOldOne(marks, m))) add(m, pressOf(m));
   }
   for (const m of marks.filter((x) => !isOpen(x)).reverse()) {
     const press = pressOf(m);
@@ -126,6 +127,8 @@ export function buildScenes(detail) {
 }
 
 const fromAny = (m, refs) => (m.provenance?.from ?? []).some((r) => refs.has(r));
+
+const onlyOldOne = (marks, m) => marks.filter((x) => x.fileChanged && fromAny(x, new Set(m.provenance?.from ?? []))).length === 1;
 
 /** Presses that a mark on the current file, in one of these states, stands for. */
 function standing(detail, states) {
@@ -159,13 +162,15 @@ export function tally(scenes, detail) {
     toCheck: n((s) => s.state === 'check'), turnOn: n((s) => s.state === 'approved'), on: n((s) => s.state === 'on'),
     again: n((s) => s.state === 'approved' && s.behind),
     turnOff: dropped.length, onButUnchecked: n((s) => s.state === 'check' && s.behind && !s.replaced),
+    // While any scene of a replaced file is open the server turns nothing on, even one waiting behind its new version.
+    blocked: Boolean(detail?.binding) && (detail.marks ?? []).some((m) => m.fileChanged && isOpen(m)),
     onlySkips: scenes.filter((s) => s.state === 'approved').every((s) => s.action === 'skip' || s.action === 'cut'),
   };
 }
 
 export function turnOnLabel(t) {
   const what = (n) => (t.onlySkips ? plural(n, 'approved skip') : plural(n, 'approved scene'));
-  if (!t.turnOn && !t.turnOff) return '';
+  if (t.blocked || (!t.turnOn && !t.turnOff)) return '';
   // A scene that is on but has a newer version to check goes off too, so the button says so before the tap.
   const off = t.turnOff + (t.onButUnchecked ?? 0);
   if (t.turnOn && off) return `Turn on ${t.turnOn} and turn off ${off}`;
@@ -180,6 +185,10 @@ export function turnOffWarning(t) {
     ? '1 scene is on now but has a newer version to check. The button below turns it off until you approve that version.'
     : `${t.onButUnchecked} scenes are on now but have newer versions to check. The button below turns them off until you approve those versions.`;
 }
+
+/** Why approved scenes cannot be turned on yet after the movie file was replaced; null when nothing is waiting for that. */
+export const blockedNote = (t) => (t.blocked && (t.turnOn || t.turnOff)
+  ? 'The movie file was replaced, so nothing can be turned on until every scene from the old file is approved again or not used.' : null);
 
 export function listHeading(t, total, fileKnown = true) {
   if (total === 0) return { head: 'No scenes in this movie yet', sub: 'Press your Cleanyfin button on the TV remote during the movie, or use Mark on your phone.' };

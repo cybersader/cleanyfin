@@ -10,7 +10,7 @@ namespace Cleanyfin.Marking;
 public sealed record EditRequest(int Rev, MarkEdit Edit, string? ExpectedState = null);
 
 /// <summary>A reviewer decision on exactly one revision.</summary>
-public sealed record RevisionRequest(int Rev);
+public sealed record RevisionRequest(int Rev, string? Replaces = null);
 
 /// <summary>Turn a capture into a mark: a draft over its search window, or exact values placed by a person.</summary>
 public sealed record DraftRequest(string CaptureRef, MarkEdit? Exact, PressSeen? Seen = null);
@@ -81,6 +81,13 @@ public static class MarkingRequests
 
     public static MarkingResult<RevisionRequest> ParseRevision(ReadOnlyMemory<byte> utf8) => Bounded(utf8, root =>
         new RevisionRequest((int)Integer(Object(root, "rev")["rev"], 1, int.MaxValue)));
+
+    /// <summary>An acceptance, which may name the mark on a replaced file that this one stands in for.</summary>
+    public static MarkingResult<RevisionRequest> ParseAccept(ReadOnlyMemory<byte> utf8) => Bounded(utf8, root =>
+    {
+        var f = Object(root, "rev", "?replaces");
+        return new RevisionRequest((int)Integer(f["rev"], 1, int.MaxValue), Optional(f, "replaces") is { } old ? Reference(old) : null);
+    });
 
     public static MarkingResult<DraftRequest> ParseDraft(ReadOnlyMemory<byte> utf8) => Bounded(utf8, root =>
     {

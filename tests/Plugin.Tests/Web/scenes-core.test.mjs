@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
-  CATEGORY_LABELS, MAIN_CATEGORIES, MORE_CATEGORIES, buildScenes, canAct, clock, cutNeedsTools, cutsFrom, exactValues, fileNote, finderNote,
+  CATEGORY_LABELS, MAIN_CATEGORIES, MORE_CATEGORIES, blockedNote, buildScenes, canAct, clock, cutNeedsTools, cutsFrom, exactValues, fileNote, finderNote,
   fitView, growView, handleInset, howLong, knownMarks, listHeading, mergeCuts, moveEnd, movieNote, needsSaving, nextToCheck,
   pressRange, previewPlan, previewStep, problem, reachable, sceneNote, settled, snap, tally, titleOf, toFraction, toMs,
   turnOffWarning, turnOnLabel, turnedOnMessage,
@@ -81,6 +81,26 @@ test('a replaced file sends its scenes back to be checked, but only once the new
   // Once it is checked again, the new mark stands for the press and the leftover keeps its own row.
   const both = buildScenes(detail([press('cap:a', 20_000)], [...marks, mark('mark:2', 'accepted', 'cap:a')]));
   assert.deepEqual(both.map((s) => [s.id, s.mark.ref]).sort(), [['cap:a', 'mark:2'], ['mark:1', 'mark:1']]);
+});
+
+test('two old marks from one press both stay in sight until each is decided', () => {
+  const old = (ref, startMs) => mark(ref, 'accepted', 'cap:a', { fileChanged: true, turnedOn: 'current', startMs });
+  const refs = (marks) => buildScenes(detail([press('cap:a', 20_000)], marks)).map((s) => s.mark.ref).sort();
+  // One old mark waits behind its new version; of two, neither may vanish.
+  assert.deepEqual(refs([old('mark:1', 10_000), mark('mark:new', 'proposed', 'cap:a')]), ['mark:new']);
+  assert.deepEqual(refs([old('mark:1', 10_000), old('mark:2', 15_000), mark('mark:new', 'proposed', 'cap:a')]), ['mark:1', 'mark:2', 'mark:new']);
+});
+
+test('nothing is offered to turn on while a scene of the replaced file is open, even one out of sight', () => {
+  const d = detail([press('cap:a', 20_000)], [
+    mark('mark:1', 'accepted', 'cap:a', { fileChanged: true }), mark('mark:new', 'proposed', 'cap:a'), mark('mark:ok', 'accepted', null),
+  ]);
+  const t = tally(buildScenes(d), d);
+  assert.deepEqual([t.turnOn, t.blocked, turnOnLabel(t)], [1, true, '']);
+  assert.match(blockedNote(t), /file was replaced/);
+  const after = detail(d.captures, [{ ...d.marks[0], state: 'withdrawn' }, { ...d.marks[1], state: 'accepted' }, d.marks[2]]);
+  assert.equal(turnOnLabel(tally(buildScenes(after), after)), 'Turn on 2 approved skips');
+  assert.equal(blockedNote(tally(buildScenes(after), after)), null);
 });
 
 test('headings and the bottom bar say what is left', () => {

@@ -2,7 +2,7 @@
 // The address bar holds where you are (?item=…&scene=…), so Back, reload and links from the TV all work.
 import { $, loginForm, marking, markingBlob, session, signOut, streamUrl } from './common.js';
 import {
-  CATEGORY_LABELS, MAIN_CATEGORIES, MORE_CATEGORIES, STATE_LABELS, buildScenes, canAct, clock, cutNeedsTools, cutsFrom,
+  CATEGORY_LABELS, MAIN_CATEGORIES, MORE_CATEGORIES, STATE_LABELS, blockedNote, buildScenes, canAct, clock, cutNeedsTools, cutsFrom,
   exactValues, fileNote, finderNote, fitView, growView, handleInset, HANDLE_PX, howLong, knownMarks, listHeading, mergeCuts,
   moveEnd, movieNote, needsSaving, nextToCheck, previewPlan, previewStep, problem, reachable, sceneNote, settled, snap,
   tally, titleOf, toFraction, toMs, turnOffWarning, turnOnLabel, turnedOnMessage,
@@ -131,7 +131,8 @@ async function open() {
     document.title = 'Cleanyfin: check scenes';
     return;
   }
-  if (S.itemId !== item) {
+  // Also when an earlier tap on this movie is still loading it: that one gives way to this one.
+  if (S.itemId !== item || !S.detail) {
     closeItem();
     S.itemId = item;
     if (!(await loadItem())) return;
@@ -285,6 +286,7 @@ function renderList() {
     : mine ? 'You pressed the button at these moments.' : 'These moments were marked during the movie.');
   const label = S.me.mayReview && S.detail.binding ? turnOnLabel(t) : '';
   if (label && turnOffWarning(t)) $('listSub').textContent += ` ${turnOffWarning(t)}`;
+  if (S.me.mayReview && blockedNote(t)) $('listSub').textContent += ` ${blockedNote(t)}`;
   const file = fileNote(S.detail);
   $('listFile').hidden = !file;
   $('listFile').textContent = file?.text ?? '';
@@ -353,8 +355,9 @@ async function turnOn() {
   const ok = res.status === 200;
   if (S.itemId === itemId) await loadItem({ quiet: true });
   setBusy(false);
-  if (S.itemId !== itemId) return;
+  // The list may be another movie's by now, drawn while this ran: its button needs its own words back.
   renderList();
+  if (S.itemId !== itemId) return;
   if (ok) say('list', turnedOnMessage(res.body, { dropped: before.onButUnchecked }), 'good');
   else say('list', problem(res, 'turn on the skips'), 'bad');
 }
@@ -579,7 +582,7 @@ async function showNewest(cur, res) {
 async function finishAway(cur, ok, res, doing) {
   if (ok) dropDraft(cur.id, cur.itemId);
   setBusy(false);
-  if (S.itemId !== cur.itemId) return;
+  if (S.itemId !== cur.itemId) return renderList();
   await refresh();
   if (!ok && S.itemId === cur.itemId) say(S.cur ? 'scene' : 'list', `The scene at ${clock(cur.scene.atMs)} was not ${doing}. ${problem(res)}`, 'bad');
 }
@@ -630,8 +633,9 @@ async function approve() {
   else if (needsSaving(scene, v) || scene.state === 'unused') res = await put(scene.mark, exact);
   const saved = res.status === 200 || res.status === 201 ? res.body : null;
   // Exactly the revision that was just saved, or the one on screen, is approved: never a newer one from elsewhere. The
-  // server withdraws the mark it replaces on an older file in the same step.
-  if (saved && what === 'approve') res = await post(markPath(saved.ref, 'accept'), { rev: saved.rev });
+  // server withdraws the mark named here, from the file that was replaced, in the same step.
+  const replaces = scene.replaced ? { replaces: scene.mark.ref } : {};
+  if (saved && what === 'approve') res = await post(markPath(saved.ref, 'accept'), { rev: saved.rev, ...replaces });
   const ok = Boolean(saved) && (what !== 'approve' || res.status === 200);
   if (S.cur !== cur) return finishAway(cur, ok, res, what === 'approve' ? 'approved' : 'saved');
   if (isStale(res)) { setBusy(false); return showNewest(cur, res); }
@@ -707,9 +711,9 @@ async function undoDrop(undo) {
   }
   if (S.itemId === itemId) await loadItem({ quiet: true });
   setBusy(false);
+  renderList();
   if (S.itemId !== itemId) return;
   const ok = res.status === 200 || res.status === 201;
-  renderList();
   if (S.cur) {
     const now = S.scenes.find((s) => s.id === S.cur.id);
     if (now && markStamp(now) !== markStamp(S.cur.scene)) { leaveScene(); openScene(now); } else drawScene();

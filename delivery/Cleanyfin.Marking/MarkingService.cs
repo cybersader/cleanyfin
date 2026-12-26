@@ -179,11 +179,14 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
     /// <summary>
     /// Accepts exactly <paramref name="markRef"/>@<paramref name="rev"/>. Reviewers only; the same person may mark and
     /// approve unless the household requires a second reviewer (R17). The audit event binds the digest.
-    /// With the item's <paramref name="current"/> binding, accepting a mark on that file also withdraws open marks from the
-    /// same press on a file it replaced, whoever placed the new one: left open, they would block publishing. They go first,
-    /// so a failed write leaves the new mark proposed and the whole step can be repeated.
+    /// With the item's <paramref name="current"/> binding, accepting a mark on that file also withdraws the one mark it stands
+    /// in for on a file since replaced, which would otherwise block publishing: the one the caller names in
+    /// <paramref name="replaces"/>, or else the press's mark on an old file when it only ever had one. With several there is
+    /// no telling which was meant, so all stay for a person to decide. The old mark goes first, so a failed write leaves the
+    /// new one proposed and the whole step can be repeated.
     /// </summary>
-    public MarkingResult<AuditEvent> Accept(string markRef, int rev, string actor, SourceBinding? current = null) => Run(() =>
+    public MarkingResult<AuditEvent> Accept(string markRef, int rev, string actor, SourceBinding? current = null,
+        string? replaces = null) => Run(() =>
     {
         var mark = Decide(markRef, rev, actor);
         Require(mark.IsComplete, MarkingRefusal.IncompleteMark);
@@ -191,9 +194,19 @@ public sealed class MarkingService(IMarkingStore store, Governance governance, T
         Require(mark.ContentSha256 == mark.ComputeContentSha256(), MarkingRefusal.DigestMismatch);
         Require(governance.Approval.SelfApproval || (mark.Provenance.By != actor && mark.EditedBy != actor),
             MarkingRefusal.SecondReviewerRequired);
+        Mark? old = null;
         if (current is not null && mark.BindingRev == current.BindingRev)
-            foreach (var old in StaleMarks(current).Where(m => m.Provenance.From.Intersect(mark.Provenance.From).Any()).ToArray())
-                store.PutMark(old with { State = Withdrawn }, clock.GetUtcNow(), actor);
+        {
+            var samePress = store.LatestMarks().Where(m => m.BindingRev != current.BindingRev &&
+                m.Provenance.From.Intersect(mark.Provenance.From).Any()).ToArray();
+            old = replaces is not null ? samePress.FirstOrDefault(m => m.Ref == replaces) : samePress.Length == 1 ? samePress[0] : null;
+            if (old?.State is not (Proposed or Accepted))
+                old = null;
+        }
+        // Someone else already decided on the named mark, or the file changed again.
+        Require(replaces is null || old is not null, MarkingRefusal.StaleRevision);
+        if (old is not null)
+            store.PutMark(old with { State = Withdrawn }, clock.GetUtcNow(), actor);
         return store.PutMark(mark with { State = Accepted }, clock.GetUtcNow(), actor);
     });
 

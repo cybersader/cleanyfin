@@ -939,26 +939,27 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     });
 
     [HttpPost("marks/{markRef}/accept")]
-    public Task<IActionResult> Accept(string markRef) => Decide(markRef, (s, rev, current) => s.Service.Accept(markRef, rev, s.Actor, current), bind: true);
+    public Task<IActionResult> Accept(string markRef) => Decide(markRef,
+        (s, request, current) => s.Service.Accept(markRef, request.Rev, s.Actor, current, request.Replaces), accept: true);
 
     [HttpPost("marks/{markRef}/reject")]
-    public Task<IActionResult> Reject(string markRef) => Decide(markRef, (s, rev, _) => s.Service.Reject(markRef, rev, s.Actor));
+    public Task<IActionResult> Reject(string markRef) => Decide(markRef, (s, request, _) => s.Service.Reject(markRef, request.Rev, s.Actor));
 
     [HttpPost("marks/{markRef}/withdraw")]
-    public Task<IActionResult> Withdraw(string markRef) => Decide(markRef, (s, rev, _) => s.Service.Withdraw(markRef, rev, s.Actor));
+    public Task<IActionResult> Withdraw(string markRef) => Decide(markRef, (s, request, _) => s.Service.Withdraw(markRef, request.Rev, s.Actor));
 
     private async Task<IActionResult> Decide(string markRef,
-        Func<MarkingSession, int, SourceBinding?, MarkingResult<AuditEvent>> decide, bool bind = false) =>
+        Func<MarkingSession, RevisionRequest, SourceBinding?, MarkingResult<AuditEvent>> decide, bool accept = false) =>
         await Act(await Body(), (h, user, body) =>
         {
-            var parsed = MarkingRequests.ParseRevision(body);
+            var parsed = accept ? MarkingRequests.ParseAccept(body) : MarkingRequests.ParseRevision(body);
             if (!parsed.Accepted)
                 return Refuse(parsed.Reason!.Value);
             return OnMark(h, user, markRef, (s, current) =>
             {
-                var decided = decide(s, parsed.Value!.Rev, current);
+                var decided = decide(s, parsed.Value!, current);
                 return decided.Accepted ? Json(EventJson(decided.Value!)) : Refuse(decided.Reason!.Value);
-            }, bind);
+            }, bind: accept);
         });
 
     private IActionResult OnMark(HouseholdMarking h, Guid user, string markRef, Func<MarkingSession, SourceBinding?, IActionResult> body,

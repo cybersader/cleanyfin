@@ -36,6 +36,9 @@ public class RequestTests
         Assert.Equal(3, MarkingRequests.ParseRevision(B("""{"rev":3}""")).Value!.Rev);
         Assert.Equal(MarkingRefusal.UnknownField, MarkingRequests.ParseRevision(B("""{"rev":3,"actor":"x"}""")).Reason);
         Assert.Equal(MarkingRefusal.InvalidValue, MarkingRequests.ParseRevision(B("""{"rev":0}""")).Reason);
+        Assert.Equal(MarkingRefusal.UnknownField, MarkingRequests.ParseRevision(B("""{"rev":3,"replaces":"m:old"}""")).Reason);
+        Assert.Equal("m:old", MarkingRequests.ParseAccept(B("""{"rev":3,"replaces":"m:old"}""")).Value!.Replaces);
+        Assert.Null(MarkingRequests.ParseAccept(B("""{"rev":3}""")).Value!.Replaces);
         var draft = MarkingRequests.ParseDraft(B("""{"captureRef":"cap:1"}""")).Value!;
         Assert.Equal(("cap:1", (MarkEdit?)null), (draft.CaptureRef, draft.Exact));
         var placed = MarkingRequests.ParseDraft(B("""{"captureRef":"cap:1","exact":{"startMs":1,"endMs":2,"category":"gore","severity":1,"action":"cut"}}""")).Value!;

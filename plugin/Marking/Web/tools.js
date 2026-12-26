@@ -768,7 +768,8 @@ async function propose() {
     await loadItem(state.itemId, res.body.ref);
     return;
   }
-  const body = { rev: m.rev, ...exact };
+  // Rejecting a mark keeps its revision, so the state this page showed is sent too.
+  const body = { rev: m.rev, expectedState: m.state, ...exact };
   const res = await marking(`marks/${encodeURIComponent(m.ref)}`, { method: 'PUT', body });
   if (res.status !== 200) { status(`Not saved: ${res.refusal ?? res.status}.`, 'refused'); return; }
   status(`Proposed rev ${res.body.rev}: ${fmt(res.body.startMs, true)}–${fmt(res.body.endMs, true)}.`, 'proposed');
