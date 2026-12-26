@@ -35,7 +35,7 @@ internal sealed record EdgeFinderRunOutcome(
 /// </summary>
 public sealed class EdgeFinderService
 {
-    internal static readonly TimeSpan OverallSearchTimeout = TimeSpan.FromSeconds(90);
+    internal static readonly TimeSpan OverallSearchTimeout = TimeSpan.FromMinutes(5);
 
     private readonly EdgeFinderSettingsStore _settings;
     private readonly EdgeFinderAuditLog _audit;

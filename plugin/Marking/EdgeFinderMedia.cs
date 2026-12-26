@@ -37,7 +37,7 @@ internal sealed partial class FfmpegEdgeFinderMedia : IEdgeFinderMedia
     internal const int MaxStillBytes = 512 * 1024;
     internal const int CutDetectScalePx = 320;
     internal const long SeekLeadMs = 5_000;
-    internal static readonly TimeSpan CutDetectTimeout = TimeSpan.FromSeconds(45);
+    internal static readonly TimeSpan CutDetectTimeout = TimeSpan.FromSeconds(150); // a busy PC decoded 1080p film at about 3x real time
     internal static readonly TimeSpan StillTimeout = TimeSpan.FromSeconds(15);
 
     internal static FfmpegEdgeFinderMedia Shared { get; } = new();

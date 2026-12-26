@@ -326,7 +326,7 @@ public sealed class EdgeFinderTests
                 using var doc = JsonDocument.Parse(req.Body);
                 Assert.Equal("test-vision", doc.RootElement.GetProperty("model").GetString());
                 Assert.Equal(0, doc.RootElement.GetProperty("temperature").GetInt32());
-                Assert.True(doc.RootElement.GetProperty("max_tokens").GetInt32() <= 32);
+                Assert.InRange(doc.RootElement.GetProperty("max_tokens").GetInt32(), 512, 4096); // room for models that reason first
                 var content = doc.RootElement.GetProperty("messages")[0].GetProperty("content");
                 Assert.StartsWith("Does this film still show ", content[0].GetProperty("text").GetString(), StringComparison.Ordinal);
                 Assert.StartsWith("data:image/jpeg;base64,", content[1].GetProperty("image_url").GetProperty("url").GetString(), StringComparison.Ordinal);

@@ -303,7 +303,8 @@ internal static class EdgeFinderNetwork
             w.WriteStartObject();
             w.WriteString("model", model);
             w.WriteNumber("temperature", 0);
-            w.WriteNumber("max_tokens", 16);
+            // Many vision models reason before they answer. A small limit cuts them off and leaves the answer empty.
+            w.WriteNumber("max_tokens", 1024);
             w.WriteStartArray("messages");
             w.WriteStartObject();
             w.WriteString("role", "user");

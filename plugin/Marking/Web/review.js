@@ -2174,7 +2174,7 @@ async function executeFindEdges(itemId, atMs, category, confirmOutside, usesMode
   state.edgeFor = state.mark?.ref ?? null;
   const before = `${state.mark?.ref}|${state.captureRef}|${state.inMs}|${state.outMs}|${$('category').value}`;
   clearEdgeConfirm();
-  edgeStatus(usesModel ? 'Checking camera cuts and frames…' : 'Checking nearby camera cuts…');
+  edgeStatus(usesModel ? 'Checking camera cuts and frames. This can take a few minutes…' : 'Checking nearby camera cuts. This can take a minute…');
   updateEdgeFinderControls();
 
   const body = { atMs };
