@@ -65,13 +65,13 @@
           <label class="edge-check"><input type="checkbox" id="edgeEnabled" /> Use a picture model</label>
           <p class="hint">When turned off, the edge finder uses local camera cuts only.</p>
           <label>Model address
-            <input id="edgeAddress" type="url" placeholder="http://127.0.0.1:11434/v1" autocomplete="off" spellcheck="false" />
+            <input id="edgeAddress" type="url" autocomplete="off" spellcheck="false" />
           </label>
-          <p class="hint">Base URL of an OpenAI-compatible chat API, such as Ollama, llama.cpp, LM Studio, or an outside provider.</p>
+          <p class="hint">The web address of an OpenAI-compatible model server, usually ending in /v1. For Ollama on another computer, use that computer's network address and port 11434. If Jellyfin runs in a container, "localhost" means the container itself.</p>
           <label>Model name
-            <input id="edgeModel" type="text" placeholder="qwen2.5vl" autocomplete="off" spellcheck="false" />
+            <input id="edgeModel" type="text" autocomplete="off" spellcheck="false" />
           </label>
-          <p class="hint">Exact model identifier that the server expects for image requests.</p>
+          <p class="hint">The exact name your model server lists. It must be a model that can look at pictures.</p>
           <label>API key (optional)
             <input id="edgeApiKey" type="password" placeholder="Leave blank to keep current key" autocomplete="new-password" spellcheck="false" />
           </label>

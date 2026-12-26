@@ -42,6 +42,14 @@ internal sealed partial class FfmpegEdgeFinderMedia : IEdgeFinderMedia
 
     internal static FfmpegEdgeFinderMedia Shared { get; } = new();
 
+    // Cuts between dark shots score only 3 to 5 on real footage, far below scdet's default of 10. A low threshold also
+    // fires several times on one fast cut or flash, so only the strongest report in each half second is kept.
+    internal const string CutThreshold = "3.5";
+    internal const long MinCutSpacingMs = 500;
+
+    [GeneratedRegex(@"lavfi\.scd\.score:\s*([0-9]+(?:\.[0-9]+)?)", RegexOptions.CultureInvariant)]
+    private static partial Regex ScdScoreRegex();
+
     [GeneratedRegex(@"lavfi\.scd\.time:\s*([0-9]+(?:\.[0-9]+)?)", RegexOptions.CultureInvariant)]
     private static partial Regex ScdTimeRegex();
 
@@ -71,6 +79,8 @@ internal sealed partial class FfmpegEdgeFinderMedia : IEdgeFinderMedia
             "-hide_banner",
             "-loglevel", "info",
             "-copyts",
+            // Files such as TV recordings don't start at 0. The player and the stills count from the first frame.
+            "-start_at_zero",
         };
         if (preSeekMs > 0)
         {
@@ -89,7 +99,7 @@ internal sealed partial class FfmpegEdgeFinderMedia : IEdgeFinderMedia
         args.Add("-vf");
         args.Add(string.Create(
             CultureInfo.InvariantCulture,
-            $"trim=start={FormatSeconds(startMs)}:end={FormatSeconds(endMs)},scale=w='min({CutDetectScalePx},iw)':h='min({CutDetectScalePx},ih)':force_original_aspect_ratio=decrease,scdet=t=10"));
+            $"trim=start={FormatSeconds(startMs)}:end={FormatSeconds(endMs)},scale=w='min({CutDetectScalePx},iw)':h='min({CutDetectScalePx},ih)':force_original_aspect_ratio=decrease,scdet=t={CutThreshold}"));
         args.Add("-f");
         args.Add("null");
         args.Add("-");
@@ -177,7 +187,7 @@ internal sealed partial class FfmpegEdgeFinderMedia : IEdgeFinderMedia
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cts.CancelAfter(CutDetectTimeout);
 
-        var cuts = new List<long>();
+        var cuts = new List<(long Ms, double Score)>();
         var stdoutDrain = DrainAsync(process.StandardOutput.BaseStream, cts.Token);
         try
         {
@@ -187,7 +197,7 @@ internal sealed partial class FfmpegEdgeFinderMedia : IEdgeFinderMedia
                 if (TryParseCutLineMs(line) is { } cutMs && cutMs > windowStartMs && cutMs < windowEndMs)
                 {
                     if (cuts.Count < 4096)
-                        cuts.Add(cutMs);
+                        cuts.Add((cutMs, ParseCutScore(line)));
                 }
             }
             await process.WaitForExitAsync(cts.Token).ConfigureAwait(false);
@@ -212,7 +222,23 @@ internal sealed partial class FfmpegEdgeFinderMedia : IEdgeFinderMedia
         if (process.ExitCode != 0)
             throw new IOException("FFmpeg cut detection failed.");
 
-        return cuts.Distinct().Order().ToArray();
+        return KeepStrongestCuts(cuts);
+    }
+
+    private static double ParseCutScore(string line) =>
+        ScdScoreRegex().Match(line) is { Success: true } m &&
+        double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var score) ? score : 0;
+
+    /// <summary>Keeps the highest-scoring cut in any run of cuts closer together than <see cref="MinCutSpacingMs"/>.</summary>
+    internal static long[] KeepStrongestCuts(IEnumerable<(long Ms, double Score)> cuts)
+    {
+        var kept = new List<long>();
+        foreach (var (ms, _) in cuts.OrderByDescending(c => c.Score).ThenBy(c => c.Ms))
+        {
+            if (kept.All(k => Math.Abs(k - ms) >= MinCutSpacingMs))
+                kept.Add(ms);
+        }
+        return kept.Order().ToArray();
     }
 
     public async Task<byte[]?> ExtractStillJpegAsync(

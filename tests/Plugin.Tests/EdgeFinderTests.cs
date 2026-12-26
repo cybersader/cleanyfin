@@ -130,6 +130,11 @@ public sealed class EdgeFinderTests
     }
 
     [Fact]
+    public void KeepsOnlyTheStrongestOfSeveralCloseCuts() =>
+        Assert.Equal([13_917, 16_833, 20_000], FfmpegEdgeFinderMedia.KeepStrongestCuts(
+            [(13_917, 3.9), (16_833, 6.6), (16_875, 3.6), (17_083, 5.1), (20_000, 12.0)]));
+
+    [Fact]
     public void AnyOutsideResolvedIpMarksHostAsOutside()
     {
         Assert.True(EdgeFinderNetwork.AllAtHome([IPAddress.Parse("127.0.0.1"), IPAddress.Parse("192.168.1.5")]));

@@ -356,7 +356,7 @@ public sealed class EdgeFinderService
         }
 
         var shots = EdgeFinderSpan.BuildShots(window, cuts);
-        var suggestion = EdgeFinderSpan.SolveCutsOnly(shots, atMs);
+        var suggestion = EdgeFinderSpan.SolveCutsOnly(shots, atMs, durationMs);
         return new EdgeFinderRunOutcome(suggestion, 0, null, null, 200);
     }
 
@@ -405,6 +405,10 @@ public sealed class EdgeFinderService
                 if (verdict == ShotVerdict.Match)
                     break;
             }
+
+            // The still limit ran out partway through a long shot without a match: it was not really checked.
+            if (sampleVerdicts.Count < sampleTimes.Length && !sampleVerdicts.Contains(ShotVerdict.Match))
+                break;
 
             if (sampleVerdicts.Count > 0)
             {

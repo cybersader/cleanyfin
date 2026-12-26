@@ -269,9 +269,10 @@ public static class EdgeFinderSpan
 
     /// <summary>
     /// With no picture model: returns the cut before the press (looking back a few seconds for reaction time) and the
-    /// cut after, with basis "cuts". Never claims to have found the full scene.
+    /// cut after, with basis "cuts". Never claims to have found the full scene. An end where only the search stopped is
+    /// flagged as "may continue"; with no cut on either side there is nothing to suggest.
     /// </summary>
-    public static EdgeSuggestion SolveCutsOnly(ImmutableArray<EdgeShot> shots, long atMs)
+    public static EdgeSuggestion SolveCutsOnly(ImmutableArray<EdgeShot> shots, long atMs, long? durationMs = null)
     {
         if (shots.IsDefaultOrEmpty)
             return new EdgeSuggestion(null, null, "cuts", false, false, false, false, []);
@@ -285,7 +286,12 @@ public static class EdgeFinderSpan
         if (endMs <= startMs)
             return new EdgeSuggestion(null, null, "cuts", false, false, false, false, shots);
 
-        return new EdgeSuggestion(startMs, endMs, "cuts", true, false, false, false, shots);
+        bool openStart = startIdx == 0 && startMs > 0;
+        bool openEnd = pressIdx == shots.Length - 1 && (durationMs is not > 0 || endMs < durationMs.Value);
+        if (openStart && openEnd)
+            return new EdgeSuggestion(null, null, "cuts", false, true, true, false, shots);
+
+        return new EdgeSuggestion(startMs, endMs, "cuts", true, openStart, openEnd, false, shots);
     }
 
     /// <summary>
@@ -437,7 +443,10 @@ public static class EdgeFinderSpan
 
         // Check whether the scene could still continue past the left or right boundary of what was checked.
         bool touchesBeforeEdge = leftIdx == 0 && window.StartMs > 0;
-        bool uncheckedBefore = leftIdx > 0 && shots[leftIdx - 1].Verdict == ShotVerdict.Unchecked;
+        // A brief cutaway may sit between the scene and shots that were never checked, so look across the whole gap.
+        bool uncheckedBefore = false;
+        for (int i = leftIdx - 1; i >= 0 && shots[leftIdx].StartMs - shots[i].EndMs <= MaxGapMs; i--)
+            uncheckedBefore |= shots[i].Verdict == ShotVerdict.Unchecked;
         bool gapCouldBridgeBefore = !touchesBeforeEdge && !uncheckedBefore
             && window.StartMs > 0
             && shots[leftIdx].StartMs - window.StartMs <= MaxGapMs;
@@ -445,7 +454,9 @@ public static class EdgeFinderSpan
 
         bool hasMoreVideoAfter = durationMs is null || durationMs.Value <= 0 || window.EndMs < durationMs.Value;
         bool touchesAfterEdge = rightIdx == shots.Length - 1 && hasMoreVideoAfter;
-        bool uncheckedAfter = rightIdx < shots.Length - 1 && shots[rightIdx + 1].Verdict == ShotVerdict.Unchecked;
+        bool uncheckedAfter = false;
+        for (int i = rightIdx + 1; i < shots.Length && shots[i].StartMs - shots[rightIdx].EndMs <= MaxGapMs; i++)
+            uncheckedAfter |= shots[i].Verdict == ShotVerdict.Unchecked;
         bool gapCouldBridgeAfter = !touchesAfterEdge && !uncheckedAfter
             && hasMoreVideoAfter
             && window.EndMs - shots[rightIdx].EndMs <= MaxGapMs;

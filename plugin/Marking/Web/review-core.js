@@ -41,16 +41,16 @@ export function formatEdgeFinderOutcome(result, category, formatTime) {
 
   if (result.basis === 'cuts') {
     if (!result.found || result.startMs == null || result.endMs == null) {
-      return 'Could not find nearby camera cuts around that press.';
+      return 'Found no camera cut near that press. Start and end were not changed.';
     }
     const span = `${fmtTime(result.startMs)} to ${fmtTime(result.endMs)}`;
-    if (category && !isEdgePictureCategory(category)) {
-      return `Suggested ${span} from nearby camera cuts. Picture models do not check ${category.replaceAll('_', ' ')}, so only camera cuts were used.`;
-    }
-    if (!category) {
-      return `Suggested ${span} from nearby camera cuts. Pick a picture category to check frames with a model, or adjust these bounds and save.`;
-    }
-    return `Suggested ${span} from nearby camera cuts. No picture model is set up, so this is only the cuts around your press, not the whole scene.`;
+    const why = category && !isEdgePictureCategory(category)
+      ? `Picture models do not check ${category.replaceAll('_', ' ')}.`
+      : !category ? 'Pick a category such as nudity or violence to check the whole scene with a picture model.'
+        : 'No picture model is set up.';
+    const open = result.mayContinueBefore ? ' The start is only where the search stopped, not a camera cut.'
+      : result.mayContinueAfter ? ' The end is only where the search stopped, not a camera cut.' : '';
+    return `This is only the shot around your press, ${span}. The scene may be longer, so watch both ends before saving.${open} ${why}`;
   }
 
   const stills = Number.isFinite(result.sentStills) ? result.sentStills : 0;

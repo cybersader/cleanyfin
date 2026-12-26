@@ -180,8 +180,8 @@ internal static class EdgeFinderNetwork
     /// <summary>Neutral yes/no question for each supported picture category.</summary>
     internal static string PromptForCategory(string category) => category switch
     {
-        "nudity" => "Does this film still show human nudity? Answer with a single word: yes or no.",
-        "sex_scene" => "Does this film still show a sexual scene or explicit sexual activity? Answer with a single word: yes or no.",
+        // One question for both: the remote has a single "Sex / Nudity" button, and one scene often has both.
+        "nudity" or "sex_scene" => "Does this film still show human nudity or sexual activity? Answer with a single word: yes or no.",
         "violence" => "Does this film still show physical violence, fighting, or weapon harm? Answer with a single word: yes or no.",
         "gore" => "Does this film still show gore, severe wounds, or graphic blood? Answer with a single word: yes or no.",
         "disturbing" => "Does this film still show disturbing, frightening, or horrific imagery? Answer with a single word: yes or no.",

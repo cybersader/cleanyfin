@@ -8,6 +8,30 @@ namespace Marking.Contract.Tests;
 public class EdgeFinderSpanTests
 {
     [Fact]
+    public void CutsOnlyFlagsEndsWhereOnlyTheSearchStopped()
+    {
+        var window = new SearchWindow(15_000, 135_000);
+        var none = EdgeFinderSpan.SolveCutsOnly(EdgeFinderSpan.BuildShots(window, []), 75_000, 600_000);
+        Assert.False(none.Found);
+        var openEnd = EdgeFinderSpan.SolveCutsOnly(EdgeFinderSpan.BuildShots(window, [60_000]), 75_000, 600_000);
+        Assert.True(openEnd is { Found: true, StartMs: 60_000, MayContinueBefore: false, MayContinueAfter: true });
+        // The end of the film is a real end.
+        Assert.False(EdgeFinderSpan.SolveCutsOnly(EdgeFinderSpan.BuildShots(window, [60_000]), 75_000, 135_000).MayContinueAfter);
+    }
+
+    [Fact]
+    public void UncheckedShotsBeyondABriefCutawayMeanTheSceneMayContinue()
+    {
+        var window = new SearchWindow(0, 20_000);
+        ImmutableArray<EdgeShot> shots = [new(0, 5_000, ShotVerdict.No), new(5_000, 10_000, ShotVerdict.Match),
+            new(10_000, 12_000, ShotVerdict.No), new(12_000, 14_000, ShotVerdict.Unchecked), new(14_000, 20_000, ShotVerdict.Unchecked)];
+        var result = EdgeFinderSpan.SolveFromVerdicts(shots, 7_000, window, 20_000);
+        Assert.Equal(10_000, result.EndMs);
+        Assert.True(result.MayContinueAfter);
+        Assert.False(result.MayContinueBefore);
+    }
+
+    [Fact]
     public void InitialWindowCoversSixtySecondsBeforeAndAfterClampedToDuration()
     {
         var mid = EdgeFinderSpan.ComputeInitialWindow(180_000, 600_000);

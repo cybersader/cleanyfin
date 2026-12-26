@@ -8,7 +8,7 @@ import {
 
 // The closed core list, in the order the 1-9 keys pick them (same enum as annotation-snapshot-v1).
 const CORE = ['profanity', 'sexual_dialogue', 'sex_scene', 'nudity', 'violence', 'gore', 'disturbing', 'substance_use', 'crude'];
-const HINT = { language: 'profanity', violence: 'violence' };
+const HINT = { language: 'profanity', violence: 'violence', sex_nudity: 'nudity' };
 
 const video = $('video');
 const audioPreview = $('audioPreview');

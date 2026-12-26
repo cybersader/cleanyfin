@@ -33,6 +33,8 @@ test('formatEdgeFinderOutcome describes cuts-only, model hits, continuation, unc
 
   const cutsProfanity = formatEdgeFinderOutcome({ basis: 'cuts', found: true, startMs: 10_000, endMs: 18_000 }, 'profanity', fmt);
   assert.match(cutsProfanity, /do not check profanity/);
+  for (const text of [cutsNoModel, cutsProfanity]) assert.match(text, /only the shot around your press.*may be longer/);
+  assert.match(formatEdgeFinderOutcome({ basis: 'cuts', found: true, startMs: 1, endMs: 2, mayContinueAfter: true }, 'violence', fmt), /end is only where the search stopped/);
 
   const modelHit = formatEdgeFinderOutcome({
     basis: 'model', found: true, startMs: 10_000, endMs: 30_000, sentStills: 5,
