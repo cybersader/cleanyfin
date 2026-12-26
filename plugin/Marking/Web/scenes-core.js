@@ -1,0 +1,353 @@
+// Pure helpers for the review page: the scene list, the trimmer's arithmetic and the words it uses. No DOM here, so
+// tests/Plugin.Tests/Web/scenes-core.test.mjs can check every rule on its own.
+
+export const MAIN_CATEGORIES = ['nudity', 'sex_scene', 'violence'];
+export const MORE_CATEGORIES = ['profanity', 'sexual_dialogue', 'gore', 'disturbing', 'substance_use', 'crude'];
+export const CATEGORY_LABELS = {
+  nudity: 'Nudity', sex_scene: 'Sex', violence: 'Violence', profanity: 'Bad language', sexual_dialogue: 'Sexual talk',
+  gore: 'Blood and gore', disturbing: 'Disturbing', substance_use: 'Drugs or alcohol', crude: 'Crude humor',
+};
+// The remote's coarse buttons, and the category each one starts from (the same mapping Tools uses).
+const PRESS_LABELS = { language: 'Bad language', violence: 'Violence', sex_nudity: 'Sex or nudity', other: 'Something else' };
+const HINT = { language: 'profanity', violence: 'violence', sex_nudity: 'nudity' };
+
+export const STATE_LABELS = { check: 'To check', approved: 'Approved', on: 'Turned on', unused: 'Not used' };
+
+export const DEFAULT_SEVERITY = 2;
+export const MIN_SELECTION_MS = 100;
+export const VIEW_MS = 30_000;
+export const MAX_VIEW_MS = 20 * 60_000;
+export const PREVIEW_PAD_MS = 3000;
+const MAX_LEAD_MS = 60_000;
+const SNAP_PX = 10;
+const HANDLE_PX = 18;
+const TOUCH_PX = 44;
+
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+// ---------------- times ----------------
+
+/** 1:05:19, or 1:05:19.5 with tenths. Tenths are rounded, so a cut at 14.98 reads 15.0. */
+export function clock(ms, tenths = false) {
+  const t = tenths ? Math.round(Math.max(0, ms) / 100) : Math.floor(Math.max(0, ms) / 1000) * 10;
+  const s = Math.floor(t / 10);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = String(s % 60).padStart(2, '0') + (tenths ? `.${t % 10}` : '');
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+}
+
+/** "6.3 seconds", "9 seconds", "1 minute 12 seconds". */
+export function howLong(ms, tenths = true) {
+  if (ms >= 59_950) {
+    const s = Math.round(ms / 1000);
+    return s % 60 ? `${plural(Math.floor(s / 60), 'minute')} ${plural(s % 60, 'second')}` : plural(s / 60, 'minute');
+  }
+  const s = tenths ? Math.round(ms / 100) / 10 : Math.max(1, Math.round(ms / 1000));
+  return `${tenths ? s.toFixed(1) : s} ${s === 1 ? 'second' : 'seconds'}`;
+}
+
+export function titleOf(item) {
+  if (!item?.seriesName) return item?.name ?? '';
+  const where = item.season != null && item.episode != null ? `, season ${item.season} episode ${item.episode}` : '';
+  return `${item.seriesName}${where}: ${item.name}`;
+}
+
+// ---------------- scenes: one row per scene, whether it is still a press or already a mark ----------------
+
+/**
+ * Where a fresh press starts: the server's search window, which reaches back for the time it takes to press. A phone that
+ * had lost touch with the TV can report a window of many minutes; that much is never offered as a skip.
+ */
+export function pressRange(press, durationMs = null) {
+  const from = press.atMs - Math.min(press.window?.beforeMs ?? 5000, MAX_LEAD_MS);
+  const to = (press.endAtMs ?? press.atMs) + Math.min(press.window?.afterMs ?? 1500, MAX_LEAD_MS);
+  const hi = durationMs > 0 ? durationMs : Number.MAX_SAFE_INTEGER;
+  const startMs = clamp(Math.round(from), 0, Math.max(0, hi - MIN_SELECTION_MS));
+  return { startMs, endMs: clamp(Math.round(to), startMs + MIN_SELECTION_MS, Math.max(hi, startMs + MIN_SELECTION_MS)) };
+}
+
+const isOpen = (m) => m.state === 'proposed' || m.state === 'accepted';
+
+/**
+ * The title's scenes in movie order. A press that became a mark is that mark's row, never a second one; a dropped mark
+ * keeps a row only while nothing newer stands for the same press. A mark made on a file that was replaced is back to
+ * "to check", because its times describe the old file.
+ */
+export function buildScenes(detail) {
+  const presses = new Map((detail?.captures ?? []).map((c) => [c.ref, c]));
+  const durationMs = detail?.binding?.durationMs || detail?.item?.runtimeMs || null;
+  const marks = detail?.marks ?? [];
+  const taken = new Set();
+  const scenes = [];
+  const add = (mark, press) => {
+    const replaced = Boolean(mark && detail.binding && mark.fileChanged && isOpen(mark));
+    const refined = mark?.boundsSource === 'reviewer';
+    const range = refined ? { startMs: mark.startMs, endMs: mark.endMs }
+      : press ? pressRange(press, durationMs) : { startMs: mark.startMs, endMs: mark.endMs };
+    const state = !mark || mark.state === 'proposed' || replaced ? 'check'
+      : mark.state !== 'accepted' ? 'unused' : mark.turnedOn === 'current' ? 'on' : 'approved';
+    const id = press && !taken.has(press.ref) ? press.ref : mark.ref;
+    if (press) taken.add(press.ref);
+    scenes.push({
+      id, mark: mark ?? null, press: press ?? null, state, replaced, refined, ...range,
+      atMs: refined ? mark.startMs : press?.atMs ?? range.startMs,
+      category: mark?.category ?? HINT[press?.category] ?? (CATEGORY_LABELS[press?.category] ? press.category : null),
+      label: CATEGORY_LABELS[mark?.category] ?? PRESS_LABELS[press?.category] ?? CATEGORY_LABELS[press?.category] ?? 'Not labeled yet',
+      severity: mark?.severity ?? DEFAULT_SEVERITY,
+      action: mark?.action ?? 'skip',
+      // The TV follows the last version turned on, so an edit or a drop only counts after turning on again.
+      behind: Boolean(mark?.turnedOn) && state !== 'on',
+    });
+  };
+  const pressOf = (m) => (m.provenance?.from ?? []).map((r) => presses.get(r)).find(Boolean) ?? null;
+  // Marks on the current file come first, so they, not a leftover from the old file, stand for the press.
+  for (const m of marks.filter(isOpen).sort((a, b) => Number(Boolean(a.fileChanged)) - Number(Boolean(b.fileChanged)))) add(m, pressOf(m));
+  for (const m of marks.filter((x) => !isOpen(x)).reverse()) {
+    const press = pressOf(m);
+    if (!press || !taken.has(press.ref)) add(m, press);
+  }
+  for (const c of presses.values()) if (!taken.has(c.ref)) add(null, c);
+  return scenes.sort((a, b) => a.atMs - b.atMs || a.id.localeCompare(b.id));
+}
+
+/** Row text under the time: what it is, how long, and anything the parent has to know about it. */
+export function sceneNote(s) {
+  const parts = [s.label];
+  if (s.refined) parts.push(`${s.action === 'mute' ? 'muted for ' : ''}${howLong(s.endMs - s.startMs, false)}`);
+  if (s.replaced) parts.push('the movie file was replaced');
+  else if (s.behind) parts.push(s.state === 'unused' ? 'still on the TV for now' : 'changed since it was turned on');
+  return parts.join(', ');
+}
+
+/** Counts for the heading and the bottom bar. "off" are dropped scenes the TV still follows. */
+export function tally(scenes) {
+  const n = (f) => scenes.filter(f).length;
+  return {
+    toCheck: n((s) => s.state === 'check'), turnOn: n((s) => s.state === 'approved'), on: n((s) => s.state === 'on'),
+    again: n((s) => s.state === 'approved' && s.behind),
+    turnOff: n((s) => s.state === 'unused' && s.behind), onButUnchecked: n((s) => s.state === 'check' && s.behind),
+    onlySkips: scenes.filter((s) => s.state === 'approved').every((s) => s.action === 'skip' || s.action === 'cut'),
+  };
+}
+
+export function turnOnLabel(t) {
+  const what = (n) => (t.onlySkips ? plural(n, 'approved skip') : plural(n, 'approved scene'));
+  if (t.turnOn && t.turnOff) return `Turn on ${t.turnOn} and turn off ${t.turnOff}`;
+  if (t.turnOn) return `Turn on ${what(t.turnOn)}`;
+  return t.turnOff ? `Turn off ${plural(t.turnOff, 'dropped scene')}` : '';
+}
+
+export function listHeading(t, total) {
+  if (total === 0) return { head: 'No scenes in this movie yet', sub: 'Press your Cleanyfin button on the TV remote during the movie, or use Mark on your phone.' };
+  if (t.toCheck) return { head: `${plural(t.toCheck, 'scene')} to check`, sub: null };
+  if (t.turnOn || t.turnOff) return { head: 'All scenes are checked', sub: 'One step left: turn them on with the button below.' };
+  return { head: 'All scenes are checked', sub: t.on ? 'The approved scenes are turned on.' : 'None of them are used.' };
+}
+
+export function movieNote(item) {
+  if (item.toCheck > 0) return `${item.toCheck} to check`;
+  return item.waiting > 0 ? 'Not turned on yet' : 'All checked';
+}
+
+/** The next scene still to check after this one in movie order, wrapping once; null when none is left. */
+export function nextToCheck(scenes, id) {
+  const i = scenes.findIndex((s) => s.id === id);
+  for (let k = 1; k <= scenes.length; k++) {
+    const s = scenes[(i + k + scenes.length) % scenes.length];
+    if (s.id !== id && s.state === 'check') return s.id;
+  }
+  return null;
+}
+
+/** Whether what is on screen differs from what the mark already holds (a bare press always needs saving). */
+export function needsSaving(scene, v) {
+  const m = scene.mark;
+  return !m || !scene.refined || m.startMs !== v.startMs || m.endMs !== v.endMs || m.category !== v.category ||
+    m.severity !== v.severity || m.action !== v.action;
+}
+
+/** The exact values to save. A household label stays only while the category it belongs to does. */
+export function exactValues(scene, v) {
+  const out = { startMs: Math.round(v.startMs), endMs: Math.round(v.endMs), category: v.category, severity: v.severity, action: v.action };
+  if (scene.mark?.subcategory && scene.mark.category === v.category) out.subcategory = scene.mark.subcategory;
+  return out;
+}
+
+// ---------------- trimmer ----------------
+
+const length = (durationMs) => (durationMs > 0 ? durationMs : Number.MAX_SAFE_INTEGER);
+
+function place(from, span, durationMs) {
+  const max = length(durationMs);
+  const size = Math.min(span, max);
+  const a = clamp(from, 0, max - size);
+  return { a, b: a + size };
+}
+
+/** About 30 s around the selection, more when it is longer; the press stays in sight when it is near. */
+export function fitView({ startMs, endMs, pressMs = null, durationMs = null }) {
+  let lo = startMs;
+  let hi = endMs;
+  if (Number.isFinite(pressMs) && Math.max(hi, pressMs) - Math.min(lo, pressMs) <= Math.max(VIEW_MS * 0.8, (hi - lo) * 1.5)) {
+    lo = Math.min(lo, pressMs);
+    hi = Math.max(hi, pressMs);
+  }
+  const span = Math.max(VIEW_MS, (hi - lo) * 1.6);
+  return place((lo + hi) / 2 - span / 2, span, durationMs);
+}
+
+export const toFraction = (view, ms) => (ms - view.a) / (view.b - view.a);
+export const toMs = (view, fraction) => view.a + fraction * (view.b - view.a);
+
+/** Shows more of the movie on one side while a handle is held at that edge. The other side stays, so both handles do. */
+export function growView(view, side, byMs, durationMs = null) {
+  const room = Math.max(0, MAX_VIEW_MS - (view.b - view.a));
+  const by = Math.min(byMs, room);
+  return side < 0 ? { a: Math.max(0, view.a - by), b: view.b } : { a: view.a, b: Math.min(length(durationMs), view.b + by) };
+}
+
+/** Whether both ends sit comfortably inside the view (an end of the movie counts as inside). */
+export function reachable(view, startMs, endMs, durationMs = null) {
+  const pad = (view.b - view.a) * 0.08;
+  return (startMs - view.a >= pad || view.a <= 0) && (view.b - endMs >= pad || view.b >= length(durationMs)) &&
+    startMs >= view.a && endMs <= view.b;
+}
+
+/** Moves one end, keeping it inside the movie and on its own side of the other end. */
+export function moveEnd(which, ms, { startMs, endMs }, durationMs = null) {
+  return which === 'start'
+    ? { startMs: Math.round(clamp(ms, 0, endMs - MIN_SELECTION_MS)), endMs }
+    : { startMs, endMs: Math.round(clamp(ms, startMs + MIN_SELECTION_MS, length(durationMs))) };
+}
+
+/** The nearest cut within about 10 px, else the time itself to a tenth of a second. Dragging further pulls it free. */
+export function snap(ms, cuts, msPerPx, px = SNAP_PX) {
+  let best = null;
+  for (const c of cuts) if (Math.abs(c - ms) <= px * msPerPx && (best == null || Math.abs(c - ms) < Math.abs(best - ms))) best = c;
+  return best ?? Math.round(ms / 100) * 100;
+}
+
+/**
+ * How far each handle's 44 px touch area reaches into the selection. The handles sit outside it, so on a short selection
+ * the areas move outwards instead of covering each other.
+ */
+export const handleInset = (selectionPx) => clamp(Math.floor(selectionPx / 2), 0, (TOUCH_PX - HANDLE_PX) / 2);
+
+/** Real camera cuts only. The first shot starts where the search did, and long shots are cut into pieces that are not cuts. */
+export const cutsFrom = (shots) => (Array.isArray(shots) ? shots.filter((s) => s.cutStart === true).map((s) => s.startMs) : []);
+
+export const mergeCuts = (a, b) => [...new Set([...a, ...b])].sort((x, y) => x - y);
+
+// ---------------- preview ----------------
+
+export function previewPlan({ startMs, endMs, action }, durationMs = null) {
+  return { fromMs: Math.max(0, startMs - PREVIEW_PAD_MS), toMs: Math.min(length(durationMs), endMs + PREVIEW_PAD_MS), startMs, endMs, mute: action === 'mute' };
+}
+
+/** What the player should do at this moment of a preview: play, stay silent, jump past the scene, or stop. */
+export function previewStep(plan, nowMs) {
+  if (nowMs >= plan.toMs) return 'stop';
+  if (nowMs >= plan.startMs && nowMs < plan.endMs) return plan.mute ? 'silent' : 'jump';
+  return 'play';
+}
+
+// ---------------- words ----------------
+
+const PICTURE = ['nudity', 'sex_scene', 'violence', 'gore', 'disturbing', 'substance_use'];
+
+/** What a search suggested, short enough for the phone, with every warning the longer wording in Tools carries. */
+export function finderNote(r, category) {
+  if (!r || typeof r !== 'object') return 'The search returned nothing. Try again.';
+  const found = r.found && r.startMs != null && r.endMs != null;
+  const stills = Number.isFinite(r.sentStills) ? r.sentStills : 0;
+  if (r.basis === 'cuts') {
+    if (!found) return 'No camera cut was found near your press, so nothing was changed.';
+    const parts = ['This is only the shot around your press. The scene may be longer, so check both ends.'];
+    if (r.mayContinueBefore) parts.push('The start is where the search stopped, not a camera cut.');
+    if (r.mayContinueAfter) parts.push('The end is where the search stopped, not a camera cut.');
+    parts.push(!category ? 'Choose what it is first to search the whole scene.'
+      : PICTURE.includes(category) ? 'To search the whole scene, set up a picture model in Tools.'
+        : `Pictures cannot show ${CATEGORY_LABELS[category]?.toLowerCase() ?? 'this'}, so the whole scene was not searched.`);
+    return parts.join(' ');
+  }
+  if (!found) {
+    const parts = [`Nothing like this was found around your press${stills ? ` in ${plural(stills, 'still')}` : ''}, so nothing was changed.`];
+    if (r.uncertain) parts.push('The picture model could not judge some shots.');
+    if (r.mayContinueBefore) parts.push('It ran out of stills before checking everything near your press.');
+    return parts.join(' ');
+  }
+  const parts = [`Suggested from ${plural(stills, 'still')}. Check both ends.`];
+  if (r.estimatedStart || r.estimatedEnd) {
+    const which = r.estimatedStart && r.estimatedEnd ? 'Both ends are estimates' : `The ${r.estimatedStart ? 'start' : 'end'} is an estimate`;
+    parts.push(`${which} and can be a few seconds off, because there is no camera cut there.`);
+  }
+  if (r.mayContinueBefore && r.mayContinueAfter) parts.push('The scene may go on before and after this.');
+  else if (r.mayContinueBefore) parts.push('The scene may start earlier.');
+  else if (r.mayContinueAfter) parts.push('The scene may go on longer.');
+  if (r.uncertain) parts.push('It includes a shot the picture model could not judge.');
+  if (r.stoppedEarly) parts.push('The search ran out of time, so the scene may be longer at either end.');
+  return parts.join(' ');
+}
+
+const TYPE_NAMES = { Commercial: 'Commercials', Intro: 'Intros', Outro: 'Outros', Preview: 'Previews', Recap: 'Recaps' };
+
+/** What turning on did, including what the TV will not do yet. */
+export function turnedOnMessage(b, { muted = 0, dropped = 0 } = {}) {
+  const skips = b.emittedSkipSegments ?? 0;
+  const other = b.notNativelySkippable ?? 0;
+  const left = Math.max(0, (b.annotations ?? 0) - skips - other);
+  const type = b.segmentType ?? 'Commercial';
+  const parts = [];
+  if (!b.annotations) parts.push('Done. Nothing in this movie is skipped any more.');
+  else if (skips) parts.push(`Done. ${plural(skips, 'skip is', 'skips are')} turned on for this movie.`);
+  else parts.push('Saved, but this movie has no skips.');
+  if (b.segmentsRefreshed === false) parts.push('Jellyfin has not picked up the change yet. It takes effect after its next media segment scan.');
+  if (skips) {
+    parts.push(type === 'Unknown'
+      ? 'The TV app Wholphin ignores the segment type chosen in the Cleanyfin plugin settings, so choose another type there.'
+      : `In the TV app Wholphin, Skip ${TYPE_NAMES[type] ?? type} has to be on.`);
+  }
+  if (muted) parts.push(`${plural(muted, 'scene is', 'scenes are')} muted, not skipped. That works in Jellyfin's web player, and on a TV only with muting turned on in the Cleanyfin TV app.`);
+  if (other > muted) parts.push(`${plural(other - muted, 'scene is a note only', 'scenes are notes only')}, so the TV plays it as usual.`);
+  if (left) parts.push(`${plural(left, 'scene was', 'scenes were')} left out by the category or length limits in the Cleanyfin plugin settings.`);
+  if (dropped) parts.push(`${plural(dropped, 'scene that was on is', 'scenes that were on are')} off until you approve the new version.`);
+  return parts.join(' ');
+}
+
+/** Progress of the one-time file check that has to finish before anything can be approved. */
+export function fileNote(detail) {
+  if (!detail || detail.binding) return null;
+  const e = detail.edition ?? {};
+  if (e.state === 'queued' || e.state === 'verifying') {
+    const done = e.bytesTotal > 0 ? `, ${Math.floor((100 * e.bytesDone) / e.bytesTotal)}% done` : '';
+    return { busy: true, text: `Checking the movie file${done}. You can trim now and approve when this is finished.` };
+  }
+  return { busy: false, text: 'Cleanyfin cannot work with this movie file, so scenes in it cannot be approved. The Editor in Tools shows the reason.' };
+}
+
+/** What went wrong and what to do about it. */
+export function problem(res, doing = 'save this') {
+  const known = {
+    NotAPerson: 'This sign-in does not belong to a person. Sign out, then sign in with your own Jellyfin account.',
+    NotPermitted: 'Your account may not do this. Ask a household reviewer.',
+    UnknownMember: 'Your account is not part of this household yet. Ask the person who runs Jellyfin to add you.',
+    SecondReviewerRequired: 'Saved. Your household asks a second person to approve each scene, so someone else has to approve this one.',
+    StaleRevision: 'Someone changed this scene while it was open. This is the newest version. Check it and approve again.',
+    UnknownItem: 'This movie is no longer in your library, or your account cannot see it.',
+    FilteredItemNotSupported: 'This is a filtered copy. Open the original movie instead.',
+    VerificationPending: 'The movie file is still being checked. Try again when that is finished.',
+    UnverifiedBinding: 'Cleanyfin cannot work with this movie file. The Editor in Tools shows the reason.',
+    FileChanged: 'The movie file was replaced after some scenes were approved. Check the scenes marked "the movie file was replaced" first.',
+    LimitExceeded: 'That was too much to save at once. Try again with fewer scenes.',
+    StoreUnavailable: 'Jellyfin could not write to its disk. Check that it is not full, then try again.',
+    ConceptDeprecated: 'This scene has an old household label. Change it in Tools.',
+  };
+  known.NotProposed = known.StaleRevision;
+  const text = known[res?.refusal];
+  if (text) return text;
+  if (res?.status === 409) return 'The record of household scenes could not be read, so nothing was changed. The person who runs Jellyfin should check its log.';
+  if (!res?.status) return `Could not reach Jellyfin to ${doing}. Check the connection and try again.`;
+  return `Could not ${doing}. Try again, and check the Jellyfin log if it keeps happening (error ${res.refusal ?? res.status}).`;
+}
