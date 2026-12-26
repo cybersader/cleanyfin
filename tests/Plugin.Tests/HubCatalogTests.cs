@@ -605,7 +605,7 @@ public sealed class HubCatalogTests : IDisposable
     }
 
     [Fact]
-    public void ReviewPageEmbedsCatalogDiscoveryAndOptInTitleLinkControlsWithoutMiddleDots()
+    public void ToolsPageEmbedsCatalogDiscoveryAndOptInTitleLinkControlsWithoutMiddleDots()
     {
         static string ReadEmbedded(string name)
         {
@@ -613,8 +613,8 @@ public sealed class HubCatalogTests : IDisposable
             return new StreamReader(s).ReadToEnd();
         }
 
-        var html = ReadEmbedded("review.html");
-        var js = ReadEmbedded("review.js");
+        var html = ReadEmbedded("tools.html");
+        var js = ReadEmbedded("tools.js");
         var css = ReadEmbedded("marking.css");
 
         Assert.Contains("id=\"hubCandidatesSection\"", html, StringComparison.Ordinal);

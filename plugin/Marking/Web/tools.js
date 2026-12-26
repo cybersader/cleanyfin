@@ -4,7 +4,7 @@ import {
   effectiveMuted, formatEdgeFinderOutcome, formatEdgeFinderRefusal, isEdgePictureCategory,
   isExternalImportMark, needsContextCheck, nextMarkInQueue, nextUnreviewedMark, parseTime,
   publishMessage, shouldSimulateMute, triageStats,
-} from './review-core.js';
+} from './tools-core.js';
 
 // The closed core list, in the order the 1-9 keys pick them (same enum as annotation-snapshot-v1).
 const CORE = ['profanity', 'sexual_dialogue', 'sex_scene', 'nudity', 'violence', 'gore', 'disturbing', 'substance_use', 'crude'];
@@ -22,7 +22,7 @@ const state = {
   loopStartMs: null, loopEndMs: null, audioStartMs: null, audioEndMs: null,
   audioCacheKey: null, audioObjectUrl: null, audioGen: 0, audioAbort: null, rafId: null,
   // Subtitle profanity scan state (ephemeral preview text never leaves the browser).
-  subTracks: [], subSuggestions: [], subChecked: new Set(), subUploadText: null, subItemId: null, libTimer: null,
+  subTracks: [], subSuggestions: [], subChecked: new Set(), subUploadText: null, subItemId: null, libTimer: null, libGen: 0,
   // Ephemeral in-session cue quotes/flags keyed by mark ref (never persisted to disk or Hub).
   markContext: new Map(),
   // MCF/EDL import preview state.
@@ -506,6 +506,8 @@ function render() {
   $('rejectBtn').hidden = !state.me?.mayReview;
   $('publishBtn').hidden = !state.me?.mayReview;
   $('publishSection').hidden = !state.me?.mayReview;
+  updateCommunityNote();
+  for (const el of document.querySelectorAll('[data-needs-title]')) el.hidden = Boolean(state.itemId);
   $('publishBtn').disabled = !state.detail?.binding;
   updateHubShareActions();
   $('inMs').textContent = state.inMs == null ? '–' : `${fmt(state.inMs, true)} (${state.inMs} ms)`;
@@ -646,6 +648,11 @@ async function loadItem(itemId, keepMark) {
     $('importOrigin').value = 'external';
   }
   state.itemId = itemId;
+  const here = new URL(location.href);
+  if (here.searchParams.get('item') !== itemId) {
+    here.searchParams.set('item', itemId);
+    history.replaceState(null, '', here);
+  }
   const res = await marking(`items/${itemId}`);
   if (state.itemId !== itemId) return;
   if (res.status !== 200) { status(`Cannot open this title (${res.refusal ?? res.status}).`, 'refused'); return; }
@@ -653,8 +660,9 @@ async function loadItem(itemId, keepMark) {
   state.detail = res.body;
   if (!feedback && state.me?.mayReview && state.me.hubConfigured) {
     feedback = { itemId, offsetMs: null, boundTarget: null, aligning: false, submitting: false, loading: false };
-    $('hubFeedbackDetails').hidden = false;
+    $('hubFeedbackPanel').hidden = false;
     void loadHubCandidates(itemId);
+    if (section() === 'community') void loadHubSegments(feedback);
   }
   state.fps = res.body.item.frameRate;
   state.clock = res.body.binding?.tracks.find((t) => t.kind === 'video') ?? null;
@@ -857,6 +865,11 @@ function updateHubShareActions() {
   info.textContent = state.me?.hubKeyId ? `Signed as ${state.me.hubKeyId}` : 'Signed with your per-user Ed25519 hub key';
 }
 
+function shareStatus(text, result = '') {
+  $('hubShareStatus').textContent = text;
+  $('hubShareStatus').dataset.result = result;
+}
+
 async function shareToHub() {
   const itemId = state.itemId;
   const { shareable } = acceptedMarksSplit();
@@ -874,13 +887,13 @@ async function shareToHub() {
     linkConfirmNote)) return;
   state.hubSharing = true;
   updateHubShareActions();
-  status(`Signing and sharing ${shareable.length} mark(s) to hub…`, 'proposed');
+  shareStatus(`Signing and sharing ${shareable.length} mark(s) to hub…`, 'proposed');
   try {
     const res = await marking(`items/${itemId}/share-hub`, { method: 'POST', body: { cc0: true } });
     if (state.itemId !== itemId) return;
     if (res.status !== 200) {
       const ext = res.body?.excludedExternal > 0 ? ` (${res.body.excludedExternal} external import mark(s) excluded)` : '';
-      status(`Could not share to hub: ${res.refusal ?? res.status}${ext}.`, 'refused');
+      shareStatus(`Could not share to hub: ${res.refusal ?? res.status}${ext}.`, 'refused');
       return;
     }
     const { submitted, alreadyShared, skipped, failed, excludedExternal, stoppedReason, rejectionSummary, keyId } = res.body;
@@ -929,7 +942,7 @@ async function shareToHub() {
       $('hubCc0Confirm').checked = false;
       if ($('hubLinkTitle')) $('hubLinkTitle').checked = false;
     }
-    status(`${parts.join('; ')}.${titleNote}`, failed > 0 || stoppedReason ? 'refused' : 'published');
+    shareStatus(`${parts.join('; ')}.${titleNote}`, failed > 0 || stoppedReason ? 'refused' : 'published');
   } finally {
     state.hubSharing = false;
     updateHubShareActions();
@@ -947,9 +960,9 @@ function resetHubFeedback() {
   state.hubCandidatesGen++;
   state.hubLinkTitleTouched = false;
   state.hubPublishingTitle = false;
-  $('hubFeedbackDetails').open = false;
-  $('hubFeedbackDetails').hidden = true;
+  $('hubFeedbackPanel').hidden = true;
   $('hubSegmentsList').replaceChildren();
+  shareStatus('');
   $('hubCandidatesList').replaceChildren();
   $('hubCandidatesStatus').textContent = '';
   $('hubPublishTitleBox').hidden = true;
@@ -1181,7 +1194,7 @@ async function loadHubCandidates(itemId) {
     state.hubCandidates = { itemId, loaded: false, catalogSupported: false, canPublishTitle: false, localExternalIds: [], candidates: [] };
     $('hubCandidatesList').replaceChildren();
     $('hubPublishTitleBox').hidden = true;
-    $('hubCandidatesStatus').textContent = 'Could not check the Hub catalog right now. Reopen this section to try again.';
+    $('hubCandidatesStatus').textContent = 'Could not check the Hub catalog right now. Open this section again to try again.';
     updateHubShareActions();
   } finally {
     if (gen === state.hubCandidatesGen) state.hubCandidatesLoading = false;
@@ -1249,7 +1262,7 @@ async function loadHubSegments(view, vote = null) {
     }));
     message.textContent = segments.length ? (vote ? 'The Hub recorded your vote.' : '') : 'No approved segments match this copy.';
   } catch {
-    if (view === feedback) message.textContent = 'Could not check the Hub. Reopen this section to refresh.';
+    if (view === feedback) message.textContent = 'Could not check the Hub. Open this section again to refresh.';
   } finally {
     view.loading = false;
     if (view === feedback) for (const button of list.querySelectorAll('button')) button.disabled = false;
@@ -1368,13 +1381,25 @@ async function submitCalibration() {
   }
 }
 
-$('hubFeedbackDetails').addEventListener('toggle', (e) => {
-  if (!e.target.open) return;
-  void loadHubSegments(feedback);
+/** Community data is looked up only when the reviewer opens that section. */
+function openCommunity() {
+  updateCommunityNote();
+  if (!feedback) return;
+  if (!$('hubSegmentsList').children.length) void loadHubSegments(feedback);
   if (feedback && (!state.hubCandidates?.loaded || state.hubCandidates.itemId !== feedback.itemId)) {
     void loadHubCandidates(feedback.itemId);
   }
-});
+}
+
+function updateCommunityNote() {
+  const note = $('communityNote');
+  note.textContent = !state.me?.mayReview ? 'Only a household reviewer can share marks or vote.'
+    : !state.me.hubConfigured ? 'No community Hub is set up. Add a Hub address in the Cleanyfin plugin settings to share marks or see what others marked.'
+      : !state.itemId ? 'Choose a title above to see what others marked and to share your own.' : '';
+  note.hidden = !note.textContent;
+  $('sharePanel').hidden = !state.me?.mayReview || !state.me.hubConfigured || !state.itemId;
+}
+
 $('hubPublishTitleBtn').addEventListener('click', () => void publishTitleStandalone());
 $('hubLinkTitle').addEventListener('change', () => { state.hubLinkTitleTouched = true; });
 $('hubReferenceFile').addEventListener('change', previewCalibration);
@@ -1417,8 +1442,10 @@ function ensureItemOption(itemId, name, captures, marks) {
 
 async function searchLibrary(query) {
   const q = (query ?? '').trim();
+  const gen = ++state.libGen;
   $('libraryStatus').textContent = 'Searching library…';
   const res = await marking(`library?q=${encodeURIComponent(q)}&limit=20`);
+  if (gen !== state.libGen) return;
   if (res.status !== 200) {
     $('libraryStatus').textContent = `Could not search library (${res.refusal ?? res.status}).`;
     $('libraryResults').replaceChildren();
@@ -1434,7 +1461,8 @@ async function searchLibrary(query) {
       piece('span', '', title),
       it.hasTextSubtitles ? piece('span', 'pill', 'subtitles', 'accepted') : null,
     ], [], () => {
-      $('libraryPanel').open = false;
+      $('librarySearch').value = '';
+      $('libraryResults').replaceChildren();
       void loadItem(it.itemId);
     });
   }));
@@ -1904,12 +1932,10 @@ $('importSelectNone').addEventListener('click', () => { state.importChecked.clea
 $('importAddBtn').addEventListener('click', () => void addImportedMarks());
 $('exportMcfBtn').addEventListener('click', () => void exportFilter('mcf'));
 $('exportEdlBtn').addEventListener('click', () => void exportFilter('edl'));
-$('libraryPanel').addEventListener('toggle', () => {
-  if ($('libraryPanel').open && !$('libraryResults').children.length) void searchLibrary($('librarySearch').value);
-});
 $('librarySearch').addEventListener('input', (e) => {
   clearTimeout(state.libTimer);
   const q = e.currentTarget.value;
+  if (!q.trim()) { state.libGen++; $('libraryStatus').textContent = ''; $('libraryResults').replaceChildren(); return; }
   state.libTimer = setTimeout(() => void searchLibrary(q), 220);
 });
 $('itemSelect').addEventListener('change', (e) => { if (e.target.value) void loadItem(e.target.value); });
@@ -1961,15 +1987,34 @@ function follow(_, meta) {
 }
 if (HAS_FRAME_CALLBACK) video.requestVideoFrameCallback(follow);
 
-// Page shortcuts never take a key meant for a focused control, a disclosure or the sign-in form.
-const OWN_KEYS = 'input, textarea, select, button, a[href], summary, [contenteditable]:not([contenteditable="false"])';
+// ---------------- sections: one at a time, linked by hash ----------------
+
+const SECTIONS = ['editor', 'subtitles', 'files', 'community', 'settings'];
+const section = () => { const s = location.hash.slice(1); return SECTIONS.includes(s) ? s : 'editor'; };
+
+function showSection() {
+  const now = section();
+  document.body.dataset.section = now;
+  $('titleBar').hidden = now === 'settings' || !session();
+  for (const el of document.querySelectorAll('.review > [data-section]')) el.hidden = !el.dataset.section.split(' ').includes(now);
+  for (const a of $('sections').querySelectorAll('a')) {
+    if (a.hash === `#${now}`) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current');
+  }
+  if (!['editor', 'subtitles'].includes(now)) stopLoop({ pauseMedia: true });
+  if (now === 'community') openCommunity();
+}
+window.addEventListener('hashchange', showSection);
+
+// Page shortcuts never take a key meant for a focused control or the sign-in form.
+const OWN_KEYS = 'input, textarea, select, button, a[href], [contenteditable]:not([contenteditable="false"])';
 function shortcutTarget(e) {
   const t = e.target;
   if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return false;
   if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement ||
       t instanceof HTMLButtonElement || t instanceof HTMLAnchorElement) return false;
   if (t instanceof Element && (t.closest(OWN_KEYS) || t.isContentEditable)) return false;
-  return Boolean(state.me && session()) && $('login').hidden;
+  // The keys act on the editor's controls, so they rest while another section is open.
+  return Boolean(state.me && session()) && $('login').hidden && section() === 'editor';
 }
 
 document.addEventListener('keydown', (e) => {
@@ -2083,7 +2128,7 @@ function updateEdgeFinderControls() {
   if (area.hidden) return;
   const anchor = currentEdgeAnchor();
   $('findEdgesBtn').disabled = state.edgeSearching || !canEdit() || anchor == null;
-  $('findEdgesBtn').textContent = state.edgeSearching ? 'Finding edges…' : 'Find the edges';
+  $('findEdgesBtn').textContent = state.edgeSearching ? 'Finding the scene…' : 'Find the scene';
   $('cancelEdgesBtn').hidden = !state.edgeSearching;
   $('edgeConfirmSend').disabled = state.edgeSearching;
   $('edgeConfirmCancel').disabled = state.edgeSearching;
@@ -2106,7 +2151,7 @@ async function startFindEdges() {
     const ctrl = new AbortController();
     state.edgeAbort = ctrl;
     state.edgeSearching = true;
-    edgeStatus('Checking edge finder plan…');
+    edgeStatus('Checking how this search would run…');
     updateEdgeFinderControls();
     let planRes;
     try {
@@ -2115,7 +2160,7 @@ async function startFindEdges() {
       if (err?.name === 'AbortError' || gen !== state.edgeGen) return;
       state.edgeSearching = false;
       state.edgeAbort = null;
-      edgeStatus('Could not check the edge finder plan.', 'refused');
+      edgeStatus('Could not check how this search would run.', 'refused');
       updateEdgeFinderControls();
       return;
     }
@@ -2220,10 +2265,10 @@ async function executeFindEdges(itemId, atMs, category, confirmOutside, usesMode
     edgeStatus(formatEdgeFinderOutcome(data, category, (ms) => fmt(ms, true)), data?.found ? 'proposed' : '');
   } catch (err) {
     if (err?.name === 'AbortError' || gen !== state.edgeGen) {
-      if (gen === state.edgeGen) edgeStatus(confirmOutside ? 'Edge search cancelled. Some stills may already have been sent.' : 'Edge search cancelled.');
+      if (gen === state.edgeGen) edgeStatus(confirmOutside ? 'Search cancelled. Some stills may already have been sent.' : 'Search cancelled.');
       return;
     }
-    edgeStatus('Could not complete the edge search.', 'refused');
+    edgeStatus('Could not complete the search.', 'refused');
   } finally {
     if (gen === state.edgeGen) {
       state.edgeSearching = false;
@@ -2263,10 +2308,11 @@ function renderEdgeSettingsKeyHint() {
 async function loadEdgeSettings() {
   const isAdmin = Boolean(state.me?.roles?.includes('admin'));
   $('edgeSettingsPanel').hidden = !isAdmin;
+  $('settingsNote').hidden = isAdmin;
   if (!isAdmin) return;
   const res = await marking('edge-finder/settings');
   if (res.status !== 200) {
-    $('edgeSettingsStatus').textContent = `Could not read edge finder settings (${res.refusal ?? res.status}).`;
+    $('edgeSettingsStatus').textContent = `Could not read the scene finder settings (${res.refusal ?? res.status}).`;
     return;
   }
   const pic = res.body?.jobs?.pictures;
@@ -2301,7 +2347,7 @@ async function saveEdgeSettings() {
 
   state.edgeSaving = true;
   $('edgeSettingsSaveBtn').disabled = true;
-  $('edgeSettingsStatus').textContent = 'Saving edge finder settings…';
+  $('edgeSettingsStatus').textContent = 'Saving scene finder settings…';
   try {
     const pictures = { enabled, address, model, outsideRule };
     if (apiKey) pictures.apiKey = apiKey;
@@ -2320,7 +2366,7 @@ async function saveEdgeSettings() {
     $('edgeClearKey').checked = false;
     state.edgeHasKey = Boolean(pic?.hasKey);
     renderEdgeSettingsKeyHint();
-    $('edgeSettingsStatus').textContent = 'Edge finder settings saved.';
+    $('edgeSettingsStatus').textContent = 'Scene finder settings saved.';
   } catch {
     $('edgeSettingsStatus').textContent = 'Could not reach the server to save settings.';
   } finally {
@@ -2412,6 +2458,7 @@ loginForm('Browser', async () => {
   const me = await marking('me');
   if (me.status !== 200) { status(`Cannot use marking (${me.refusal ?? me.status}).`, 'refused'); return; }
   state.me = me.body;
+  showSection();
   $('who').replaceChildren(session()?.name ?? '', ' ', piece('span', 'pill', me.body.roles.join(', ') || 'no role'));
   await showTestPlayback();
   await loadEdgeSettings();
@@ -2435,7 +2482,7 @@ loginForm('Browser', async () => {
       history.replaceState(null, '', clean.toString());
     }
   }
-  else if (state.me.mayMark && list.length === 0) { $('libraryPanel').open = true; void searchLibrary(''); }
+  else if (state.me.mayMark && list.length === 0) void searchLibrary('');
   render();
   void checkHandoff();
   window.setInterval(() => void checkHandoff(), 15_000);

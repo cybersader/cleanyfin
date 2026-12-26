@@ -1,8 +1,8 @@
 /*
  * Cleanyfin marking pages: "Projection Room".
  * Warm obsidian surfaces, one muted brass accent fill per screen, and danger reserved for a live recording span,
- * faults and refusals. Served under a strict CSP (style-src 'self'): every style for capture.html and review.html
- * lives in this file. Rhythm: 4px spacing steps, 8px control radius, 12px panel radius.
+ * faults and refusals. Served under a strict CSP (style-src 'self'): every style for the mark, tools and
+ * profiles pages lives in this file, and scenes.css adds the review page. Rhythm: 4px spacing steps, 8px control radius, 12px panel radius.
  */
 
 :root {
@@ -125,7 +125,7 @@ button.block { width: 100%; }
 button.icon { min-width: 44px; padding: 0; font-size: 22px; font-weight: 400; }
 
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-button:focus-visible, a:focus-visible, summary:focus-visible, select:focus-visible, input:focus-visible,
+button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible,
 .list li:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* ---------------- status lines; empty blocks collapse ---------------- */
@@ -147,7 +147,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible, select:focus-visib
 .login button { width: 100%; min-height: 46px; margin-top: 4px; }
 .login .status[data-state="error"] { color: var(--danger-text); }
 
-/* ---------------- shared segmented top nav (Capture | Review) ---------------- */
+/* ---------------- shared top nav: Mark, Review, Profiles, Tools ---------------- */
 
 .seg-nav {
   display: inline-flex; align-items: center; gap: 2px; padding: 3px;
@@ -160,6 +160,12 @@ button:focus-visible, a:focus-visible, summary:focus-visible, select:focus-visib
 }
 @media (hover: hover) { .seg-nav a:hover { color: var(--text); } }
 .seg-nav a[aria-current="page"] { background: var(--surface-3); color: var(--text); }
+/* Four pages do not fit beside the name on a phone, so the nav takes its own row there. */
+@media (max-width: 479.98px) {
+  .topbar, .bar { flex-wrap: wrap; }
+  .seg-nav { flex: 1 1 100%; order: 3; }
+  .seg-nav a { flex: 1 1 auto; justify-content: center; padding: 0 6px; min-height: 40px; }
+}
 
 /* ================= phone: mark while watching ================= */
 
@@ -245,7 +251,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible, select:focus-visib
   padding-top: 12px; border-top: 1px solid var(--hairline); font-size: 13px; color: var(--text-3);
 }
 
-/* ================= desk: review marks ================= */
+/* ================= tools: exact editing, subtitles, files, community, settings ================= */
 
 .bar {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px;
@@ -258,6 +264,30 @@ button:focus-visible, a:focus-visible, summary:focus-visible, select:focus-visib
   color: var(--text-2); background: var(--surface-2); border: 1px solid var(--hairline); white-space: nowrap;
 }
 
+.tools h3 { font-size: 14px; letter-spacing: 0; text-transform: none; }
+.section-nav {
+  display: flex; gap: 4px; margin: -16px -16px 16px; padding: 0 12px; overflow-x: auto; scrollbar-width: none;
+  border-bottom: 1px solid var(--hairline);
+}
+.section-nav a {
+  flex: none; display: inline-flex; align-items: center; min-height: 48px; padding: 0 10px;
+  font-size: 15px; font-weight: 550; text-decoration: none; color: var(--text-2); border-radius: 0;
+  border-bottom: 2px solid transparent;
+}
+.section-nav a[aria-current] { color: var(--text); border-bottom-color: var(--accent); }
+.section-nav a:focus-visible { outline-offset: -3px; }
+.title-bar { display: grid; gap: 12px; margin-bottom: 16px; max-width: 900px; align-items: start; }
+.title-bar .library { min-width: 0; }
+.title-bar .list { margin-top: 8px; max-height: 320px; overflow-y: auto; }
+@media (min-width: 700px) { .title-bar { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+.tool-section { display: flex; flex-direction: column; gap: 14px; max-width: 900px; }
+.tool-section > h2 { font-size: 18px; font-weight: 650; }
+.tool-section .panel { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.tool-section :is(input, select):not([type="checkbox"]) { max-width: 100%; }
+.tool-section #shareHubBtn { align-self: flex-start; min-height: 44px; }
+.tool-section #edgeSettingsSaveBtn { align-self: flex-start; min-height: 44px; }
+.tool-section #testReports { margin: 0; padding-left: 20px; font-size: 14px; color: var(--text-2); }
+
 .review { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
 .review > *, .stage > * { min-width: 0; }
 .stage { display: flex; flex-direction: column; gap: 12px; }
@@ -269,8 +299,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible, select:focus-visib
   .video-note { order: 2; }
   .stage-panel { order: 3; }
   .editor { order: 4; }
-  .sub-panel { order: 5; }
-  .side { order: 6; }
+  .side { order: 5; }
   /* Until a title is open, the title picker comes first. */
   body:not([data-ready]) .side { order: 0; }
   .shortcuts { display: none; }
@@ -286,14 +315,16 @@ button:focus-visible, a:focus-visible, summary:focus-visible, select:focus-visib
 @media (min-width: 1100px) {
   .review { grid-template-columns: 270px minmax(0, 1fr) 320px; grid-template-areas: "side stage editor"; }
 }
+/* Subtitles keeps the player beside the matches, so a line can be heard; the other sections are one column. */
+body[data-section]:not([data-section="editor"]) .review { grid-template-columns: minmax(0, 1fr); grid-template-areas: none; }
+body[data-section]:not([data-section="editor"]) .stage { grid-area: auto; }
+@media (min-width: 1100px) {
+  body[data-section="subtitles"] .review { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  body[data-section="subtitles"] .tool-section { order: -1; }
+}
 
 .side { display: flex; flex-direction: column; gap: 12px; }
 .side h2 { display: flex; align-items: baseline; gap: 8px; margin-top: 4px; }
-.side details { border: 1px solid var(--hairline); border-radius: var(--r-ctrl); padding: 6px 12px; font-size: 14px; color: var(--text-2); }
-.side details[open] { padding-bottom: 12px; }
-.side details > * + * { margin-top: 8px; }
-.side details ul { margin: 8px 0 0; padding-left: 20px; }
-summary { cursor: pointer; padding: 4px 0; line-height: 24px; display: list-item; color: var(--text); font-weight: 500; border-radius: 4px; }
 #testControl { display: flex; align-items: center; gap: 12px; min-height: 44px; font-size: 14px; color: var(--text); cursor: pointer; }
 
 .list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
@@ -364,10 +395,6 @@ body:not([data-ready]) .player-empty { display: grid; }
 .editor #markTitle { font-size: 13px; font-weight: 500; color: var(--text-2); overflow-wrap: anywhere; }
 .section { display: flex; flex-direction: column; gap: 12px; }
 .section > h3 { display: flex; align-items: center; gap: 8px; }
-.step {
-  display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
-  font-size: 11px; letter-spacing: 0; color: var(--text-2); border: 1px solid var(--control-border);
-}
 .bounds { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "start set-start" "end set-end"; gap: 12px; align-items: end; }
 .bounds #inMs, .bounds #startLabel { grid-area: start; }
 .bounds #outMs, .bounds #endLabel { grid-area: end; }
@@ -402,8 +429,7 @@ body:not([data-ready]) .player-empty { display: grid; }
 .editor .status[data-result="refused"] { background: var(--danger-tint); color: var(--danger-text); }
 .publish-section { border-top: 1px solid var(--hairline); padding-top: 16px; }
 .editor .publish { width: 100%; box-shadow: 0 1px 0 rgba(0, 0, 0, 0.4); }
-.publish-section #shareHubBtn { width: 100%; }
-.publish-section #hubShareInfo { overflow-wrap: anywhere; }
+#hubShareInfo { overflow-wrap: anywhere; }
 .cc0-check {
   display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px;
   font-size: 13px; line-height: 1.4; color: var(--text-2);
@@ -443,9 +469,7 @@ body:not([data-ready]) .player-empty { display: grid; }
 
 /* ---------------- subtitle profanity scan & library picker ---------------- */
 
-.sub-panel { padding: 12px 16px; min-width: 0; }
-.sub-panel summary { display: list-item; }
-.sub-body { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; min-width: 0; }
+.sub-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .sub-controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .sub-controls > * { min-width: 0; }
 .sub-controls .wide { grid-column: 1 / -1; }
@@ -475,7 +499,6 @@ body:not([data-ready]) .player-empty { display: grid; }
 .hub-candidate-meta .what { color: var(--text-2); font-size: 13px; overflow-wrap: anywhere; }
 .hub-candidate-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: none; }
 .hub-publish-title { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 4px; }
-#hubFeedbackDetails :is(input, select) { max-width: 100%; }
 .sub-list li.covered { opacity: 0.68; }
 .sub-list input[type="checkbox"] { margin-top: 2px; }
 .sub-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }

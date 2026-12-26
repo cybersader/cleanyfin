@@ -37,7 +37,7 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.Cleanyfin.Marking;
 
 /// <summary>
-/// The household marking API (slice 2) and the two pages that use it, all on Jellyfin's own origin. Every action is
+/// The household marking API (slice 2) and the pages that use it, all on Jellyfin's own origin. Every action is
 /// taken as the authenticated Jellyfin user; request bodies carry values only, never an actor or a role, and every
 /// role check happens here on the server through <see cref="MarkingService"/>. API keys are refused: they name no person.
 /// </summary>
@@ -79,19 +79,26 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         "common.js",
         "capture.js",
         "capture-core.js",
-        "review.js",
-        "review-core.js",
+        "scenes.css",
+        "scenes.js",
+        "scenes-core.js",
+        "tools.js",
+        "tools-core.js",
         "profiles.js",
         "profiles-core.js",
     ];
+    private static readonly string[] HtmlPages = ["capture.html", "scenes.html", "tools.html", "profiles.html"];
     private static readonly Lazy<string> MarkingAssetVersion = new(ComputeMarkingAssetVersion);
     private static readonly Dictionary<string, string> Assets = new(StringComparer.Ordinal)
     {
         ["common.js"] = "text/javascript; charset=utf-8",
         ["capture.js"] = "text/javascript; charset=utf-8",
         ["capture-core.js"] = "text/javascript; charset=utf-8",
-        ["review.js"] = "text/javascript; charset=utf-8",
-        ["review-core.js"] = "text/javascript; charset=utf-8",
+        ["scenes.js"] = "text/javascript; charset=utf-8",
+        ["scenes-core.js"] = "text/javascript; charset=utf-8",
+        ["scenes.css"] = "text/css; charset=utf-8",
+        ["tools.js"] = "text/javascript; charset=utf-8",
+        ["tools-core.js"] = "text/javascript; charset=utf-8",
         ["profiles.js"] = "text/javascript; charset=utf-8",
         ["profiles-core.js"] = "text/javascript; charset=utf-8",
         ["marking.css"] = "text/css; charset=utf-8",
@@ -114,8 +121,13 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     [AllowAnonymous, HttpGet("capture")]
     public IActionResult CapturePage() => Page("capture.html", "text/html; charset=utf-8");
 
+    /// <summary>The scene list and trimmer a parent uses after pressing the button. The TV app's QR codes open this address.</summary>
     [AllowAnonymous, HttpGet("review")]
-    public IActionResult ReviewPage() => Page("review.html", "text/html; charset=utf-8");
+    public IActionResult ReviewPage() => Page("scenes.html", "text/html; charset=utf-8");
+
+    /// <summary>Exact frame controls, subtitle scan, import and export, community data and settings.</summary>
+    [AllowAnonymous, HttpGet("tools")]
+    public IActionResult ToolsPage() => Page("tools.html", "text/html; charset=utf-8");
 
     [AllowAnonymous, HttpGet("profiles")]
     public IActionResult ProfilesPage() => Page("profiles.html", "text/html; charset=utf-8");
@@ -135,6 +147,9 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     [AllowAnonymous, HttpGet("~/cleanyfin/review")]
     public IActionResult ShortReview() => Redirect(Request.PathBase.Add("/Cleanyfin/marking/review").Value!);
 
+    [AllowAnonymous, HttpGet("~/cleanyfin/tools")]
+    public IActionResult ShortTools() => Redirect(Request.PathBase.Add("/Cleanyfin/marking/tools").Value!);
+
     [AllowAnonymous, HttpGet("~/cleanyfin/profiles")]
     public IActionResult ShortProfiles() => Redirect(Request.PathBase.Add("/Cleanyfin/marking/profiles").Value!);
 
@@ -147,26 +162,19 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
         s.CopyTo(m);
         var bytes = m.ToArray();
         var v = MarkingAssetVersion.Value;
-        if (name is "capture.html" or "review.html" or "profiles.html")
+        // Pages and modules name their files plainly; the content hash is added here so a phone never keeps an old copy.
+        var isPage = HtmlPages.Contains(name);
+        if (isPage || (name.EndsWith(".js", StringComparison.Ordinal) && VersionedAssetResources.Contains(name)))
         {
-            var html = Encoding.UTF8.GetString(bytes)
-                .Replace("href=\"assets/marking.css\"", $"href=\"assets/marking.css?v={v}\"", StringComparison.Ordinal)
-                .Replace("src=\"assets/capture.js\"", $"src=\"assets/capture.js?v={v}\"", StringComparison.Ordinal)
-                .Replace("src=\"assets/review.js\"", $"src=\"assets/review.js?v={v}\"", StringComparison.Ordinal)
-                .Replace("src=\"assets/profiles.js\"", $"src=\"assets/profiles.js?v={v}\"", StringComparison.Ordinal);
-            bytes = Encoding.UTF8.GetBytes(html);
-        }
-        else if (name is "capture.js" or "review.js" or "profiles.js")
-        {
-            var js = Encoding.UTF8.GetString(bytes)
-                .Replace("from './common.js';", $"from './common.js?v={v}';", StringComparison.Ordinal)
-                .Replace("from './capture-core.js';", $"from './capture-core.js?v={v}';", StringComparison.Ordinal)
-                .Replace("from './review-core.js';", $"from './review-core.js?v={v}';", StringComparison.Ordinal)
-                .Replace("from './profiles-core.js';", $"from './profiles-core.js?v={v}';", StringComparison.Ordinal);
-            bytes = Encoding.UTF8.GetBytes(js);
+            var text = Encoding.UTF8.GetString(bytes);
+            foreach (var asset in VersionedAssetResources)
+                text = isPage
+                    ? text.Replace($"\"assets/{asset}\"", $"\"assets/{asset}?v={v}\"", StringComparison.Ordinal)
+                    : text.Replace($"from './{asset}';", $"from './{asset}?v={v}';", StringComparison.Ordinal);
+            bytes = Encoding.UTF8.GetBytes(text);
         }
         var h = Response.Headers;
-        h.CacheControl = name is "capture.html" or "review.html" or "profiles.html" ? "no-store" : "no-cache";
+        h.CacheControl = isPage ? "no-store" : "no-cache";
         h["X-Content-Type-Options"] = "nosniff";
         h["Referrer-Policy"] = "no-referrer";
         h["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
@@ -438,28 +446,59 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
 
     // ---------------- review data ----------------
 
-    /// <summary>Items with captures or marks that the caller may see.</summary>
+    /// <summary>
+    /// Items with captures or marks that the caller may see, the latest press first, with how many scenes still need a
+    /// check and how many decisions are not turned on yet.
+    /// </summary>
     [HttpGet("items")]
-    public async Task<IActionResult> Items() => await Act(null, (h, user) => h.Use(user, s =>
+    public async Task<IActionResult> Items() => await Act(null, (h, user) =>
     {
-        var reviewer = s.Governance.MayMark(s.Actor);
-        var ids = s.Store.Captures().Where(c => reviewer || c.Author == s.Actor).Select(c => c.Target.ItemId)
-            .Concat(reviewer ? s.Store.LatestMarks().Select(m => ItemOf(m.BindingRev)).OfType<string>() : [])
-            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
-        var list = new JsonArray();
-        foreach (var id in ids)
+        var (work, events) = h.Use(user, s =>
+        {
+            var reviewer = s.Governance.MayMark(s.Actor);
+            var captures = s.Store.Captures().Where(c => reviewer || c.Author == s.Actor).ToLookup(c => c.Target.ItemId);
+            var marks = (reviewer ? s.Store.LatestMarks() : []).Where(m => ItemOf(m.BindingRev) is not null).ToLookup(m => ItemOf(m.BindingRev)!);
+            return (captures.Select(g => g.Key).Union(marks.Select(g => g.Key), StringComparer.Ordinal)
+                    .Select(id => (Id: id, Captures: captures[id].ToArray(), Marks: marks[id].ToArray())).ToArray(),
+                AuditLog.Verify(s.Store.AuditLines()).Value);
+        });
+        var snapshots = HouseholdSnapshots.ForPlugin();
+        var list = new List<(DateTimeOffset? Last, JsonObject Row)>();
+        foreach (var (id, captures, marks) in work)
         {
             if (h.Visible(id, user) is not { } video)
                 continue;
-            list.Add(new JsonObject
-            {
-                ["itemId"] = id, ["name"] = video.Name,
-                ["captures"] = s.Store.Captures().Count(c => c.Target.ItemId == id && (reviewer || c.Author == s.Actor)),
-                ["marks"] = reviewer ? s.Store.LatestMarks().Count(m => ItemOf(m.BindingRev) == id) : 0,
-            });
+            // Only a title someone already worked on is compared with its file and its published snapshot.
+            string? bindingRev = null;
+            if (marks.Length > 0)
+                try { bindingRev = h.Bind(video).BindingRev; } catch (Refused) { /* still being checked, or not bindable */ }
+            var published = marks.Length > 0 ? snapshots.Read(video.Id, events).Snapshot : null;
+            var (toCheck, waiting) = SceneStates.Count(captures, marks, published, bindingRev);
+            DateTimeOffset? last = captures.Length > 0 ? captures.Max(c => c.CapturedAt) : null;
+            var row = TitleJson(id, video);
+            row["captures"] = captures.Length;
+            row["marks"] = marks.Length;
+            row["toCheck"] = toCheck;
+            row["waiting"] = waiting;
+            row["lastPressAtUnix"] = last?.ToUnixTimeSeconds();
+            list.Add((last, row));
         }
-        return Json(new JsonObject { ["items"] = list });
-    }));
+        return Json(new JsonObject
+        {
+            ["items"] = new JsonArray(list.OrderByDescending(x => x.Last ?? DateTimeOffset.MinValue)
+                .ThenBy(x => (string?)x.Row["name"], StringComparer.OrdinalIgnoreCase).Select(x => (JsonNode)x.Row).ToArray()),
+        });
+    });
+
+    private static JsonObject TitleJson(string itemId, Video video)
+    {
+        var episode = video as Episode;
+        return new JsonObject
+        {
+            ["itemId"] = itemId, ["name"] = video.Name, ["year"] = video.ProductionYear,
+            ["seriesName"] = episode?.SeriesName, ["season"] = episode?.ParentIndexNumber, ["episode"] = episode?.IndexNumber,
+        };
+    }
 
     /// <summary>Searches visible movies and episodes so markers can open any library title for subtitle scanning.</summary>
     [HttpGet("library")]
@@ -827,22 +866,26 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
                 .Select(c => JsonNode.Parse(MarkingDocuments.WriteCapture(c))).ToArray());
             var marks = new JsonArray();
             if (team)
+            {
+                var published = HouseholdSnapshots.ForPlugin().Read(video.Id, AuditLog.Verify(s.Store.AuditLines()).Value).Snapshot;
                 foreach (var m in s.Store.LatestMarks().Where(m => ItemOf(m.BindingRev) == itemId))
                 {
                     var node = JsonNode.Parse(MarkingDocuments.WriteMark(m))!.AsObject();
                     // Marks stay with the exact file they were made on. A changed file is shown, never carried over.
                     node["fileChanged"] = binding == null || m.BindingRev != binding.BindingRev;
                     node["externalImport"] = HubShare.IsExternalImport(m, s.Store);
+                    // Whether the published snapshot carries this mark: "current", "older" (edited since) or null.
+                    node["turnedOn"] = SceneStates.TurnedOn(m, published);
                     marks.Add(node);
                 }
+            }
+            var item = TitleJson(itemId, video);
+            item["mediaSourceId"] = itemId;
+            item["runtimeMs"] = (video.RunTimeTicks ?? 0) / 10_000;
+            item["frameRate"] = stream?.RealFrameRate is { } fps ? JsonValue.Create((double)fps) : null;
             return Json(new JsonObject
             {
-                ["item"] = new JsonObject
-                {
-                    ["itemId"] = itemId, ["name"] = video.Name, ["mediaSourceId"] = itemId,
-                    ["runtimeMs"] = (video.RunTimeTicks ?? 0) / 10_000,
-                    ["frameRate"] = stream?.RealFrameRate is { } fps ? JsonValue.Create((double)fps) : null,
-                },
+                ["item"] = item,
                 ["binding"] = binding == null ? null : JsonNode.Parse(MarkingDocuments.WriteBinding(binding)),
                 ["bindingRefusal"] = bindingRefusal,
                 // The file check: queued / verifying (with bytes done of total) / verified / refused.
@@ -1903,13 +1946,17 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
 
         var s = outcome.Suggestion;
         var shotsArray = new JsonArray();
-        foreach (var shot in s.Shots)
+        for (var i = 0; i < s.Shots.Length; i++)
         {
+            var shot = s.Shots[i];
             shotsArray.Add(new JsonObject
             {
                 ["startMs"] = shot.StartMs,
                 ["endMs"] = shot.EndMs,
                 ["verdict"] = EdgeFinderSpan.VerdictName(shot.Verdict),
+                // Whether this shot begins on a camera cut. The first one only begins where the search did, and pieces of
+                // a long shot begin every few seconds, so neither is a cut.
+                ["cutStart"] = i > 0 && shot.CutStart,
             });
         }
 

@@ -1,4 +1,4 @@
-// Pure review-core edge-finder helpers and UI copy checks: node --test tests/Plugin.Tests/Web/review-core.test.mjs
+// Pure tools-core edge-finder helpers and UI copy checks: node --test tests/Plugin.Tests/Web/tools-core.test.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -9,7 +9,7 @@ import {
   formatEdgeFinderOutcome,
   formatEdgeFinderRefusal,
   isEdgePictureCategory,
-} from '../../../plugin/Marking/Web/review-core.js';
+} from '../../../plugin/Marking/Web/tools-core.js';
 
 test('edgeFinderAnchorMs prefers saved capture press over mark bounds or playback position', () => {
   const captures = [{ ref: 'cap:1', atMs: 42_500 }];
@@ -63,8 +63,8 @@ test('picture category list matches the six supported categories and refusals st
   assert.match(formatEdgeFinderRefusal('InsecureOutsideKey', 422), /HTTPS/);
   assert.doesNotMatch(formatEdgeFinderRefusal('AuditUnavailable', 503), /[·•∙]/);
 
-  const reviewHtml = readFileSync(new URL('../../../plugin/Marking/Web/review.html', import.meta.url), 'utf8');
-  assert.match(reviewHtml, /id="findEdgesBtn"/);
-  assert.match(reviewHtml, /id="edgeSettingsPanel"/);
-  assert.doesNotMatch(reviewHtml, /[·•∙]/);
+  const toolsHtml = readFileSync(new URL('../../../plugin/Marking/Web/tools.html', import.meta.url), 'utf8');
+  assert.match(toolsHtml, /id="findEdgesBtn"/);
+  assert.match(toolsHtml, /id="edgeSettingsPanel"/);
+  assert.doesNotMatch(toolsHtml, /[·•∙]/);
 });

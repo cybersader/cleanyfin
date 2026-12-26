@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-// Drives the plugin's capture and review pages in a fresh, private headless Chromium against the
+// Drives the plugin's capture and tools pages in a fresh, private headless Chromium against the
 // disposable lab only. No npm packages: Chrome DevTools Protocol over --remote-debugging-pipe, so
 // the browser opens no debugging port. Its only route to the lab is the loopback origin it is given
 // (check-plugin.py forwards that into the network-less lab container); every other host is unresolvable.
 //
 //   node tools/playback-lab/marking-browser.mjs SCENARIO < config.json   (one JSON result on stdout)
 //
-// Scenarios: capture (phone page, live + offline queue), measure (review-page frame timing against the
-// barcode fixture), refine (step to exact boundaries, propose, accept, publish), look (what the review page
+// Scenarios: capture (phone page, live + offline queue), measure (tools-page frame timing against the
+// barcode fixture), refine (step to exact boundaries, propose, accept, publish), look (what the tools page
 // says about the file: checking, verified, or changed and to be reviewed again). Secrets arrive on stdin,
 // never in argv, and are not printed.
 import { spawn } from 'node:child_process';
@@ -173,7 +173,7 @@ async function capture(b) {
   return result;
 }
 
-// ---------------- review page: frame timing measurement ----------------
+// ---------------- tools page: frame timing measurement ----------------
 
 // The hard fixture's barcode (tools/playback-lab/hard-fixture.py): 6 sync cells and 9 frame-number bits,
 // with a complement row underneath to reject damaged frames; red background for the marked frames.
@@ -196,9 +196,9 @@ const DECODE = `(() => {
 
 async function openReview(b, user, query) {
   await b.open({ width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  await b.goto(`/Cleanyfin/marking/review?${query}`);
+  await b.goto(`/Cleanyfin/marking/tools?${query}`);
   await signIn(b, user);
-  await b.waitFor(`document.body.dataset.ready === '1' && document.body.dataset.busy === '0'`, 'review page ready', 30000);
+  await b.waitFor(`document.body.dataset.ready === '1' && document.body.dataset.busy === '0'`, 'tools page ready', 30000);
 }
 
 async function idle(b) {
@@ -247,7 +247,7 @@ async function measure(b) {
   return result;
 }
 
-// ---------------- review page: exact boundaries, propose, accept, publish ----------------
+// ---------------- tools page: exact boundaries, propose, accept, publish ----------------
 
 async function refine(b) {
   await openReview(b, config.user, `item=${config.itemId}`);
@@ -293,7 +293,7 @@ async function refine(b) {
   return result;
 }
 
-// ---------------- review page: what a reviewer is told about the file ----------------
+// ---------------- tools page: what a reviewer is told about the file ----------------
 
 async function look(b) {
   await openReview(b, config.user, `item=${config.itemId}`);
