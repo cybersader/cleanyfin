@@ -60,6 +60,35 @@
         <label id="testControl" hidden><input type="checkbox" id="testPlayback" /> Allow test playback</label>
         <p id="testStatus" role="status"></p><ul id="testReports"></ul>
       </details>
+      <details id="edgeSettingsPanel" hidden><summary>Edge finder settings</summary>
+        <div class="edge-settings">
+          <label class="edge-check"><input type="checkbox" id="edgeEnabled" /> Use a picture model</label>
+          <p class="hint">When turned off, the edge finder uses local camera cuts only.</p>
+          <label>Model address
+            <input id="edgeAddress" type="url" placeholder="http://127.0.0.1:11434/v1" autocomplete="off" spellcheck="false" />
+          </label>
+          <p class="hint">Base URL of an OpenAI-compatible chat API, such as Ollama, llama.cpp, LM Studio, or an outside provider.</p>
+          <label>Model name
+            <input id="edgeModel" type="text" placeholder="qwen2.5vl" autocomplete="off" spellcheck="false" />
+          </label>
+          <p class="hint">Exact model identifier that the server expects for image requests.</p>
+          <label>API key (optional)
+            <input id="edgeApiKey" type="password" placeholder="Leave blank to keep current key" autocomplete="new-password" spellcheck="false" />
+          </label>
+          <p id="edgeKeyHint" class="hint">Stored in an owner-only file on the server and never shown again.</p>
+          <label id="edgeClearKeyWrap" class="edge-check" hidden><input type="checkbox" id="edgeClearKey" /> Remove saved key</label>
+          <label>Outside addresses
+            <select id="edgeOutsideRule">
+              <option value="never">Never (at home only)</option>
+              <option value="ask">Ask each time</option>
+              <option value="always">Always allow</option>
+            </select>
+          </label>
+          <p class="hint">Controls whether movie stills may leave your home network when the address resolves outside.</p>
+          <button id="edgeSettingsSaveBtn" type="button" class="small primary">Save settings</button>
+          <p id="edgeSettingsStatus" class="status" role="status" aria-live="polite"></p>
+        </div>
+      </details>
       <h2>Captures <span id="captureCount" class="count"></span></h2>
       <ol id="captures" class="list"></ol>
       <h2>Marks <span id="markCount" class="count"></span></h2>
@@ -260,6 +289,20 @@
             <label id="startLabel">Start <input id="startEdit" inputmode="decimal" placeholder="mm:ss.mmm" autocomplete="off" /></label>
             <label id="endLabel">End <input id="endEdit" inputmode="decimal" placeholder="mm:ss.mmm" autocomplete="off" /></label>
           </div>
+        </div>
+        <div id="edgeFinderArea" class="edge-finder" hidden>
+          <div class="edge-finder-bar">
+            <button id="findEdgesBtn" type="button" class="small">Find the edges</button>
+            <button id="cancelEdgesBtn" type="button" class="small ghost" hidden>Cancel</button>
+          </div>
+          <div id="edgeConfirmBox" class="edge-confirm" role="alertdialog" aria-labelledby="edgeConfirmText" hidden>
+            <p id="edgeConfirmText"></p>
+            <div class="edge-confirm-actions">
+              <button id="edgeConfirmSend" type="button" class="small primary">Send stills</button>
+              <button id="edgeConfirmCancel" type="button" class="small ghost">Cancel</button>
+            </div>
+          </div>
+          <p id="edgeStatus" class="status" role="status" aria-live="polite"></p>
         </div>
       </div>
 

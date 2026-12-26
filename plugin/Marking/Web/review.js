@@ -1,8 +1,9 @@
 import { $, fmt, loginForm, marking, markingBlob, session, signOut, streamUrl } from './common.js';
 import {
-  STANDARD_NOTE, auditionWindow, captureBracket, effectiveMuted, isExternalImportMark,
-  needsContextCheck, nextMarkInQueue, nextUnreviewedMark, parseTime, publishMessage,
-  shouldSimulateMute, triageStats,
+  STANDARD_NOTE, auditionWindow, captureBracket, edgeFinderAnchorMs, edgeFinderConfirmMessage,
+  effectiveMuted, formatEdgeFinderOutcome, formatEdgeFinderRefusal, isEdgePictureCategory,
+  isExternalImportMark, needsContextCheck, nextMarkInQueue, nextUnreviewedMark, parseTime,
+  publishMessage, shouldSimulateMute, triageStats,
 } from './review-core.js';
 
 // The closed core list, in the order the 1-9 keys pick them (same enum as annotation-snapshot-v1).
@@ -32,6 +33,9 @@ const state = {
   hubCandidates: null, hubCandidatesLoading: false, hubCandidatesGen: 0, hubLinkTitleTouched: false, hubPublishingTitle: false,
   // Active TV-to-phone handoff banner state and race-guard generation counter.
   handoff: null, handoffGen: 0,
+  // Edge finder search and admin settings state.
+  edgeSearching: false, edgeAbort: null, edgePending: null, edgeGen: 0,
+  edgeHasKey: false, edgeSaving: false,
 };
 // ?measure=1 keeps frame stepping on an unmeasured browser, so the timing harness can measure it.
 const MEASURING = new URLSearchParams(location.search).get('measure') === '1';
@@ -205,6 +209,7 @@ const bracket = (c) => captureBracket(c).map(clampMs);
 
 /** Standard timing: start and end from a capture, ready to tighten; a new mark will be placed from it. */
 function seedFromCapture(c, newMark) {
+  clearEdgeConfirm();
   [state.inMs, state.outMs] = bracket(c);
   if (newMark) {
     state.mark = null;
@@ -528,6 +533,7 @@ function render() {
   updateSubtitleActions();
   updateAcceptAllButton();
   updateInteropActions();
+  updateEdgeFinderControls();
 }
 
 function updateTriageBar() {
@@ -633,6 +639,7 @@ function renderLists() {
 async function loadItem(itemId, keepMark) {
   if (state.itemId !== itemId) {
     resetHubFeedback();
+    resetEdgeFinder();
     releaseAudioClip();
     state.markContext.clear();
     $('hubCc0Confirm').checked = false;
@@ -688,6 +695,7 @@ function select(ref) {
   state.mark = m ?? null;
   if (!m) return;
   stopLoop({ pauseMedia: true });
+  clearEdgeConfirm();
   state.captureRef = null;
   const capture = state.detail.captures.find((c) => m.provenance.from.includes(c.ref));
   $('category').value = m.category ?? HINT[capture?.category] ?? (CORE.includes(capture?.category) ? capture.category : '');
@@ -1833,6 +1841,7 @@ $('fwd1s').addEventListener('click', () => nudgeBy(1000));
 $('startEdit').addEventListener('change', () => typed('in'));
 $('endEdit').addEventListener('change', () => typed('out'));
 $('action').addEventListener('change', () => render());
+$('category').addEventListener('change', () => { clearEdgeConfirm(); updateEdgeFinderControls(); });
 $('playBtn').addEventListener('click', () => {
   if (state.loopMode === 'audio' || (state.videoError && state.audioObjectUrl)) {
     if (audioPreview.paused) audioPreview.play().catch(() => {});
@@ -2029,6 +2038,291 @@ $('testPlayback').addEventListener('change', async e => {
   } finally { input.disabled = false; }
 });
 
+// ---------------- edge finder ----------------
+
+function edgeStatus(text, result = '') {
+  const el = $('edgeStatus');
+  el.textContent = text;
+  el.dataset.result = result;
+}
+
+function clearEdgeConfirm() {
+  state.edgePending = null;
+  $('edgeConfirmBox').hidden = true;
+  $('edgeConfirmText').textContent = '';
+}
+
+function resetEdgeFinder() {
+  state.edgeGen++;
+  if (state.edgeAbort) {
+    state.edgeAbort.abort();
+    state.edgeAbort = null;
+  }
+  state.edgeSearching = false;
+  clearEdgeConfirm();
+  edgeStatus('');
+  updateEdgeFinderControls();
+}
+
+function currentEdgeAnchor() {
+  return edgeFinderAnchorMs({
+    captureRef: state.captureRef,
+    mark: state.mark,
+    captures: state.detail?.captures ?? [],
+    inMs: state.inMs,
+    outMs: state.outMs,
+    currentMs: currentMs(),
+  });
+}
+
+function updateEdgeFinderControls() {
+  const area = $('edgeFinderArea');
+  const mayMark = Boolean(state.me?.mayMark);
+  area.hidden = !mayMark || !state.itemId;
+  if (area.hidden) return;
+  const anchor = currentEdgeAnchor();
+  $('findEdgesBtn').disabled = state.edgeSearching || !canEdit() || anchor == null;
+  $('findEdgesBtn').textContent = state.edgeSearching ? 'Finding edges…' : 'Find the edges';
+  $('cancelEdgesBtn').hidden = !state.edgeSearching;
+  $('edgeConfirmSend').disabled = state.edgeSearching;
+  $('edgeConfirmCancel').disabled = state.edgeSearching;
+}
+
+async function startFindEdges() {
+  const itemId = state.itemId;
+  if (!itemId || state.edgeSearching || !canEdit()) return;
+  const atMs = currentEdgeAnchor();
+  if (atMs == null) {
+    edgeStatus('Choose a saved press or move the player to a moment first.', 'refused');
+    return;
+  }
+  const category = $('category').value || null;
+  clearEdgeConfirm();
+
+  if (isEdgePictureCategory(category)) {
+    const gen = ++state.edgeGen;
+    const ctrl = new AbortController();
+    state.edgeAbort = ctrl;
+    state.edgeSearching = true;
+    edgeStatus('Checking edge finder plan…');
+    updateEdgeFinderControls();
+    let planRes;
+    try {
+      planRes = await marking(`items/${itemId}/find-edges/plan`, { signal: ctrl.signal });
+    } catch (err) {
+      if (err?.name === 'AbortError' || gen !== state.edgeGen) return;
+      state.edgeSearching = false;
+      state.edgeAbort = null;
+      edgeStatus('Could not check the edge finder plan.', 'refused');
+      updateEdgeFinderControls();
+      return;
+    }
+    if (gen !== state.edgeGen || state.itemId !== itemId) return;
+    if (planRes.status !== 200) {
+      state.edgeSearching = false;
+      state.edgeAbort = null;
+      edgeStatus(formatEdgeFinderRefusal(planRes.refusal, planRes.status), 'refused');
+      updateEdgeFinderControls();
+      return;
+    }
+    const plan = planRes.body;
+    if (plan?.configured && plan.isOutside) {
+      if (plan.outsideRule === 'never') {
+        state.edgeSearching = false;
+        state.edgeAbort = null;
+        edgeStatus(formatEdgeFinderRefusal('OutsideModelNotAllowed', 403), 'refused');
+        updateEdgeFinderControls();
+        return;
+      }
+      if (plan.insecureOutsideKey) {
+        state.edgeSearching = false;
+        state.edgeAbort = null;
+        edgeStatus(formatEdgeFinderRefusal('InsecureOutsideKey', 422), 'refused');
+        updateEdgeFinderControls();
+        return;
+      }
+      if (plan.outsideRule === 'ask') {
+        state.edgeSearching = false;
+        state.edgeAbort = null;
+        state.edgePending = { itemId, atMs, category };
+        $('edgeConfirmText').textContent = edgeFinderConfirmMessage(plan);
+        $('edgeConfirmBox').hidden = false;
+        edgeStatus('');
+        updateEdgeFinderControls();
+        $('edgeConfirmSend').focus();
+        return;
+      }
+    }
+    await executeFindEdges(itemId, atMs, category, false, Boolean(plan?.configured), gen, ctrl);
+    return;
+  }
+
+  const gen = ++state.edgeGen;
+  const ctrl = new AbortController();
+  state.edgeAbort = ctrl;
+  state.edgeSearching = true;
+  await executeFindEdges(itemId, atMs, category, false, false, gen, ctrl);
+}
+
+async function executeFindEdges(itemId, atMs, category, confirmOutside, usesModel, existingGen = null, existingCtrl = null) {
+  const gen = existingGen ?? ++state.edgeGen;
+  const ctrl = existingCtrl ?? new AbortController();
+  state.edgeAbort = ctrl;
+  state.edgeSearching = true;
+  clearEdgeConfirm();
+  edgeStatus(usesModel ? 'Checking camera cuts and frames…' : 'Checking nearby camera cuts…');
+  updateEdgeFinderControls();
+
+  const body = { atMs };
+  if (category) body.category = category;
+  if (confirmOutside) body.confirmOutside = true;
+
+  try {
+    const res = await marking(`items/${itemId}/find-edges`, { method: 'POST', body, signal: ctrl.signal });
+    if (gen !== state.edgeGen || state.itemId !== itemId) return;
+    if (res.status === 409 && res.refusal === 'OutsideConfirmationRequired' && !confirmOutside) {
+      const planRes = await marking(`items/${itemId}/find-edges/plan`, { signal: ctrl.signal });
+      if (gen !== state.edgeGen || state.itemId !== itemId) return;
+      state.edgePending = { itemId, atMs, category };
+      $('edgeConfirmText').textContent = edgeFinderConfirmMessage(planRes.status === 200 ? planRes.body : null);
+      $('edgeConfirmBox').hidden = false;
+      edgeStatus('');
+      return;
+    }
+    if (res.status !== 200) {
+      edgeStatus(formatEdgeFinderRefusal(res.refusal, res.status), 'refused');
+      return;
+    }
+    const data = res.body;
+    if (data?.found && data.startMs != null && data.endMs != null && data.endMs > data.startMs) {
+      state.inMs = clampMs(data.startMs);
+      state.outMs = clampMs(data.endMs);
+      render();
+      if (!state.videoError) {
+        if (frameNav() && state.fps) void showFrame(frameAt(state.inMs));
+        else seekMs(state.inMs);
+      }
+    }
+    edgeStatus(formatEdgeFinderOutcome(data, category, (ms) => fmt(ms, true)), data?.found ? 'proposed' : '');
+  } catch (err) {
+    if (err?.name === 'AbortError' || gen !== state.edgeGen) {
+      if (gen === state.edgeGen) edgeStatus('Edge search cancelled.');
+      return;
+    }
+    edgeStatus('Could not complete the edge search.', 'refused');
+  } finally {
+    if (gen === state.edgeGen) {
+      state.edgeSearching = false;
+      if (state.edgeAbort === ctrl) state.edgeAbort = null;
+      updateEdgeFinderControls();
+      if (!$('edgeConfirmBox').hidden) $('edgeConfirmSend').focus();
+    }
+  }
+}
+
+$('findEdgesBtn').addEventListener('click', () => void startFindEdges());
+$('cancelEdgesBtn').addEventListener('click', () => {
+  if (state.edgeAbort) state.edgeAbort.abort();
+  state.edgeSearching = false;
+  updateEdgeFinderControls();
+  $('findEdgesBtn').focus();
+});
+$('edgeConfirmSend').addEventListener('click', () => {
+  const pending = state.edgePending;
+  if (!pending || pending.itemId !== state.itemId) { clearEdgeConfirm(); return; }
+  void executeFindEdges(pending.itemId, pending.atMs, pending.category, true, true);
+});
+$('edgeConfirmCancel').addEventListener('click', () => {
+  clearEdgeConfirm();
+  edgeStatus('Outside search cancelled. Nothing was sent.');
+  $('findEdgesBtn').focus();
+});
+
+function renderEdgeSettingsKeyHint() {
+  $('edgeKeyHint').textContent = state.edgeHasKey
+    ? 'A key is saved in an owner-only file on the server and is never shown again.'
+    : 'No key saved. Any key you enter is stored in an owner-only file on the server and never shown again.';
+  $('edgeClearKeyWrap').hidden = !state.edgeHasKey;
+  if (!state.edgeHasKey) $('edgeClearKey').checked = false;
+}
+
+async function loadEdgeSettings() {
+  const isAdmin = Boolean(state.me?.roles?.includes('admin'));
+  $('edgeSettingsPanel').hidden = !isAdmin;
+  if (!isAdmin) return;
+  const res = await marking('edge-finder/settings');
+  if (res.status !== 200) {
+    $('edgeSettingsStatus').textContent = `Could not read edge finder settings (${res.refusal ?? res.status}).`;
+    return;
+  }
+  const pic = res.body?.jobs?.pictures;
+  if (!pic) return;
+  $('edgeEnabled').checked = Boolean(pic.enabled);
+  $('edgeAddress').value = pic.address ?? '';
+  $('edgeModel').value = pic.model ?? '';
+  $('edgeOutsideRule').value = pic.outsideRule ?? 'never';
+  $('edgeApiKey').value = '';
+  $('edgeClearKey').checked = false;
+  state.edgeHasKey = Boolean(pic.hasKey);
+  renderEdgeSettingsKeyHint();
+}
+
+async function saveEdgeSettings() {
+  if (state.edgeSaving) return;
+  const enabled = $('edgeEnabled').checked;
+  const address = $('edgeAddress').value.trim();
+  const model = $('edgeModel').value.trim();
+  const outsideRule = $('edgeOutsideRule').value;
+  const apiKey = $('edgeApiKey').value.trim();
+  const clearKey = $('edgeClearKey').checked;
+
+  if (apiKey && clearKey) {
+    $('edgeSettingsStatus').textContent = 'Choose either a new API key or remove the saved key, not both.';
+    return;
+  }
+  if (enabled && (!address || !model)) {
+    $('edgeSettingsStatus').textContent = 'Enter both a model address and a model name to enable the picture model.';
+    return;
+  }
+
+  state.edgeSaving = true;
+  $('edgeSettingsSaveBtn').disabled = true;
+  $('edgeSettingsStatus').textContent = 'Saving edge finder settings…';
+  try {
+    const pictures = { enabled, address, model, outsideRule };
+    if (apiKey) pictures.apiKey = apiKey;
+    if (clearKey) pictures.clearKey = true;
+    const res = await marking('edge-finder/settings', { method: 'PUT', body: { jobs: { pictures } } });
+    if (res.status !== 200) {
+      $('edgeSettingsStatus').textContent = `Could not save settings (${res.refusal ?? res.status}).`;
+      return;
+    }
+    const pic = res.body?.jobs?.pictures;
+    $('edgeEnabled').checked = Boolean(pic?.enabled);
+    $('edgeAddress').value = pic?.address ?? '';
+    $('edgeModel').value = pic?.model ?? '';
+    $('edgeOutsideRule').value = pic?.outsideRule ?? 'never';
+    $('edgeApiKey').value = '';
+    $('edgeClearKey').checked = false;
+    state.edgeHasKey = Boolean(pic?.hasKey);
+    renderEdgeSettingsKeyHint();
+    $('edgeSettingsStatus').textContent = 'Edge finder settings saved.';
+  } catch {
+    $('edgeSettingsStatus').textContent = 'Could not reach the server to save settings.';
+  } finally {
+    state.edgeSaving = false;
+    $('edgeSettingsSaveBtn').disabled = false;
+  }
+}
+
+$('edgeSettingsSaveBtn').addEventListener('click', () => void saveEdgeSettings());
+$('edgeApiKey').addEventListener('input', () => {
+  if ($('edgeApiKey').value.trim()) $('edgeClearKey').checked = false;
+});
+$('edgeClearKey').addEventListener('change', () => {
+  if ($('edgeClearKey').checked) $('edgeApiKey').value = '';
+});
+
 async function applyHandoffFocus(itemId, atMs, captureRef) {
   if (!state.detail || state.detail.item?.itemId !== itemId) return;
   const cap = captureRef ? state.detail.captures?.find((c) => c.ref === captureRef) : null;
@@ -2106,6 +2400,7 @@ loginForm('Browser', async () => {
   state.me = me.body;
   $('who').replaceChildren(session()?.name ?? '', ' ', piece('span', 'pill', me.body.roles.join(', ') || 'no role'));
   await showTestPlayback();
+  await loadEdgeSettings();
   await loadTiming();
   const items = await marking('items');
   const list = items.body?.items ?? [];

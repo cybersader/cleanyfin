@@ -39,7 +39,7 @@ Any other address is **outside**. An administrator chooses one rule for pictures
 | **Ask each time** | The review page shows how many stills would go to which host, and the reviewer confirms that search. |
 | **Always** | Sends without asking. |
 
-The server enforces the rule, not the page. A key is never sent over plain HTTP to an outside address. Each outside search adds an audit entry with the host and the number of stills.
+The server enforces the rule, not the page. A key is never sent over plain HTTP to an outside address. Each outside search adds an entry with the host and the number of stills to a separate edge-finder audit log, so older versions of Cleanyfin can still open the household's marks.
 
 Sound and subtitle text will get their own address, model and rule when those searches are built. Turning one on never turns on another.
 
