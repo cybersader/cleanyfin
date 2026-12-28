@@ -1,6 +1,6 @@
 // The review page: movies with something to check, the scenes of one movie, and one scene to trim and approve.
 // The address bar holds where you are (?item=…&scene=…), so Back, reload and links from the TV all work.
-import { $, loginForm, marking, markingBlob, session, signOut, streamUrl } from './common.js';
+import { $, loginForm, marking, markingBlob, moviePlayer, session, signOut, streamUrl } from './common.js';
 import {
   CATEGORY_LABELS, MAIN_CATEGORIES, MORE_CATEGORIES, STATE_LABELS, blockedNote, buildScenes, canAct, clock, cutNeedsTools, cutsFrom,
   exactValues, fileNote, finderNote, fitView, growView, handleInset, HANDLE_PX, howLong, knownMarks, listHeading, mergeCuts,
@@ -10,6 +10,7 @@ import {
 import { auditionWindow, edgeFinderConfirmMessage, formatEdgeFinderRefusal, isEdgePictureCategory } from './tools-core.js';
 
 const video = $('video');
+const player = moviePlayer(video);
 const wide = window.matchMedia('(min-width: 900px)');
 const S = {
   me: null, view: 'start', gen: 0, movies: [],
@@ -945,16 +946,14 @@ function loadVideo() {
   S.noVideo = false;
   $('noVideo').hidden = true;
   $('player').dataset.loading = '1';
-  // The start time in the address makes iPhones paint that frame before the first tap on Play.
-  video.src = `${streamUrl(S.itemId)}#t=${Math.max(0, toMedia(S.cur.v.startMs)).toFixed(3)}`;
+  player.load(S.itemId, toMedia(S.cur.v.startMs));
   drawPreviewButton();
 }
 
 function unloadVideo() {
   if (!S.videoItem) return;
   S.videoItem = null;
-  video.removeAttribute('src');
-  video.load();
+  player.unload();
 }
 
 /** Shows a moment. Seeks are sent one at a time, always the newest, so dragging stays smooth on a slow phone. */
@@ -1001,8 +1000,6 @@ video.addEventListener('loadedmetadata', pumpSeek);
 video.addEventListener('seeked', () => { if (S.want == null && !S.drag && video.paused && S.cur) showNow(shownMs); pumpSeek(); });
 video.addEventListener('loadeddata', () => {
   $('player').dataset.loading = '0';
-  // Some browsers play the sound of a file whose picture they cannot decode.
-  if (S.videoItem && video.videoWidth === 0) cannotPlay();
 });
 video.addEventListener('waiting', () => { $('player').dataset.loading = '1'; });
 for (const ev of ['playing', 'canplay', 'pause']) video.addEventListener(ev, () => { $('player').dataset.loading = '0'; });
@@ -1015,7 +1012,8 @@ video.addEventListener('pause', () => {
 video.addEventListener('ended', () => stopPreview());
 video.addEventListener('error', async () => {
   const itemId = S.videoItem;
-  if (!itemId || !video.getAttribute('src')) return;
+  if (!itemId) return;
+  if (player.failure === 'load') { cannotPlay('load'); return; }
   // A file the browser cannot decode and a server that did not answer look the same to the player, so ask.
   const res = await fetch(streamUrl(itemId), { headers: { Range: 'bytes=0-0' } }).catch(() => null);
   if (S.videoItem === itemId) cannotPlay(res?.ok ? null : 'load');

@@ -1,4 +1,4 @@
-import { $, fmt, loginForm, marking, markingBlob, session, signOut, streamUrl } from './common.js';
+import { $, fmt, loginForm, marking, markingBlob, moviePlayer, session, signOut } from './common.js';
 import {
   STANDARD_NOTE, auditionWindow, captureBracket, edgeFinderAnchorMs, edgeFinderConfirmMessage,
   effectiveMuted, formatEdgeFinderOutcome, formatEdgeFinderRefusal, isEdgePictureCategory,
@@ -11,6 +11,7 @@ const CORE = ['profanity', 'sexual_dialogue', 'sex_scene', 'nudity', 'violence',
 const HINT = { language: 'profanity', violence: 'violence', sex_nudity: 'nudity' };
 
 const video = $('video');
+const player = moviePlayer(video);
 const audioPreview = $('audioPreview');
 const state = {
   me: null, itemId: null, detail: null, mark: null, frame: null, inMs: null, outMs: null,
@@ -673,8 +674,8 @@ async function loadItem(itemId, keepMark) {
     state.videoError = null;
     video.closest('.player')?.classList.remove('unplayable');
     $('videoNote').hidden = true;
-    video.src = streamUrl(itemId);
-    // A file this browser cannot decode (MKV, HEVC, AC-3 ...) must not stop the review: marks can still be typed.
+    player.load(itemId);
+    // A file that cannot be played here must not stop the review: marks can still be typed.
     await new Promise((resolve) => {
       const done = () => { video.removeEventListener('loadeddata', done); video.removeEventListener('error', done); resolve(); };
       video.addEventListener('loadeddata', done);

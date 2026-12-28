@@ -85,6 +85,164 @@ export function streamUrl(itemId) {
   return `${BASE}/Videos/${itemId}/stream?static=true&mediaSourceId=${itemId}&ApiKey=${encodeURIComponent(s?.token ?? '')}`;
 }
 
+/** Safari, and every browser on an iPhone or iPad. They stay black on a Matroska file without reporting an error. */
+const APPLE = navigator.vendor === 'Apple Computer, Inc.';
+const HLS = 'application/vnd.apple.mpegurl';
+const STALLED_MS = 25_000;
+const READY_BEFORE_S = 10;
+
+/**
+ * What Jellyfin should convert to. Always re-encoded: that puts a keyframe every second, so dragging stays quick and
+ * every picture keeps its exact time in the movie, whatever file it came from. In MP4 pieces, not MPEG-TS: with those a
+ * WebKit player showed pictures up to 5 seconds away from its own clock, and a mark would have been that far off.
+ */
+const CONVERT = {
+  MaxStreamingBitrate: 8_000_000,
+  DirectPlayProfiles: [{ Type: 'Video', Container: 'mp4,m4v,mov', VideoCodec: 'h264,hevc', AudioCodec: 'aac,mp3,ac3,eac3,alac' }],
+  TranscodingProfiles: [{
+    Type: 'Video', Protocol: 'hls', Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac', Context: 'Streaming',
+    MaxAudioChannels: '2', MinSegments: 1, SegmentLength: 1, BreakOnNonKeyFrames: false,
+  }],
+  CodecProfiles: [{ Type: 'Video', Codec: 'h264', Conditions: [{ Condition: 'LessThanEqual', Property: 'Width', Value: '1280', IsRequired: true }] }],
+  SubtitleProfiles: [],
+};
+
+/** Asks Jellyfin how this browser should get the movie. Null when Jellyfin offers nothing it can play. */
+async function askJellyfin(itemId, mustConvert) {
+  const res = await jf(`/Items/${itemId}/PlaybackInfo?userId=${session()?.userId ?? ''}`, {
+    method: 'POST',
+    body: {
+      DeviceProfile: CONVERT, MediaSourceId: itemId, SubtitleStreamIndex: -1, AutoOpenLiveStream: false,
+      EnableDirectPlay: !mustConvert, EnableDirectStream: false, EnableTranscoding: true, AllowVideoStreamCopy: false,
+    },
+  });
+  if (res.status !== 200) throw new Error(`playback info ${res.status}`);
+  const source = res.body?.MediaSources?.[0];
+  if (!mustConvert && source?.SupportsDirectPlay) return { url: streamUrl(itemId), converted: false };
+  return source?.TranscodingUrl ? { url: `${BASE}${source.TranscodingUrl}`, converted: true } : null;
+}
+
+/**
+ * Plays a movie in a video element: the original where the browser can, otherwise Jellyfin's own converted stream, which
+ * Jellyfin makes while it is watched. Create it before adding 'error' listeners: they then only hear about a movie that
+ * cannot be played either way, and `failure` says whether it was the file ('format') or the connection ('load').
+ */
+export function moviePlayer(video) {
+  let run = 0;
+  let now = null; // { itemId, startS, converted, url, pieces, readyFrom }
+  let stall = null;
+  const player = { failure: null, load, unload };
+
+  function stopConverting() {
+    if (!now?.converted || !now.url) return;
+    const q = new URL(now.url, location.href).searchParams;
+    const s = session();
+    now.url = null;
+    void fetch(`${BASE}/Videos/ActiveEncodings?deviceId=${encodeURIComponent(q.get('DeviceId') ?? '')}&playSessionId=${encodeURIComponent(q.get('PlaySessionId') ?? '')}`,
+      { method: 'DELETE', keepalive: true, headers: { Authorization: header(s?.device ?? 'Browser', s?.token) } }).catch(() => {});
+  }
+
+  function show(url, converted) {
+    const wanted = !video.paused;
+    Object.assign(now, { url, converted });
+    // The start time in the address makes iPhones paint that frame before the first tap on Play.
+    video.src = `${url}#t=${now.startS.toFixed(3)}`;
+    if (wanted) video.play().catch(() => {});
+  }
+
+  /** The converted stream's pieces, as [start in seconds, address]. */
+  async function readPieces(url) {
+    const lines = async (at) => (await (await fetch(at)).text()).split('\n').map((l) => l.trim());
+    const list = new URL((await lines(url)).find((l) => l && !l.startsWith('#')), url).href;
+    const pieces = [];
+    let start = 0; let length = 0;
+    for (const l of await lines(list)) {
+      if (l.startsWith('#EXTINF:')) length = Number.parseFloat(l.slice(8));
+      else if (l && !l.startsWith('#')) { pieces.push([start, new URL(l, list).href]); start += length; }
+    }
+    return pieces;
+  }
+
+  /**
+   * Jellyfin converts forwards from the piece last asked for, so dragging a start earlier would restart it for every
+   * second passed. Asking once for a piece well before the picture on screen has that stretch ready.
+   */
+  async function readyBefore(t) {
+    if (!now?.converted || !now.url || player.failure || (t >= now.readyFrom + 2 && t < now.readyFrom + 120)) return;
+    const mine = now;
+    const from = Math.max(0, t - READY_BEFORE_S);
+    if (from === mine.readyFrom) return;
+    mine.readyFrom = from;
+    try {
+      mine.pieces ??= readPieces(new URL(mine.url, location.href).href);
+      const piece = (await mine.pieces).findLast(([start]) => start <= from);
+      if (piece && mine === now && mine.readyFrom === from) await (await fetch(piece[1])).arrayBuffer();
+    } catch { /* only means that dragging earlier is slower */ }
+  }
+
+  function fail(why) {
+    player.failure = why;
+    video.dispatchEvent(new Event('error'));
+  }
+
+  async function ask(mustConvert) {
+    const mine = run;
+    const got = await askJellyfin(now.itemId, mustConvert).catch(() => undefined);
+    if (mine !== run) return;
+    if (got) show(got.url, got.converted);
+    else fail(got === null ? 'format' : 'load');
+  }
+
+  function load(itemId, startS = 0) {
+    unload();
+    now = { itemId, startS: Math.max(0, startS), converted: false, url: null, pieces: null, readyFrom: Infinity };
+    if (APPLE && video.canPlayType(HLS)) void ask(false);
+    else show(streamUrl(itemId), false);
+  }
+
+  function unload() {
+    run++;
+    clearTimeout(stall);
+    stopConverting();
+    player.failure = null;
+    now = null;
+    if (video.getAttribute('src')) { video.removeAttribute('src'); video.load(); }
+  }
+
+  /** The original did not play. True when the converted stream is being tried instead. */
+  function convertInstead() {
+    if (!now || now.converted || player.failure || !video.canPlayType(HLS)) return false;
+    now.converted = true;
+    void ask(true);
+    return true;
+  }
+
+  video.addEventListener('error', (e) => {
+    clearTimeout(stall);
+    if (!now || convertInstead()) { e.stopImmediatePropagation(); return; }
+    player.failure ??= 'format';
+  });
+  // Some browsers play the sound of a file whose picture they cannot decode.
+  video.addEventListener('loadeddata', (e) => {
+    if (!now || video.videoWidth > 0) return;
+    e.stopImmediatePropagation();
+    if (!convertInstead()) fail('format');
+  });
+  // Pressing Play and getting neither a picture nor an error must not leave a black screen.
+  const watch = () => {
+    clearTimeout(stall);
+    stall = setTimeout(() => {
+      if (!now || video.paused || video.readyState >= 3 || player.failure) return;
+      if (!convertInstead()) fail('load');
+    }, STALLED_MS);
+  };
+  for (const ev of ['play', 'waiting']) video.addEventListener(ev, watch);
+  for (const ev of ['playing', 'pause']) video.addEventListener(ev, () => clearTimeout(stall));
+  video.addEventListener('seeked', () => void readyBefore(video.currentTime));
+  window.addEventListener('pagehide', stopConverting);
+  return player;
+}
+
 export const fmt = (ms, exact = false) => {
   const neg = ms < 0;
   ms = Math.abs(ms);
