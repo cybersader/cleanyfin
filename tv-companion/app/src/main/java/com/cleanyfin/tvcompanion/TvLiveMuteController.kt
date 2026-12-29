@@ -685,7 +685,7 @@ class TvLiveMuteController(
                 lastHealthyPollElapsedMs > 0L &&
                 (now - lastHealthyPollElapsedMs) < MAX_TRANSIENT_ANCHOR_AGE_MS
             if (!keepAnchor) {
-                applyDecisionLocked(engine.releaseAutoMute())
+                applyDecisionLocked(engine.reset())
                 updateTickScheduleLocked()
                 LiveMuteBridge.liveStatus = "Server unreachable, retrying"
             }
