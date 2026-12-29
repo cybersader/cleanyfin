@@ -104,4 +104,43 @@ class TvLiveMuteControllerTest {
         runTick.invoke(controller, gen)
         assertFalse("40ms tick must not re-mute TV after network outage cleared anchor", audio.muted)
     }
+
+    @Test
+    fun manualUnmuteMidSpanClearsOwnsMuteSoRestartDoesNotUndoLaterManualMute() {
+        val audio = FakeAudioManager()
+        val ctx = FakeContext(audio)
+        val store = SecureTokenStore(ctx).apply {
+            liveMuteEnabled = true
+        }
+        val controller = TvLiveMuteController(ctx, store, JellyfinClient())
+        val engine = field(controller, "engine").get(controller) as LiveMuteEngine
+        val gen = field(controller, "generation").getLong(controller)
+        val runTick = method(controller, "runTickSafe", Long::class.javaPrimitiveType!!)
+
+        engine.updatePlayback(
+            LiveMuteEngine.PlaybackClockAnchor(
+                itemId = "m1",
+                anchorPositionMs = 65_000L,
+                anchorElapsedMs = 0L,
+                paused = false,
+                runtimeMs = 120_000L,
+            ),
+            listOf(LiveMuteEngine.MuteSpan(60_000L, 90_000L)),
+        )
+
+        // Cleanyfin mutes the TV and records ownership.
+        runTick.invoke(controller, gen)
+        assertTrue(audio.muted)
+        assertTrue(store.cleanyfinOwnsMute)
+
+        // User manually unmutes the TV mid-span; next tick sees the override and must release ownership.
+        audio.muted = false
+        runTick.invoke(controller, gen)
+        assertFalse("ownership flag must clear once user manually unmutes", store.cleanyfinOwnsMute)
+
+        // Later, user manually mutes the TV and the service restarts: recovery must NOT unmute their manual mute.
+        audio.muted = true
+        TvLiveMuteController(ctx, store, JellyfinClient())
+        assertTrue("restart must preserve user's own manual mute", audio.muted)
+    }
 }
