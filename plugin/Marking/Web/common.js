@@ -212,6 +212,7 @@ export function moviePlayer(video) {
   /** The original did not play. True when the converted stream is being tried instead. */
   function convertInstead() {
     if (!now || now.converted || player.failure || !video.canPlayType(HLS)) return false;
+    if (video.readyState >= 1 && Number.isFinite(video.currentTime)) now.startS = Math.max(0, video.currentTime);
     now.converted = true;
     void ask(true);
     return true;
