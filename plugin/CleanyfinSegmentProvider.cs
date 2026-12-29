@@ -286,10 +286,11 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
             .Select(a => new ApiSegment { StartMs = a.StartMs, EndMs = a.EndMs, Category = a.Category, Severity = a.Severity, Action = a.Action })
             .ToArray();
 
+        var effectiveTicks = HouseholdRunTimeTicks(item.RunTimeTicks, snapshot.Binding.DurationMs);
         var skips = AcceptClassified(
             itemId,
             apiSegments,
-            item.RunTimeTicks,
+            effectiveTicks,
             categories,
             type,
             source: "household",
@@ -299,7 +300,7 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         var mutes = AcceptClassified(
             itemId,
             apiSegments,
-            item.RunTimeTicks,
+            effectiveTicks,
             categories,
             type,
             source: "household",
@@ -1267,6 +1268,29 @@ public class CleanyfinSegmentProvider : IMediaSegmentProvider
         }
 
         return DefaultSegmentType;
+    }
+
+    /// <summary>
+    /// Effective runtime ticks for household marks: <c>EditionLayout.DurationMs</c> rounds up from microseconds and
+    /// <c>HouseholdEditions.Consistent</c> permits up to 1 ms difference against Jellyfin's <c>RunTimeTicks</c>, so a
+    /// valid mark ending at <paramref name="bindingDurationMs"/> can exceed <c>runTimeTicks / 10_000</c> by up to 2 ms.
+    /// </summary>
+    internal static long? HouseholdRunTimeTicks(long? runTimeTicks, long bindingDurationMs)
+    {
+        if (bindingDurationMs <= 0)
+        {
+            return runTimeTicks;
+        }
+
+        if (runTimeTicks is not > 0)
+        {
+            return bindingDurationMs * TimeSpan.TicksPerMillisecond;
+        }
+
+        var rtMs = runTimeTicks.Value / TimeSpan.TicksPerMillisecond;
+        return bindingDurationMs > rtMs && bindingDurationMs - rtMs <= 2
+            ? bindingDurationMs * TimeSpan.TicksPerMillisecond
+            : runTimeTicks;
     }
 
     /// <summary>How many of a published snapshot's annotations the provider turns into native skips.</summary>
