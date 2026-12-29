@@ -239,4 +239,40 @@ class JellyfinClientTest {
         assertEquals(25_000L, at(26_000L, checkInMs + 24_000L).atMs)
         assertEquals(0L, at(2_000L, checkInMs + 9_000L, paused = true).reportAgeMs)
     }
+
+    @Test
+    fun pausedLeftoverOnSameDeviceDoesNotHideActiveChildPlayback() {
+        val nowMs = java.time.Instant.parse("2026-12-20T20:01:00Z").toEpochMilli()
+        val sessions = """
+            [
+              {
+                "UserId": "aaaa-1111",
+                "DeviceId": "dev-tv",
+                "DeviceName": "Living Room TV",
+                "LastPlaybackCheckIn": "2026-12-20T20:00:30Z",
+                "NowPlayingItem": { "Id": "1111-1111", "Name": "Parent Movie", "RunTimeTicks": 60000000000 },
+                "PlayState": { "PositionTicks": 24000000000, "IsPaused": true }
+              },
+              {
+                "UserId": "bbbb-2222",
+                "DeviceId": "dev-tv",
+                "DeviceName": "Living Room TV",
+                "LastPlaybackCheckIn": "2026-12-20T20:00:59Z",
+                "NowPlayingItem": { "Id": "2222-2222", "Name": "Child Movie", "RunTimeTicks": 60000000000 },
+                "PlayState": { "PositionTicks": 100000000, "IsPaused": false }
+              }
+            ]
+        """.trimIndent()
+
+        val outcome = JellyfinClient.selectActivePlayback(
+            sessionsJson = sessions,
+            userId = "aaaa1111",
+            targetDeviceName = "Living Room TV",
+            serverNowMs = nowMs,
+            anyViewer = true,
+            isAdmin = true,
+        )
+        assertTrue("expected Found, got $outcome", outcome is JellyfinClient.ActivePlaybackOutcome.Found)
+        assertEquals("22222222", (outcome as JellyfinClient.ActivePlaybackOutcome.Found).snapshot.itemId)
+    }
 }

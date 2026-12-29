@@ -171,6 +171,17 @@ internal static class QuickCapture
         var live = here.Length > 1 ? here.Where(s => !IsStale(s, nowUtc)).ToArray() : here;
         var matches = live.Length > 0 ? live : here;
 
+        // On the same physical player (DeviceId), a paused leftover cannot be active alongside an unpaused session.
+        if (matches.Length > 1)
+        {
+            var playingDevices = matches
+                .Where(s => !s.IsPaused && !string.IsNullOrEmpty(s.DeviceId))
+                .Select(s => s.DeviceId)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (playingDevices.Count > 0)
+                matches = matches.Where(s => !s.IsPaused || !playingDevices.Contains(s.DeviceId)).ToArray();
+        }
+
         // Two TVs can share a default name. The caller's own playback then wins, as it did before this setting existed.
         if (matches.Length > 1 && matches.Where(s => s.UserId == userId).ToArray() is { Length: 1 } mine)
             matches = mine;
