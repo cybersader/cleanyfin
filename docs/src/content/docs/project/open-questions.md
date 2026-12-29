@@ -17,7 +17,7 @@ Owner sequencing (2026-10-08, [R13](/cleanyfin/project/decisions/)) settled coop
 - *Sources:* [Spike A](/cleanyfin/research/spike-a-enforcement/), [Upkeep Ledger](/cleanyfin/project/upkeep-ledger/).
 
 ### R16 boundary — Local audio decoding beyond the 15-second review preview and R20 edge finder
-[R16](/cleanyfin/project/decisions/) provisionally allows the existing bounded 15-second unstored local FFmpeg review audio preview (`GET /Cleanyfin/marking/items/{itemId}/audio-preview`) while under household testing, and [R20](/cleanyfin/project/decisions/) allows bounded local unstored picture and sound decoding for the edge finder without relaxing R01's Hub metadata-only and no-fixed-copy rules.
+[R16](/cleanyfin/project/decisions/) provisionally allows the existing bounded 15-second unstored local FFmpeg review audio preview (`GET /Cleanyfin/marking/items/{itemId}/audio-preview`) while under household testing, and [R20](/cleanyfin/project/decisions/) allows bounded local unstored picture and sound decoding for the edge finder without relaxing R01's external metadata-only and no-fixed-copy rules.
 - **What stays open:** Whether broader strictly local audio decoding (such as word-boundary tightening or local acoustic alignment) is worth adding after real-world dogfooding of the 15-second preview, and what explicit owner guardrails should govern it.
 
 ### Q6 — Severity ordinal ladder vs. optional boolean sub-tags
