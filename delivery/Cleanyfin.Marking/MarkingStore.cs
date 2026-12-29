@@ -106,6 +106,7 @@ public class InMemoryMarkingStore : IMarkingStore, IIssuedPlanLookup
     private readonly Dictionary<string, List<Mark>> _marks = new(StringComparer.Ordinal);
     private readonly List<string> _markOrder = [];
     private readonly List<string> _audit = [];
+    private DateTimeOffset? _lastAuditAt;
     private readonly Dictionary<string, PlaybackPlan> _plans = new(StringComparer.Ordinal);
     protected readonly object Gate = new();
 
@@ -187,9 +188,13 @@ public class InMemoryMarkingStore : IMarkingStore, IIssuedPlanLookup
     /// <summary>Validates, persists, then remembers one event: memory never holds an event the disk refused.</summary>
     private AuditEvent Audit(DateTimeOffset at, string actor, string type, string subject, string? digest)
     {
+        // A small backward clock step (such as NTP) must never write an out-of-order audit line that breaks the chain.
+        if (_lastAuditAt is { } prev && at < prev)
+            at = prev;
         var (e, line) = AuditLog.Next(_audit.Count == 0 ? null : _audit[^1], _audit.Count, at, actor, type, subject, digest);
         OnAuditLine(line);
         _audit.Add(line);
+        _lastAuditAt = e.At;
         return e;
     }
 
@@ -222,6 +227,8 @@ public class InMemoryMarkingStore : IMarkingStore, IIssuedPlanLookup
         foreach (var m in markLines)
             PutMarkCore(m);
         _audit.AddRange(auditLines);
+        if (verified.Value!.Count > 0)
+            _lastAuditAt = verified.Value[^1].At;
     }
 
     private void AppendCaptureCore(Capture c)
