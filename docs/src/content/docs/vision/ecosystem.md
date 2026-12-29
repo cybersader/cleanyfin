@@ -1,6 +1,6 @@
 ---
 title: The Ecosystem
-description: The who's-who of content filtering and crowdsourced timestamps, and the exact four-way gap where cleanyfin fits.
+description: The who's-who of content filtering and crowdsourced timestamps, and where Cleanyfin fits.
 sidebar:
   order: 4
 ---
@@ -23,17 +23,20 @@ Cleanyfin is not inventing a brand-new category; it assembles proven pieces that
 ## Where we fit — the landscape map
 
 ```text
-              CROWDSOURCED DATA MODEL  ───────────────►
-              (submit / vote / moderate / public dump)
-        low                                         high
-   ┌───────────────────────────┬──────────────────────────────┐
- J │  jacob-willden MCF plugin  │        ✦ cleanyfin ✦          │  Jellyfin-
- E │  (early, local .mcf,       │  (crowdsourced + federated +  │  native
- L │   no crowdsourcing)        │   per-profile + couch mark)   │
- L ├───────────────────────────┼──────────────────────────────┤
- Y │  TheIntroDB (intros only)  │  SponsorBlock (YouTube ads,   │  adjacent /
- F │  Intro Skipper (auto-detect)│  not content-filtering)      │  other host
- I └───────────────────────────┴──────────────────────────────┘
+              SHARED / COMMUNITY FILTER DATA  ──────────►
+        local-only                                  shared catalog / hub
+   ┌───────────────────────────┬─────────────────────────────────────────┐
+ J │  jacob-willden MCF plugin │  cleanyfin (IMediaSegmentProvider +     │  Jellyfin-
+ E │  (local .mcf)             │    self-hosted Hub/mirrors/curators)    │  ecosystem
+ L │  gneely74 contentfilter   │  AngelFin (plugin + angelfin.media      │
+ L │  (local Ollama + bundled  │    registry, checked 2026-12-29)        │
+ Y │   700+ title JCF DB)      │  Editarr + jellyfin-edl (local AI +     │
+ F │                           │    optional Community sharing,          │
+ I │                           │    checked 2026-12-29)                  │
+ N ├───────────────────────────┼─────────────────────────────────────────┤
+   │  TheIntroDB (intros only) │  SponsorBlock (YouTube ads,             │  adjacent /
+   │  Intro Skipper (auto-det.)│    not content-filtering)               │  other host
+   └───────────────────────────┴─────────────────────────────────────────┘
    Adjacent hosts: Kodi + EDL, Plex + PlexAutoSkip, and Stremio CleanStream
 ```
 
@@ -46,9 +49,9 @@ Cleanyfin is not inventing a brand-new category; it assembles proven pieces that
 - **cleanvid and monkeyplug:** Subtitle- and speech-based profanity detection emitting edit decisions; inspiration for Cleanyfin's suggestion-only subtitle scanner (R10).
 - **Intro Skipper and segment-editor:** Key references for Jellyfin's `IMediaSegmentProvider` contract and in-player timestamp marking workflows.
 
-## Where Cleanyfin sits (the gap)
+## Where Cleanyfin sits
 
-Every earlier open-source project covered only part of the picture, and none combined all four pillars: (1) crowdsourced moderation with Ed25519 keys, (2) self-hosted federation with turnkey mirrors and signed curator bundles, (3) per-viewer Jellyfin filtering (cooperative today per R13 with routine per-movie unlocks deprioritized per R17, and server-side enforcement on the longer-term roadmap), and (4) frictionless couch marking across Web, phone, and Google TV. See [Architecture](/cleanyfin/design/architecture/) for how the four stacks realize it and [Existing Work](/cleanyfin/project/existing-work/) for the direct comparison.
+When Cleanyfin began in July 2026, earlier open-source tools covered separate pieces. By `2026-12-29`, [AngelFin](https://github.com/chiappone/angelfin-plugin), [Editarr](https://github.com/Editarr-EDL/Editarr) (with [jellyfin-edl](https://github.com/Editarr-EDL/jellyfin-edl)), and [gneely74/jellyfin-plugin-contentfilter](https://github.com/gneely74/jellyfin-plugin-contentfilter) also offered Jellyfin content filtering with shared or bundled filter catalogs (details and links on [Existing Work](/cleanyfin/project/existing-work/)). Cleanyfin focuses on combining (1) a self-hosted Go Hub with Ed25519 signing, mandatory moderator approval, and a CC0-1.0 dataset, (2) public dumps, turnkey read-only mirrors, and signed Git curator bundles, (3) native Jellyfin `IMediaSegmentProvider` skips with per-viewer profile filtering (cooperative first per R13 with routine unlocks deprioritized per R17, and server-side enforcement on the longer-term roadmap), and (4) couch marking across Web, phone, and Google TV. See [Architecture](/cleanyfin/design/architecture/) for how the four stacks realize it.
 
 ## Sources
 
@@ -57,6 +60,9 @@ Every earlier open-source project covered only part of the picture, and none com
 - SponsorBlock API — <https://wiki.sponsor.ajay.app/w/API_Docs>
 - MCF standard — <https://github.com/delight-im/MovieContentFilter>
 - Jellyfin MCF port — <https://github.com/jacob-willden/jellyfin-plugin-moviecontentfilter>
+- AngelFin — <https://github.com/chiappone/angelfin-plugin>, <https://angelfin.app>, <https://angelfin.media> (checked 2026-12-29)
+- Editarr & jellyfin-edl — <https://github.com/Editarr-EDL/Editarr>, <https://github.com/Editarr-EDL/jellyfin-edl>, <https://editarr.org> (checked 2026-12-29)
+- gneely74/jellyfin-plugin-contentfilter — <https://github.com/gneely74/jellyfin-plugin-contentfilter> (checked 2026-12-29)
 - Kodi EDL — <https://kodi.wiki/view/Edit_decision_list>
 - PlexAutoSkip — <https://github.com/mdhiggins/PlexAutoSkip>
 - cleanvid — <https://github.com/mmguero/cleanvid>

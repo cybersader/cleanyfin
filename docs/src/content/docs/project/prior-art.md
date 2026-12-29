@@ -5,9 +5,9 @@ sidebar:
   order: 2
 ---
 
-> Backed by the deep-dive [prior-art-and-oss-competitors](/cleanyfin/research/prior-art-oss/). Cleanyfin is an assembly of proven pieces rather than a from-scratch invention; this page is the parts bin. For the direct competitor and Cleanyfin's opening, see [Existing Work](/cleanyfin/project/existing-work/); for how the pieces fit together, see [Architecture](/cleanyfin/design/architecture/).
+> Backed by the July 2026 baseline [prior-art-and-oss-competitors](/cleanyfin/research/prior-art-oss/). Cleanyfin is an assembly of proven pieces rather than a from-scratch invention; this page is the parts bin. For active Jellyfin content-filter projects checked on `2026-12-29`, see [Existing Work](/cleanyfin/project/existing-work/); for how Cleanyfin's pieces fit together, see [Architecture](/cleanyfin/design/architecture/).
 
-No single prior project solved crowdsourced, federated, per-viewer content filtering on Jellyfin, yet every individual mechanism already existed in battle-tested form. Cleanyfin follows a borrow-first, simplify-first approach.
+When Cleanyfin began in July 2026, earlier tools covered separate pieces of content filtering rather than a combined Jellyfin workflow; by `2026-12-29`, other Jellyfin content-filtering projects with shared or bundled filter catalogs also existed (see [Existing Work](/cleanyfin/project/existing-work/)). Cleanyfin follows a borrow-first, simplify-first approach.
 
 ## Reference table
 

@@ -7,8 +7,8 @@ sidebar:
 
 *Feasibility spike from the 2026-07-21 research fan-out — source-verified against Jellyfin 10.11. Confidence tags and sources preserved.*
 
-:::caution[November 2026 update: skip buttons are not a filtering guarantee]
-The July matrix below is historical, not a list of supported Cleanyfin clients. Stock Jellyfin Web 10.11.11 played marked frames before issuing a native skip and on seek-back. Swiftfin's [request is now closed](https://github.com/jellyfin/Swiftfin/issues/1525): [1.7.1](https://github.com/jellyfin/Swiftfin/blob/1.7.1/Shared/Objects/MediaPlayerManager/MediaSegment.swift) offers skip targets for intros/outros but excludes `Unknown`, which Cleanyfin originally emitted before switching its default `MediaSegmentType` to `Commercial`. Neither an upstream feature nor a source-code check certifies playback on a device. Kodi and mpv also use different edit-list formats.
+:::caution[Updated 2026-12-29: skip buttons are not a filtering guarantee]
+The July 2026 matrix below is historical, not a list of supported Cleanyfin clients. Stock Jellyfin Web 10.11.11 played marked frames before issuing a native skip and on seek-back. Swiftfin closed [issue #1525](https://github.com/jellyfin/Swiftfin/issues/1525) in November 2026 (`1.7.1` offered skip targets for `.intro` and `.outro` only), and [Swiftfin 1.7.2](https://github.com/jellyfin/Swiftfin/releases/tag/1.7.2) (released `2026-12-15`, [PR #2447](https://github.com/jellyfin/Swiftfin/pull/2447), checked `2026-12-29`) added customizable `MediaSegment` skipping across all six types (`Intro`, `Recap`, `Commercial`, `Preview`, `Outro`, and `Unknown`), while defaulting to `ask` for `.intro` and `.outro` and `off` for other types (`Commercial` included) until configured ([MediaSegmentConfiguration.swift](https://github.com/jellyfin/Swiftfin/blob/1.7.2/Shared/Objects/MediaSegmentConfiguration.swift)). Neither an upstream feature nor a source-code check certifies playback on a device. Kodi and mpv also use different edit-list formats (3-column Kodi/MPlayer `.edl` vs. `# mpv EDL v0`).
 :::
 
 ## July findings

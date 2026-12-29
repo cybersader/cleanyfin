@@ -1,6 +1,6 @@
 ---
 title: The Problem
-description: Why safe, per-profile content filtering on a self-hosted Jellyfin library wasn't solved before Cleanyfin, and the precise legal line Cleanyfin stays behind.
+description: Why safe, per-profile content filtering on a self-hosted Jellyfin library was hard to build, and the precise legal line Cleanyfin stays behind.
 sidebar:
   order: 1
 ---
@@ -13,7 +13,7 @@ People run their own Jellyfin server and want to watch mainstream movies and sho
 
 Two walls stood in the way, and Cleanyfin exists to get past both.
 
-1. **Existing OSS options were fragmented or incomplete.** The only prior Jellyfin-specific content-filter plugin (`jacob-willden/jellyfin-plugin-moviecontentfilter`) stayed in early development with no published releases, no crowdsourced database, no moderation, no federation, and no in-player marking (consuming local `.mcf` files only). Adjacent tools each solved a single slice: SponsorBlock solved crowdsourced timestamps for YouTube ads, `cleanvid` handled local subtitle profanity, and `PlexAutoSkip` served single-instance Plex libraries with no shared database. Nobody shipped the full combination: a moderated crowdsourced database, turnkey mirrors and curators, per-viewer Jellyfin filtering, and frictionless couch marking. That four-way gap is Cleanyfin's opening (see [Existing Work](/cleanyfin/project/existing-work/) and [Prior Art](/cleanyfin/project/prior-art/)).
+1. **Existing OSS options were fragmented when Cleanyfin began (July 2026).** At that time, the only prior Jellyfin-specific content-filter plugin found (`jacob-willden/jellyfin-plugin-moviecontentfilter`) was in early development with no published releases, no crowdsourced database, no moderation, no federation, and no in-player marking (consuming local `.mcf` files only). Adjacent tools each solved a single slice: SponsorBlock solved crowdsourced timestamps for YouTube ads, `cleanvid` handled local subtitle profanity, and `PlexAutoSkip` served single-instance Plex libraries with no shared database. By `2026-12-29`, other open-source Jellyfin content-filtering projects with shared or bundled filter catalogs also existed, including [AngelFin](https://github.com/chiappone/angelfin-plugin), [Editarr](https://github.com/Editarr-EDL/Editarr) (with [jellyfin-edl](https://github.com/Editarr-EDL/jellyfin-edl)), and [gneely74/jellyfin-plugin-contentfilter](https://github.com/gneely74/jellyfin-plugin-contentfilter). See [Existing Work](/cleanyfin/project/existing-work/) and [Prior Art](/cleanyfin/project/prior-art/) for checkable facts on each.
 2. **The legal history scared builders away.** Anyone who looked at this space saw VidAngel hit with a **~$62.4M jury verdict** (later settled for $9.9M after Chapter 11). That verdict chilled open-source work across the whole category, even though the verdict was about *how* VidAngel operated rather than about filtering itself.
 
 ## The legal line — precisely

@@ -7,6 +7,10 @@ sidebar:
 
 *A research deep-dive from the 2026-07-21 cleanyfin research fan-out. Lightly formatted raw findings with confidence levels and sources preserved.*
 
+:::note[Later updates (checked 2026-12-29)]
+This page preserves the July 2026 landscape snapshot. Since then, other open-source Jellyfin content-filtering projects with shared or bundled filter catalogs have been published, including [AngelFin](https://github.com/chiappone/angelfin-plugin), [Editarr](https://github.com/Editarr-EDL/Editarr) with [jellyfin-edl](https://github.com/Editarr-EDL/jellyfin-edl), and [gneely74/jellyfin-plugin-contentfilter](https://github.com/gneely74/jellyfin-plugin-contentfilter). See [Existing Work](/cleanyfin/project/existing-work/) for primary-source summaries checked on `2026-12-29`.
+:::
+
 ## TL;DR
 
 The "one other project that sucks" is almost certainly the Movie Content Filter ecosystem: the original delight-im/MovieContentFilter (an open standard + crowdsourced filter site, ~157 stars, AGPL-3.0, aging PHP monolith) and its Jellyfin port jacob-willden/jellyfin-plugin-moviecontentfilter (~17 stars, GPL-3.0, "very early development," no releases, single dev, no built-in crowdsourcing/moderation). No OSS project today combines a SponsorBlock-grade crowdsourced+moderated+federated segment DB with native Jellyfin Media Segments integration, per-profile enforcement, and in-player marking — that gap is cleanyfin's opening. The pieces to assemble already exist as separate prior art: SponsorBlock (the crowdsourcing/voting/moderation/API architecture to emulate), Jellyfin's native Media Segments API (10.10+, types + skip actions, mute action in progress), intro-skipper's segment-editor (in-player "copy timestamps while you watch" marking UI), TheIntroDB (crowdsourced timestamp DB keyed by TMDB ID inside Jellyfin), and subtitle/speech auto-detection tools (cleanvid, monkeyplug). Legally, the ClearPlay/VidAngel precedent is decisive: distribute ONLY timestamps/edit-decisions, never a copy and never DRM circumvention — the Family Movie Act of 2005 protects that model, and VidAngel lost precisely because it made copies and broke DRM.
