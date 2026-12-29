@@ -68,4 +68,19 @@ public class SceneStatesTests
         // While the file is still being checked nothing is claimed about it.
         Assert.Equal((0, 0), SceneStates.Count([Press("a")], [old], On(old), null));
     }
+
+    [Fact]
+    public void MultipleOldMarksFromOnePressStayToCheckUntilDecided()
+    {
+        // Two marks from one press on a replaced file (e.g. a split scene or a rejected mark plus an accepted mark):
+        // MarkingService.Accept refuses to auto-withdraw when samePress.Length > 1, and scenes-core.js keeps every open
+        // old mark visible to check. SceneStates.Count must agree with both instead of hiding the old open marks.
+        var oldA = Scene("1", MarkingService.Accepted, "a", Before, endMs: 12_000);
+        var oldB = Scene("2", MarkingService.Accepted, "a", Before, endMs: 15_000);
+        var proposed = Scene("3", MarkingService.Proposed, "a", Now, endMs: 12_000);
+        Assert.Equal((3, 0), SceneStates.Count([Press("a")], [oldA, oldB, proposed], On(oldA, oldB), Now));
+
+        var rejectedOld = Scene("2", MarkingService.Rejected, "a", Before, endMs: 15_000);
+        Assert.Equal((2, 0), SceneStates.Count([Press("a")], [oldA, rejectedOld, proposed], On(oldA), Now));
+    }
 }

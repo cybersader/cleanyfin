@@ -33,6 +33,9 @@ internal static class SceneStates
         var decided = marks.SelectMany(m => m.Provenance.From).ToImmutableHashSet();
         int toCheck = captures.Count(c => !decided.Contains(c.Ref)), waiting = 0;
         bool Replaced(Mark m) => bindingRev is not null && m.BindingRev != bindingRev;
+        // Mirror MarkingService.Accept and scenes-core.js: only a single old mark for a press is retired automatically
+        // when re-placed on the new file; when several old marks share a press, each stays to check until decided.
+        bool OnlyOldOne(Mark m) => marks.Count(x => Replaced(x) && x.Provenance.From.Any(m.Provenance.From.Contains)) == 1;
         ImmutableHashSet<string> Pressed(params string[] states) =>
             [.. marks.Where(m => !Replaced(m) && states.Contains(m.State)).SelectMany(m => m.Provenance.From)];
         var redone = Pressed(MarkingService.Proposed);
@@ -41,7 +44,7 @@ internal static class SceneStates
         {
             var replaced = Replaced(mark);
             var open = mark.State is MarkingService.Proposed or MarkingService.Accepted;
-            if (replaced && mark.Provenance.From.Any((open ? redone : standing).Contains))
+            if (replaced && mark.Provenance.From.Any((open ? redone : standing).Contains) && (!open || OnlyOldOne(mark)))
                 continue;
             if (mark.State == MarkingService.Proposed || (mark.State == MarkingService.Accepted && replaced))
                 toCheck++;
