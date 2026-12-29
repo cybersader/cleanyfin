@@ -15,7 +15,7 @@ Cleanyfin focuses on maintainable paths instead of per-remote databases or forke
 | --- | --- | --- | --- | --- | --- |
 | **Android TV / Google TV (Android 9+)** (onn. 4K / 4K Pro, Shield, Chromecast, Sony/TCL/Hisense, Fire TV) | Yes (via Jellyfin Media Segments, for example Wholphin) | **Experimental prototype** (`TvLiveMuteController` in `tv-companion/`) | Yes | **Yes** (`Cleanyfin Quick-Mark` companion APK) | Uses Android TV Accessibility key filtering with a focusable Quick-Mark drawer (plus offline QR code) or silent corner toast; never forks Wholphin |
 | **Desktop & Mobile Web** | Yes (Jellyfin Web Media Segments) | **Yes** (built-in `osd.js` via `/Cleanyfin/marking/items/{itemId}/mutes`) | Yes | **Yes** (built-in Web OSD button, `Shift+M`, `Shift+S`) | Injected in memory by `WebOsdPipeline.cs` with zero disk edits (compatible with `FileTransformation`) |
-| **Apple TV (tvOS), Roku, LG webOS, Samsung Tizen** | Depends on client Media Segments support | No (use `.edl`/`.mcf` on Kodi/mpv where supported) | **Yes** (works with any Jellyfin client) | Via Home Assistant `rest_command` | Platforms restrict background key interception and external audio control over third-party apps |
+| **Apple TV (tvOS), Roku, LG webOS, Samsung Tizen** | Depends on client Media Segments support | No (use `.edl`/`.mcf` on Kodi/MPlayer where supported) | **Yes** (works with any Jellyfin client) | Via Home Assistant `rest_command` | Platforms restrict background key interception and external audio control over third-party apps |
 
 ## Android TV / Google TV Companion (`tv-companion/`)
 
@@ -24,8 +24,8 @@ The companion app (**Cleanyfin Quick-Mark**) in `tv-companion/` gives Android TV
 - **Revocable per-user sign-in:** Authenticates via Jellyfin **Quick Connect** and encrypts the user access token in hardware-backed **Android Keystore (AES-256-GCM)**, bound to your server URL (never an API key, with Android backups disabled).
 - **Minimal background listener:** Uses an Android TV `AccessibilityService` with `canRetrieveWindowContent="false"` (never reads screen content) to catch one unused remote button (such as **Star**, **Free TV / Guide**, or an unused streaming-app button) while protecting essential navigation, playback, power, volume, and controller keys.
 - **Two trigger modes:**
-  - **Show a menu (default):** Pressing your bound remote button opens a quiet side drawer right over video playback where you can stamp a moment, start or end a scene span, pick a quick tag, or scan an offline ISO/IEC 18004 QR code that opens `<serverUrl>/cleanyfin` on your phone with a 3-minute handoff pre-armed.
-  - **Mark instantly:** Single press marks quietly (`mode: "mark"`, showing a discreet 1.5-second upper-right `✓ Marked` pill only after server acknowledgement). Long press (0.7 seconds) marks and arms the 3-minute **Edit on phone** handoff (`mode: "both"`).
+  - **Show a menu (default):** Pressing your bound remote button opens a quiet side drawer right over video playback where you can stamp a moment, start or end a scene span, pick a quick tag, or choose **Open on phone (QR code)** to show an offline ISO/IEC 18004 QR code and arm a 3-minute handoff (`mode: "both"`). Holding the button (0.7 seconds) jumps straight to the QR panel and arms the 3-minute handoff (`mode: "both"`).
+  - **Mark instantly:** Single press marks quietly (`mode: "mark"`, showing a discreet 1.8-second upper-right `✓ Marked` pill only after server acknowledgement). Long press (0.7 seconds) opens the Quick-Mark menu instead.
 - **One-time setup:** Four numbered steps cover the server address, sign-in, the Accessibility permission and the remote button. After that the app opens on a short start screen with launch buttons for **Wholphin** or **Jellyfin**, and the steps stay behind **Settings**.
 - **Phone and computer pages:** The start screen shows a QR code and a typeable address for `/cleanyfin`, `/cleanyfin/review` and `/cleanyfin/profiles`.
 
@@ -52,7 +52,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## Jellyfin Web In-Player OSD & Live Profanity Muting
 
-When **In-player Web OSD marking** is enabled in Cleanyfin plugin settings (on by default), `WebOsdPipeline.cs` injects `osd.js` strictly in memory (zero disk edits, content-hash cache-busted, compatible with `FileTransformation`) to provide both in-player marking and live per-viewer profanity muting:
+When **Enable Jellyfin Web player controls and live profanity muting** is enabled in Cleanyfin plugin settings (on by default), `WebOsdPipeline.cs` injects `osd.js` strictly in memory (zero disk edits, content-hash cache-busted, compatible with `FileTransformation`) to provide both in-player marking and live per-viewer profanity muting:
 
 - **In-player marking:** Click the Cleanyfin control in the video player bar, press **`Shift+M`** to stamp an instant capture at the current playback time, or press **`Shift+S`** to start and close a scene span.
 - **Live per-viewer profanity muting:** While playing an item in Jellyfin Web, `osd.js` fetches the signed-in viewer's resolved mute spans from `GET /Cleanyfin/marking/items/{itemId}/mutes` (respecting the viewer's `/cleanyfin/profiles` rules) and mutes/unmutes the HTML5 `<video>` element right on cue without skipping video or losing plot. Because `mute` segments stay separate from native `skip` segments, profanity is muted cleanly while visual cuts continue using native Media Segments skips.
@@ -64,8 +64,8 @@ When **In-player Web OSD marking** is enabled in Cleanyfin plugin settings (on b
    - Authenticated as a real Jellyfin user (API keys are refused with `403 NotAPerson`).
    - Reads the signed-in user's active playback session from Jellyfin's `ISessionManager`.
    - With `"viewers": "anyone"`, an administrator can mark whatever is playing on the TV named in `deviceName`, whichever account is watching. Without a TV name it refuses `409 DeviceNameRequired`, and for anyone else it refuses `409 AdminRequired` unless their own account is playing (R19).
-   - Refuses `409 AmbiguousSession` if two TVs are playing without a `deviceId`/`deviceName` filter, and refuses `409 StaleSession` if the last playback report is older than 60 seconds.
-   - Projects the timestamp forward from the player's own last progress report plus its age (never when paused). If no report has been recorded yet, it uses Jellyfin's `PositionTicks` as is, because Jellyfin already advances that value every second. It then widens the capture search window (`beforeMs = 5000 + ageMs`, `afterMs = 1500`), and deduplicates accidental double-presses within a 2-second bucket.
+   - Refuses `409 AmbiguousSession` if two TVs are playing without a `deviceId`/`deviceName` filter, and refuses `409 StaleSession` if the last playback report is older than 60 seconds while playing, or 5 minutes while paused.
+   - Projects the timestamp forward from the player's own last progress report plus its age (never when paused). If no report has been recorded yet, it uses Jellyfin's `PositionTicks` as is, because Jellyfin already advances that value every second. It then widens the capture search window (`beforeMs = min(600000, 5000 + ageMs)` while playing, or `5000` while paused; `afterMs = 1500`), and deduplicates accidental double-presses within a 2-second bucket.
    - Rate-limited to 15 requests per minute per user (`429 RateLimited`).
 2. **Per-user 3-minute TV-to-phone handoff (`GET` / `DELETE /Cleanyfin/marking/handoff`):**
    - When `mode` is `"both"` or `"handoff"`, Cleanyfin stores an ephemeral 3-minute intent keyed strictly to that user ID.

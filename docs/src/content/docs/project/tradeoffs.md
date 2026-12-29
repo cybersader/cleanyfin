@@ -13,8 +13,8 @@ Every design call below is a deliberate simplification (principle #3: simplify f
 
 ### 1. Skip vs. mute — native Jellyfin mute is still upstream-gated
 - **Tension:** The signature "mute the profanity, keep the plot" experience ideally uses a native player mute action across every TV, phone, and browser client. Upstream Jellyfin Media Segments still supports only skip actions (feature request #3396 remains open).
-- **Current call (R07):** Emit `skip` spans as native Jellyfin Media Segments (default `Commercial`), deliver **live per-viewer profanity muting** on Jellyfin Web (`osd.js` + `/mutes`) and via the **experimental Google TV prototype** (`TvLiveMuteController` + `/tv-clock`), and offer on-demand `.edl` and `.mcf` exports for Kodi/mpv. Never silently turn `mute` segments into skips.
-- **Residual risk:** Clients outside Jellyfin Web, Kodi/mpv, and compatible Google TV audio setups (such as Apple TV, Roku, or fixed-volume HDMI-CEC passthrough receivers) cannot mute profanity live until upstream Jellyfin ships a native mute action.
+- **Current call (R07):** Emit `skip` spans as native Jellyfin Media Segments (default `Commercial`, released in `v0.2.0`), add **live per-viewer profanity muting** on Jellyfin Web (`osd.js` + `/mutes`) and via the **experimental Google TV prototype** (`TvLiveMuteController` + `/tv-clock`, both merged on `main` and not yet tried end-to-end on a real screen), and offer on-demand `.edl` and `.mcf` exports for Kodi and MPlayer (mpv uses its own `# mpv EDL v0` format, not 3-column Kodi/MPlayer `.edl`). Never silently turn `mute` segments into skips.
+- **Residual risk:** Clients outside Jellyfin Web, Kodi/MPlayer, and compatible Google TV audio setups (such as Apple TV, Roku, or fixed-volume HDMI-CEC passthrough receivers) cannot mute profanity live until upstream Jellyfin ships a native mute action.
 
 ### 2. Granularity vs. usability — 9 sliders vs. VidAngel's ~80 toggles
 - **Tension:** VidAngel's ~80 per-title filters give surgical control but overwhelm setup. Too few axes prevent households from expressing what matters to them.

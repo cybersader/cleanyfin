@@ -1,12 +1,12 @@
 ---
 title: Roadmap
-description: Current delivery status across all phases, what is shipped and CI-verified today, and what remains longer-term.
+description: Current delivery status across all phases, separating what is released in v0.2.0, merged on main, and still untested on a real screen.
 sidebar:
   order: 1
 ---
 
 :::note[Status summary]
-Core implementation and automated CI are complete across Phases 0 through 5 for cooperative Jellyfin filtering, crowdsourcing, curation, mirroring, cross-rip calibration, couch marking, and automated releases. Ongoing household dogfooding validates real-world player behavior, while server-side bypass-resistant enforcement remains on the longer-term track below.
+Core implementation and automated CI are complete across Phases 0 through 5 for cooperative Jellyfin filtering, crowdsourcing, curation, mirroring, cross-rip calibration, couch marking, and automated releases. `v0.2.0` is the latest published release; newer features listed under Active Focus are merged on `main` and have not yet been tried end-to-end on a real screen at home. Server-side bypass-resistant enforcement remains on the longer-term track below.
 :::
 
 **North stars:** metadata-only never media (R01), super-easy self-hosting, simplify first, and build cleanly on upstream Jellyfin without forking players (R02). See [Principles](/cleanyfin/vision/principles/).
@@ -33,19 +33,19 @@ Published the Astro + Starlight site under `docs/` to GitHub Pages with Playwrig
 
 ## Phase 3 — End-to-End Cooperative Filtering & Household Marking (DONE)
 
-Shipped and CI-tested across both Jellyfin `10.11` (.NET 9) and `12.4` (.NET 10):
+Released in `v0.2.0` (with `/cleanyfin/tools` and newer refinements merged on `main`) and CI-tested across both Jellyfin `10.11` (.NET 9) and `12.4` (.NET 10):
 
 - **Go Hub (`server/`):** Single static binary on SQLite WAL with a concurrent read pool, k-anonymity hash-prefix queries (`R08`), moderator approval, verified-voter takedown quorum, rate limits, and health probes.
-- **Jellyfin Plugin (`plugin/` & `delivery/`):** Native `IMediaSegmentProvider` emitting configurable Media Segment types (default `Commercial` for Wholphin and Jellyfin Web), built-in `/cleanyfin` phone capture, `/cleanyfin/review` scene list and trimmer, and `/cleanyfin/tools` editor, and in-player Jellyfin Web OSD (`Shift+M` and `Shift+S`).
+- **Jellyfin Plugin (`plugin/` & `delivery/`):** Native `IMediaSegmentProvider` emitting configurable Media Segment types (default `Commercial` for Wholphin and Jellyfin Web), built-in `/cleanyfin` phone capture, `/cleanyfin/review` scene list and trimmer, `/cleanyfin/tools` editor (split out on `main`), and in-player Jellyfin Web OSD (`Shift+M` and `Shift+S`).
 - **Google TV Companion (`tv-companion/`):** `Cleanyfin Quick-Mark` Android TV APK with Quick Connect sign-in, Android Keystore token encryption, focusable Quick-Mark drawer with offline QR phone handoff, and Silent Instant Mark mode.
 
 ---
 
 ## Phase 4 — Crowdsourcing, Cross-Rip Alignment, Interop & Releases (DONE)
 
-- **In-Review Hub voting & sharing:** Reviewers can inspect Hub segments, upvote or downvote with per-user Ed25519 keys, and publish accepted household marks directly from `/cleanyfin/tools`.
+- **Hub voting & sharing in the plugin:** Reviewers can inspect Hub segments, upvote or downvote with per-user Ed25519 keys, and publish accepted household marks directly from `/cleanyfin/tools` (in `v0.2.0`, this lived on `/cleanyfin/review`).
 - **Local cross-rip auto-calibration (R04):** `SubtitleAlignment.cs` compares local subtitle cue timestamps inside the Jellyfin server to compute millisecond release offsets and submit signed metadata-only calibrations, paired with opt-in k-anonymous calibration fallback during playback lookup.
-- **Portable exports:** Round-trip **MovieContentFilter `.mcf` (1.1.0)** and **Kodi/mpv `.edl`** export from both the Jellyfin Review UI and the Go Hub Web UI.
+- **Portable exports:** Round-trip **MovieContentFilter `.mcf` (1.1.0)** and **Kodi/MPlayer `.edl`** export from both Jellyfin Tools (`/cleanyfin/tools`; `/cleanyfin/review` in `v0.2.0`) and the Go Hub Web UI.
 - **Automated distribution:** Tag-driven GitHub Releases (`release.yml`) publish Jellyfin `10.11` and `12.4` plugin ZIPs, update `https://cybersader.github.io/cleanyfin/manifest.json`, push multi-arch `ghcr.io/cybersader/cleanyfin-api` images, build Linux `hubctl` tarballs, and sign release Android TV APKs.
 
 ---
@@ -63,13 +63,14 @@ Shipped and CI-tested across both Jellyfin `10.11` (.NET 9) and `12.4` (.NET 10)
 
 **Published release (`v0.2.0`):** `v0.2.0` is published on GitHub Releases, GHCR (`ghcr.io/cybersader/cleanyfin-api:0.2.0`), and the Jellyfin Plugin Catalog (`https://cybersader.github.io/cleanyfin/manifest.json`).
 
-**Shipped on `main` since `v0.2.0` (staged for the next release):**
+**Merged on `main` since `v0.2.0` (unreleased; not yet tried end-to-end on a real screen):**
 
-- **Wave A Go Hub hardening (PR #64):** Optional invite-only submissions (`CLEANYFIN_SUBMISSION_POLICY=verified`), batch segment submission (`POST /api/v1/segments/batch`, up to 200 rows per call), release-level moderation (`POST /api/v1/releases/{fingerprint}/status`), permanent DMCA/emergency takedowns (`POST /api/v1/takedowns`), public moderation audit log (`GET /api/v1/moderation/log`), and safe online SQLite WAL backups (`hubctl backup`).
+- **Wave A Go Hub hardening (PR #64):** Optional invite-only submissions (`CLEANYFIN_SUBMISSION_POLICY=verified`), batch segment submission (`POST /api/v1/segments/batch`, up to 200 rows per call), release-level moderation (`POST /api/v1/releases/{fingerprint}/status`), permanent DMCA/emergency takedowns (`POST /api/v1/takedowns`), moderator-only audit log (`GET /api/v1/moderation/log`), and WAL-safe SQLite backups (`hubctl backup`, using `VACUUM INTO`).
 - **Rights-safe CC0 sharing, SDH guardrails, and 15-second audio preview (PR #65 & PR #70):** Explicit CC0-1.0 sharing gate that blocks `external-import` marks from leaving the household, signed batch Hub sharing in chunks of up to 100 with sequential fallback for older Hubs, SDH/homograph subtitle scan guardrails, and the provisional 15-second unstored local review audio preview (`R16`).
 - **Private Movie Catalog & v2 cross-copy alignment (PR #66, PR #67, PR #68, PR #69, PR #71):** Full public catalog endpoint (`GET /api/v1/catalog` with ETag caching and opt-in signed title links), versioned v2 affine and piecewise release calibrations (`calibration_v2`), zero-second-SRT auto-align with exact runtime checks, expanded mirror sync, and live compiled C#-to-Go integration CI (`live-hub-ci.yml`).
 - **Per-viewer profiles & live Web profanity muting (PR #72 & PR #73):** In-plugin per-viewer filter profiles (`/cleanyfin/profiles`, `MediaSegmentsActionFilter` on `GetItemSegments`, optional Jellyfin parental-rating fallback), live per-viewer profanity muting in Jellyfin Web (`osd.js` + `GET /Cleanyfin/marking/items/{itemId}/mutes`), and `R17` deprioritizing routine per-movie unlock requests.
-- **Experimental Google TV live profanity muting prototype (PR #74):** `TvLiveMuteController` in `tv-companion/` paired with the plugin's millisecond `GET /Cleanyfin/marking/tv-clock` endpoint (`TvPlaybackClock`), required target `deviceName` filtering, `Test TV Mute (2s)` diagnostics, and crash-safe audio restoration.
+- **Experimental Google TV live profanity muting prototype (PR #74):** `TvLiveMuteController` in `tv-companion/` paired with the plugin's millisecond `GET /Cleanyfin/marking/tv-clock` endpoint (`TvPlaybackClock`), required target `deviceName` filtering, **Test a 2-second mute** diagnostics, and crash-safe audio restoration.
+- **Profile upgrade safety, shared-TV following, edge finder, and Review/Tools split (PR #76 through PR #84):** Defaulting parental-rating matching off on upgrade (`R18`), letting an admin-signed-in TV follow whoever is watching on that named TV (`R19`), the local and opt-in outside [edge finder](/cleanyfin/design/edge-finder/) (`R20`), splitting the mobile-friendly `/cleanyfin/review` trimmer from `/cleanyfin/tools`, and converted HLS review playback for browsers that cannot open a file directly (such as Safari with Matroska).
 
 **Remaining unfinished work:**
 

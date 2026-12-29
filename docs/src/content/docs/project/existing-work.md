@@ -40,9 +40,9 @@ Each capability existed in isolation (see [Prior Art](/cleanyfin/project/prior-a
 
 ## Honest caveats
 
-- **Native mute gap (R07):** Upstream Jellyfin Media Segments still has no native mute action (feature request [#3396](https://features.jellyfin.org/posts/3396/api-support-for-muting-media-for-content-filtering-plugin-support)). Cleanyfin ships **live per-viewer profanity muting in Jellyfin Web**, an **experimental Google TV muting prototype**, and Kodi/mpv `.edl`/`.mcf` exports to cover muting today while keeping native skips honest.
-- **Cooperative first, enforcement longer term (R13):** Per-viewer profile filtering ships today for cooperative Jellyfin clients; genuine bypass-resistant server-side enforcement remains a separately gated longer-term track on the [Roadmap](/cleanyfin/project/roadmap/).
-- **Pragmatic federation (R03, R09):** Instead of heavy S2S protocols, Cleanyfin ships public dumps, turnkey self-syncing read-only mirrors, multi-mirror failover, and deterministic Ed25519-signed Git curator bundles (`hubctl`).
+- **Native mute gap (R07):** Upstream Jellyfin Media Segments still has no native mute action (feature request [#3396](https://features.jellyfin.org/posts/3396/api-support-for-muting-media-for-content-filtering-plugin-support)). On `main` (unreleased and not yet tried end-to-end on a real screen), Cleanyfin adds **live per-viewer profanity muting in Jellyfin Web** and an **experimental Google TV muting prototype**, alongside Kodi/MPlayer `.edl` and `.mcf` exports (mpv uses its own `# mpv EDL v0` format, not 3-column Kodi/MPlayer `.edl`), while keeping native skips honest.
+- **Cooperative first, enforcement longer term (R13):** Per-viewer profile filtering is merged on `main` for cooperative Jellyfin clients (unreleased and not yet tried on a real screen); genuine bypass-resistant server-side enforcement remains a separately gated longer-term track on the [Roadmap](/cleanyfin/project/roadmap/).
+- **Pragmatic federation (R03, R09):** Instead of heavy S2S protocols, Cleanyfin provides public dumps, turnkey self-syncing read-only mirrors, multi-mirror failover, and deterministic Ed25519-signed Git curator bundles (`hubctl`).
 
 ## Sources
 
