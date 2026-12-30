@@ -72,3 +72,38 @@ test('falling back to the converted stream keeps the current playback position i
   await settle();
   assert.equal(cold.src, '/videos/item1/main.m3u8?DeviceId=d1&PlaySessionId=p1#t=60.000');
 });
+
+test('a converted stream that breaks after it has played is fetched again at the same moment, a few times at most', async () => {
+  let asked = 0;
+  setupGlobals({
+    vendor: 'Apple Computer, Inc.',
+    fetchImpl: async (url) => {
+      if (/PlaybackInfo/.test(url)) asked++;
+      return { status: 200, text: async () => JSON.stringify({ MediaSources: [{ TranscodingUrl: `/videos/item1/main.m3u8?DeviceId=d1&PlaySessionId=p${asked}` }] }), headers: new Headers() };
+    },
+  });
+  const { moviePlayer } = await import(`../../../plugin/Marking/Web/common.js?t=${Date.now()}-b`);
+  const video = makeVideo({ currentTime: 0 });
+  const player = moviePlayer(video);
+  let seen = 0;
+  video.addEventListener('error', () => { seen++; });
+  player.load('item1', 60);
+  await settle();
+  for (let i = 1; i <= 3; i++) {
+    video.dispatchEvent(new Event('loadeddata'));
+    video.currentTime = 100 + i;
+    video.dispatchEvent(new Event('error'));
+    await settle();
+    assert.equal(video.src, `/videos/item1/main.m3u8?DeviceId=d1&PlaySessionId=p${i + 1}#t=${100 + i}.000`);
+  }
+  assert.deepEqual([seen, player.failure], [0, null]);
+  video.dispatchEvent(new Event('loadeddata'));
+  video.dispatchEvent(new Event('error'));
+  assert.deepEqual([seen, player.failure, asked], [1, 'format', 4]);
+
+  // One that never showed a picture is not asked for again.
+  player.load('item1', 60);
+  await settle();
+  video.dispatchEvent(new Event('error'));
+  assert.deepEqual([seen, player.failure, asked], [2, 'format', 5]);
+});
