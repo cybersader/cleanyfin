@@ -81,6 +81,29 @@ public class DurabilityTests
     }
 
     [Theory, MemberData(nameof(Stores))]
+    public void ABackwardClockStepNeverCorruptsTheAuditChain(string kind)
+    {
+        var dir = Scratch();
+        try
+        {
+            var store = Open(kind, dir);
+            Require(new MarkingService(store, Gov, Tax, new FixedClock(Issued.AddSeconds(5)), store).AddCapture(Phone[0]));
+
+            // Host clock steps back 1 second (e.g., NTP adjustment) before the next write.
+            var nextOpen = Open(kind, dir);
+            Require(new MarkingService(nextOpen, Gov, Tax, new FixedClock(Issued.AddSeconds(4)), nextOpen).AddCapture(Phone[1]));
+
+            var reopened = Open(kind, dir);
+            Assert.Equal(2, reopened.Captures().Count);
+            Assert.True(AuditLog.Verify(reopened.AuditLines()).Accepted);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Theory, MemberData(nameof(Stores))]
     public void ADurableCaptureWithoutItsEventIsRefusedOnOpenByName(string kind)
     {
         var dir = Scratch();

@@ -51,9 +51,10 @@ internal static class SegmentRefresh
         PluginConfiguration? config, bool refreshed)
     {
         var categories = CleanyfinSegmentProvider.ParseCategories(config?.SegmentCategories);
-        result["emittedSkipSegments"] = CleanyfinSegmentProvider.NativeSkipCount(snapshot.Annotations, runTimeTicks, categories);
+        var effectiveTicks = CleanyfinSegmentProvider.HouseholdRunTimeTicks(runTimeTicks, snapshot.Binding.DurationMs);
+        result["emittedSkipSegments"] = CleanyfinSegmentProvider.NativeSkipCount(snapshot.Annotations, effectiveTicks, categories);
         result["notNativelySkippable"] = snapshot.Annotations.Count(a => !CleanyfinSegmentProvider.LocalSkipActions.Contains(a.Action));
-        result["emittedMutes"] = CleanyfinSegmentProvider.LiveMuteCount(snapshot.Annotations, runTimeTicks, categories);
+        result["emittedMutes"] = CleanyfinSegmentProvider.LiveMuteCount(snapshot.Annotations, effectiveTicks, categories);
         result["notes"] = snapshot.Annotations.Count(a => string.Equals(a.Action, "mark", StringComparison.OrdinalIgnoreCase));
         result["segmentType"] = CleanyfinSegmentProvider.EffectiveSegmentType(config?.SegmentType).ToString();
         result["segmentsRefreshed"] = refreshed;

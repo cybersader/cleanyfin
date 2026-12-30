@@ -198,6 +198,63 @@ public sealed class HouseholdSegmentTests : IDisposable
         Assert.Equal(2, CleanyfinSegmentProvider.NativeSkipCount(notes, TwoHoursMs * TimeSpan.TicksPerMillisecond, null));
     }
 
+    [Fact]
+    public async Task AnApprovedSceneEndingAtRoundedUpEditionDurationIsEmitted()
+    {
+        // A 23.976 fps film whose ffprobe duration has fractional milliseconds: EditionLayout.DurationMs rounds up to
+        // 6_006_042 ms, while Jellyfin's RunTimeTicks (60_060_417_080) truncates down to 6_006_041 ms.
+        const long durationUs = 6_006_041_708;
+        const long runTimeTicks = durationUs * 10;
+        var layout = new EditionLayout("matroska,webm", 0, durationUs,
+            [new LayoutStream(0, "video", "h264", 1, 1000, 0), new LayoutStream(1, "audio", "aac", 1, 48000, 0)]);
+        Assert.Equal(6_006_042, layout.DurationMs);
+
+        var id = ItemId.ToString("N");
+        var binding = new SourceBinding("home-A", id, id, new string('a', 64), 1_240_000, "review:test:1", "bind:" + id + ":e1",
+            layout.DurationMs, "source-presentation-zero", layout.Clocks());
+        AcceptedAnnotation[] notes =
+        [
+            Note("end-skip", "skip", 5_990_000, layout.DurationMs, "violence"),
+            Note("end-mute", "mute", 6_000_000, layout.DurationMs, "profanity"),
+        ];
+        var snapshot = new AcceptedAnnotationSnapshot("home:snap:end", PlanValidator.ReviewedCoverage, Now.AddMinutes(-5),
+            Now.AddDays(30), binding, notes.ToImmutableArray());
+        var bytes = MarkingDocuments.WriteSnapshot(snapshot);
+        Assert.True(ResolverInputReader.ParseSnapshot(bytes).Accepted);
+
+        Directory.CreateDirectory(Path.GetDirectoryName(SnapshotPath)!);
+        File.WriteAllBytes(SnapshotPath, bytes);
+        new PluginMarkingStore(Record).AppendAudit(Now.AddMinutes(-5), Actor, AuditTypes.SnapshotPublish, "home:snap:end",
+            Convert.ToHexStringLower(SHA256.HashData(bytes)));
+
+        var hub = new RecordingHandler(_ => RecordingHandler.Reply(HttpStatusCode.OK, "{}"));
+        var (library, state) = FakeLibrary.Create();
+        var video = new TestVideo { Id = ItemId, RunTimeTicks = runTimeTicks };
+        state.Items[ItemId] = video;
+        var index = new Jellyfin.Plugin.Cleanyfin.Profiles.CleanyfinSegmentIndex(() => Record, Household());
+        var provider = new CleanyfinSegmentProvider(new FakeHttpClientFactory(hub), library,
+            NullLogger<CleanyfinSegmentProvider>.Instance, () => LocalOnly(), Household(), index);
+
+        var segments = await provider.GetMediaSegments(
+            new MediaSegmentGenerationRequest { ItemId = ItemId, ExistingSegments = [] }, CancellationToken.None);
+
+        var skip = Assert.Single(segments);
+        Assert.Equal(5_990_000 * TimeSpan.TicksPerMillisecond, skip.StartTicks);
+        Assert.Contains(index.GetForItem(ItemId, video, LocalOnly())!,
+            s => s.Action == CleanyfinSegmentProvider.MuteAction && s.StartTicks == 6_000_000 * TimeSpan.TicksPerMillisecond);
+
+        // Fresh segment index without a prior scan (pre-scan fallback) must emit both as well.
+        var freshIndex = new Jellyfin.Plugin.Cleanyfin.Profiles.CleanyfinSegmentIndex(() => Path.Combine(_dir, "empty-index"), Household());
+        var fallback = freshIndex.GetForItem(ItemId, video, LocalOnly());
+        Assert.NotNull(fallback);
+        Assert.Equal(2, fallback!.Count);
+
+        var report = new JsonObject();
+        SegmentRefresh.Describe(report, snapshot, runTimeTicks, LocalOnly(), refreshed: true);
+        Assert.Equal(1, (int)report["emittedSkipSegments"]!);
+        Assert.Equal(1, (int)report["emittedMutes"]!);
+    }
+
     // ---------------- merging with the hub ----------------
 
     [Fact]

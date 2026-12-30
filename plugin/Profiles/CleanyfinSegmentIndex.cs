@@ -256,10 +256,11 @@ public sealed class CleanyfinSegmentIndex
             Action = a.Action,
         }).ToArray();
 
+        var effectiveTicks = CleanyfinSegmentProvider.HouseholdRunTimeTicks(item?.RunTimeTicks, snapshot.Binding.DurationMs);
         var skips = CleanyfinSegmentProvider.AcceptClassified(
             itemId,
             apiAnnotations,
-            item?.RunTimeTicks,
+            effectiveTicks,
             categories,
             type,
             source: "household",
@@ -269,7 +270,7 @@ public sealed class CleanyfinSegmentIndex
         var mutes = CleanyfinSegmentProvider.AcceptClassified(
             itemId,
             apiAnnotations,
-            item?.RunTimeTicks,
+            effectiveTicks,
             categories,
             type,
             source: "household",
