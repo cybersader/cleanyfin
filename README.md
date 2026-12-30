@@ -30,30 +30,19 @@ Skip the scenes your household doesn't want to see, on your own [Jellyfin](https
 
 ## How you use it
 
-<table>
-<tr>
-<td width="62%" valign="top">
-
-**1. Mark a scene while you watch**
+### 1. Mark a scene while you watch
 
 Press <kbd>Shift</kbd>+<kbd>S</kbd> when it starts and again when it ends. You can also mark from your phone, or with a remote button on Google TV.
 
-<img src="assets/demo/mark.webp" width="560" alt="Marking a scene in Jellyfin's web player: a note says the scene is being recorded, then that it was saved for review." />
+<img src="assets/demo/mark.webp" width="720" alt="Marking a scene in Jellyfin's web player: a note says the scene is being recorded, then that it was saved for review." />
 
-</td>
-<td width="38%" valign="top">
-
-**2. Trim it on your phone**
+### 2. Trim it on your phone
 
 Drag the ends, which snap to camera cuts. Preview the skip, then approve it and turn it on.
 
 <img src="assets/demo/trim.webp" width="300" alt="A finger drags both ends of a scene on a phone until they snap to camera cuts, previews the skip and approves it." />
 
-</td>
-</tr>
-</table>
-
-**3. Everyone gets their own filters**
+### 3. Everyone gets their own filters
 
 Choose what each Jellyfin account skips: violence, nudity, language and more. Their player jumps past those scenes, as in the video at the top.
 
