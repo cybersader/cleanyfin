@@ -6,9 +6,13 @@
 
 ### Watch what you *want* to watch.
 
-An open-source, self-hosted **content-filtering layer for [Jellyfin](https://jellyfin.org)** that lets households skip or mute unwanted scenes (profanity, violence, nudity, and more) backed by a **federated, crowdsourced database of tagged segments**.
+Skip the scenes your household doesn't want to see, on your own [Jellyfin](https://jellyfin.org) server.
 
-**Households can share filter metadata while keeping their media on their own Jellyfin servers.**
+<img src="assets/demo/skip.webp" width="900" alt="The same film for two viewers. On the left, the unfiltered profile watches a squirrel swat a butterfly. On the right, the Kids profile jumps past that scene." />
+
+<sub>The same movie for two people in one household. The movie file never changes.</sub>
+
+[Get started](#quick-start) | [Documentation](https://cybersader.github.io/cleanyfin/) | [What's shipped](#whats-shipped) | [Roadmap](https://cybersader.github.io/cleanyfin/project/roadmap/)
 
 [![docs](https://github.com/cybersader/cleanyfin/actions/workflows/deploy-docs.yml/badge.svg)](https://cybersader.github.io/cleanyfin/)
 [![server CI](https://github.com/cybersader/cleanyfin/actions/workflows/server-ci.yml/badge.svg)](https://github.com/cybersader/cleanyfin/actions/workflows/server-ci.yml)
@@ -18,23 +22,52 @@ An open-source, self-hosted **content-filtering layer for [Jellyfin](https://jel
 [![code: AGPL-3.0](https://img.shields.io/badge/code-AGPL--3.0-blue.svg)](LICENSE)
 [![data: CC0-1.0](https://img.shields.io/badge/data-CC0--1.0-lightgrey.svg)](DATA-LICENSE)
 
-[Documentation](https://cybersader.github.io/cleanyfin/) | [How it works](#how-it-works) | [Quick start](#quick-start) | [What's shipped](#whats-shipped) | [Roadmap](https://cybersader.github.io/cleanyfin/project/roadmap/) | [Contributing](#contributing)
-
 </div>
 
 ---
 
-> Install [v0.2.0](https://github.com/cybersader/cleanyfin/releases/tag/v0.2.0) for the released plugin and TV app. Per-viewer profiles and live muting require newer builds from `main`. See [what's shipped](#whats-shipped) and the [latest CI runs](https://github.com/cybersader/cleanyfin/actions).
+> **This is early.** The demos show the current `main` branch on a test server. The released [v0.2.0](https://github.com/cybersader/cleanyfin/releases/tag/v0.2.0) doesn't have the per-person profiles or the camera-cut snapping yet. Skipping on a real TV hasn't been properly tested, so don't rely on it for kids yet.
 
-## Why
+## How you use it
 
-Watching movies and shows on your own Jellyfin server should not require taking whatever happens to be in them. Cleanyfin lets households mark, review, and skip objectionable scenes on copies they already own, using an open, self-hosted dataset that anyone can mirror or curate.
+<table>
+<tr>
+<td width="62%" valign="top">
 
-The filtering data is **crowdsourced and federated**: people mark timestamps while watching, reviewers refine exact spans and vote on community marks, households can subscribe to trusted **curators**, and anyone can run a read-only **mirror** or publish Ed25519-signed curator bundles in Git.
+**1. Mark a scene while you watch**
+
+Press <kbd>Shift</kbd>+<kbd>S</kbd> when it starts and again when it ends. You can also mark from your phone, or with a remote button on Google TV.
+
+<img src="assets/demo/mark.webp" width="560" alt="Marking a scene in Jellyfin's web player: a note says the scene is being recorded, then that it was saved for review." />
+
+</td>
+<td width="38%" valign="top">
+
+**2. Trim it on your phone**
+
+Drag the ends, which snap to camera cuts. Preview the skip, then approve it and turn it on.
+
+<img src="assets/demo/trim.webp" width="300" alt="A finger drags both ends of a scene on a phone until they snap to camera cuts, previews the skip and approves it." />
+
+</td>
+</tr>
+</table>
+
+**3. Everyone gets their own filters**
+
+Choose what each Jellyfin account skips: violence, nudity, language and more. Their player jumps past those scenes, as in the video at the top.
+
+## Good to know
+
+- **Your movies aren't edited.** Cleanyfin stores times and categories. The player does the skipping.
+- **Your player has to support it.** Skipping uses Jellyfin's Media Segments, which some apps ignore. A determined viewer can also get around it, so use Jellyfin's library permissions for anything a child must not reach.
+- **Sharing is optional.** Households can share marks through a server called a Hub, which anyone can run. If you connect one, its marks can apply without your review. Leave the Hub address empty to use only your own.
+- **Marks belong to one exact file.** Another copy of the same movie may need its times shifted first.
+- **Most of the code is written with AI help.** The author sets the design and the rules.
 
 ## What stays local
 
-Cleanyfin applies filters during playback. It never creates a fixed edited copy, bypasses DRM, or sends audio, video, images or subtitle text to a Hub (R01). On `main`, an authorized household reviewer can listen to a local WAV preview of up to 15 seconds decoded in memory without saving a file (R16), and the local edge finder decodes a short stretch of video in memory to find camera cuts (R20). Analysis stays inside the household by default; sending up to 24 small scene stills to an outside OpenAI-compatible picture model requires an administrator to configure that model and change the outside rule from **Never** (default) to **Ask each time** or **Always** (R20). See the [decisions](docs/src/content/docs/project/decisions.md) and [legal background](https://cybersader.github.io/cleanyfin/research/legal/).
+Cleanyfin applies filters during playback. It never creates a fixed edited copy, bypasses DRM, or sends audio, video, images or subtitle text to a Hub (R01). On `main`, an authorized household reviewer can listen to a local WAV preview of up to 15 seconds decoded in memory without saving a file (R16), the review page shows small stills of the movie that are never saved (R16), and the local edge finder decodes a short stretch of video in memory to find camera cuts (R20). Analysis stays inside the household by default; sending up to 24 small scene stills to an outside OpenAI-compatible picture model requires an administrator to configure that model and change the outside rule from **Never** (default) to **Ask each time** or **Always** (R20). See the [decisions](docs/src/content/docs/project/decisions.md) and [legal background](https://cybersader.github.io/cleanyfin/research/legal/).
 
 ## How it works
 
@@ -128,6 +161,10 @@ Cleanyfin builds on [SponsorBlock](https://github.com/ajayyy/SponsorBlockServer)
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the four-stack development setup (Go, C#/.NET, Web/Docs, and Kotlin/Android TV) and local CI checks. All community segment contributions must be eligible for dedication under CC0-1.0.
+
+## Demo footage
+
+The demos use *Big Buck Bunny*, (c) copyright 2008, [Blender Foundation](https://www.bigbuckbunny.org), under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). See [assets/demo](assets/demo/README.md).
 
 ## Licensing
 
