@@ -147,6 +147,64 @@ public sealed class AudioPreviewTests
     }
 
     [Fact]
+    public async Task StillIsRefusedWithoutTheRightToMarkAndNeverKept()
+    {
+        var method = typeof(MarkingController).GetMethod(nameof(MarkingController.Still))!;
+        Assert.Empty(method.GetCustomAttributes(typeof(AllowAnonymousAttribute), false));
+
+        MarkingController Make(Microsoft.AspNetCore.Http.HttpContext http, string role, Video? video, byte[]? jpeg) => new(FakeAuth.Person(Results.NewUser(role)))
+        {
+            ControllerContext = new ControllerContext { HttpContext = http },
+            AudioPreviewAccessOverride = (_, u) => (video, Gov(u, role)),
+            StillProviderOverride = (_, atMs, _) => Task.FromResult(atMs == 5_000 ? jpeg : null),
+        };
+        async Task<(int Status, string Body)> Ask(string role, long? atMs, Video? video, byte[]? jpeg = null)
+        {
+            var c = Make(Results.NewContext(), role, video, jpeg);
+            var r = await Results.Run(await c.Still(ItemId, atMs), c.HttpContext);
+            return (r.Status, r.Body);
+        }
+
+        var apiKey = new MarkingController(FakeAuth.ApiKey()) { ControllerContext = new ControllerContext { HttpContext = Results.NewContext() } };
+        Assert.Equal(403, (await Results.Run(await apiKey.Still(ItemId, 5_000), apiKey.HttpContext)).Status);
+        Assert.Equal(403, (await Ask(Roles.Viewer, 5_000, SampleVideo())).Status);
+        foreach (var at in new long?[] { null, -1, 600_000 })
+            Assert.Equal(400, (await Ask(Roles.Marker, at, SampleVideo())).Status);
+        Assert.Equal(404, (await Ask(Roles.Marker, 5_000, null)).Status);
+        Assert.Equal(404, (await Ask(Roles.Marker, 5_000, SampleVideo(path: ""))).Status);
+        Assert.Equal(502, (await Ask(Roles.Marker, 5_000, SampleVideo())).Status);
+
+        var ok = Make(Results.NewContext(), Roles.Marker, SampleVideo(), [0xFF, 0xD8, 0xFF, 0xD9]);
+        var res = await Results.Run(await ok.Still(ItemId, 5_000), ok.HttpContext);
+        Assert.Equal(200, res.Status);
+        Assert.Equal("image/jpeg", res.ContentType);
+        Assert.Equal("no-store", res.Headers.CacheControl.ToString());
+        Assert.Equal("nosniff", res.Headers["X-Content-Type-Options"].ToString());
+    }
+
+    [Fact]
+    public void PreviewStillSeeksOnceReadsOnlyFilesAndWritesToAPipe()
+    {
+        var args = FfmpegEdgeFinderMedia.BuildPreviewStillArguments("/media/film.mkv", 20_500).ToList();
+        Assert.Equal("20.5", args[args.IndexOf("-ss") + 1]);
+        Assert.True(args.IndexOf("-ss") < args.IndexOf("-i"));
+        Assert.Equal(args.IndexOf("-ss"), args.LastIndexOf("-ss"));
+        Assert.Equal("file", args[args.IndexOf("-protocol_whitelist") + 1]);
+        Assert.Equal("file:/media/film.mkv", args[args.IndexOf("-i") + 1]);
+        Assert.Equal("pipe:1", args[^1]);
+    }
+
+    [Fact]
+    public void FfmpegUsesNoMoreThreadsThanTheServerMayUse()
+    {
+        Assert.Equal((1, 1), (FfmpegEdgeFinderMedia.CutThreads(1), FfmpegEdgeFinderMedia.StillThreads(1)));
+        Assert.Equal((1, 2), (FfmpegEdgeFinderMedia.CutThreads(2), FfmpegEdgeFinderMedia.StillThreads(2)));
+        Assert.Equal((4, 8), (FfmpegEdgeFinderMedia.CutThreads(8), FfmpegEdgeFinderMedia.StillThreads(8)));
+        foreach (var args in new[] { FfmpegEdgeFinderMedia.BuildCutDetectArguments("/media/film.mkv", 60_000, 90_000), FfmpegEdgeFinderMedia.BuildPreviewStillArguments("/media/film.mkv", 60_000) })
+            Assert.InRange(args.ToList().IndexOf("-threads"), 0, args.ToList().IndexOf("-i"));
+    }
+
+    [Fact]
     public void BuildsHybridFastAndAccurateSeekArgumentsAndPatchesWavHeaders()
     {
         var deep = MarkingController.BuildAudioPreviewArguments("/media/film.mkv", 20_500, 25_000);

@@ -45,7 +45,7 @@ Stage 6  Native mute & hardening (ONGOING)       real-screen dogfooding, upstrea
 
 | Non-goal | Why |
 |---|---|
-| **Hosting, caching, transcoding, or exporting media** | The legal keystone (R01). Metadata only over every network, and never a fixed edited copy of any film. *(The provisional R16 local review audio preview stays strictly inside the household server, unstored, and capped at 15 seconds while under evaluation.)* *(The one approved exception for pictures is the opt-in edge finder under [R20](/cleanyfin/project/decisions/), which is set to **Never** by default.)* |
+| **Hosting, caching, transcoding, or exporting media** | The legal keystone (R01). Metadata only over every network, and never a fixed edited copy of any film. *(The provisional R16 local review audio preview stays strictly inside the household server, unstored, and capped at 15 seconds while under evaluation.)* *(The approved exceptions for pictures are the opt-in edge finder under [R20](/cleanyfin/project/decisions/), which is set to **Never** by default, and the unstored local stills the review pages show while a video loads under [R16](/cleanyfin/project/decisions/).)* |
 | **DRM circumvention** (rip-your-disc helpers or decrypting streams) | DMCA §1201 carries strict liability independent of infringement. Cleanyfin never touches a technological protection measure (R01). |
 | **Hyperscalers or Kubernetes** | Self-hosting is the mission. Single-node resilience via `restart: unless-stopped`, `/healthz`, and `hubctl backup` or Litestream keeps setup accessible. |
 | **Forced accounts** | Contribution safety comes from local Ed25519 signing keys, moderator approval, verified-voter takedown quorum, and curator locks rather than an email/password wall (R08). |

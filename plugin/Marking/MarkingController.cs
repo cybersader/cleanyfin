@@ -56,6 +56,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     internal const long MaxAudioPreviewMs = 15_000;
     private const int MaxAudioPreviewBytes = 2 * 1024 * 1024;
     private static readonly SemaphoreSlim AudioPreviewSlots = new(2);
+    private static readonly SemaphoreSlim StillSlots = new(2);
 
     internal sealed record ProfileUserInfo(Guid UserId, string Name, bool IsAdmin, int? MaxParentalRatingScore);
 
@@ -64,6 +65,7 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
     internal Func<string>? NonceOverride { get; init; }
     internal Func<string, long, long, CancellationToken, Task<Stream?>>? AudioPreviewProviderOverride { get; init; }
     internal Func<string, Guid, (Video? Video, Governance Governance)>? AudioPreviewAccessOverride { get; init; }
+    internal Func<string, long, CancellationToken, Task<byte[]?>>? StillProviderOverride { get; init; }
     internal Func<Guid, (bool IsAdmin, IReadOnlyList<ProfileUserInfo> Users)>? ProfileAccessOverride { get; init; }
     internal Action<DateTimeOffset, string, string, string, string>? ProfileAuditOverride { get; init; }
     internal Func<Guid, Guid, (Video? Video, int? MaxParentalRatingScore)>? MuteAccessOverride { get; init; }
@@ -1685,6 +1687,74 @@ public sealed class MarkingController(IAuthorizationContext auth, ILibraryManage
             Response.Headers.CacheControl = "no-store";
             Response.Headers["X-Content-Type-Options"] = "nosniff";
             return File(audioStream, "audio/wav");
+        });
+
+    /// <summary>
+    /// One small picture of a moment, for the review pages to show while their video is still loading (R16). Made on the
+    /// spot for someone who may mark, never written to disk and not kept by the browser.
+    /// </summary>
+    [HttpGet("items/{itemId}/still")]
+    public Task<IActionResult> Still(string itemId, [FromQuery] long? atMs = null) =>
+        ActAsync([], async (h, user, _) =>
+        {
+            Video? video;
+            bool mayMark;
+            if (AudioPreviewAccessOverride is { } resolve)
+            {
+                var (v, gov) = resolve(itemId, user);
+                video = v;
+                mayMark = gov.MayMark(HouseholdMarking.UserRef(user));
+            }
+            else
+            {
+                video = h.Visible(itemId, user);
+                mayMark = h.Use(user, s => s.Governance.MayMark(s.Actor));
+            }
+
+            if (!mayMark)
+                return Refuse(MarkingRefusal.NotPermitted);
+            if (atMs is null or < 0)
+                return Refuse("InvalidSpan", 400);
+            if (video is null || string.IsNullOrWhiteSpace(video.Path))
+                return Refuse("UnknownItem", 404);
+            if (video.RunTimeTicks is > 0 && atMs.Value >= video.RunTimeTicks.Value / TimeSpan.TicksPerMillisecond)
+                return Refuse("InvalidSpan", 400);
+
+            byte[]? jpeg;
+            if (StillProviderOverride is { } provider)
+            {
+                jpeg = await provider(video.Path, atMs.Value, HttpContext.RequestAborted).ConfigureAwait(false);
+            }
+            else
+            {
+                if (!Path.IsPathFullyQualified(video.Path) || video.Path.Any(char.IsControl) || !System.IO.File.Exists(video.Path))
+                    return Refuse("UnknownItem", 404);
+                var encoder = mediaEncoder ?? HttpContext.RequestServices?.GetService(typeof(IMediaEncoder)) as IMediaEncoder;
+                var ffmpegPath = encoder?.EncoderPath?.Trim();
+                if (!FfmpegEdgeFinderMedia.IsValidFfmpegPath(ffmpegPath))
+                    return Refuse("StillUnavailable", 503);
+                if (!await StillSlots.WaitAsync(TimeSpan.FromSeconds(5), HttpContext.RequestAborted).ConfigureAwait(false))
+                    return Refuse("StillUnavailable", 503);
+                try
+                {
+                    jpeg = await FfmpegEdgeFinderMedia.ExtractPreviewStillAsync(ffmpegPath!, video.Path, atMs.Value, HttpContext.RequestAborted).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested)
+                {
+                    // Dragging on gives up on the last still all the time. That is not an error for Jellyfin's log.
+                    return new EmptyResult();
+                }
+                finally
+                {
+                    StillSlots.Release();
+                }
+            }
+            if (jpeg is null)
+                return Refuse("StillFailed", 502);
+
+            Response.Headers.CacheControl = "no-store";
+            Response.Headers["X-Content-Type-Options"] = "nosniff";
+            return File(jpeg, "image/jpeg");
         });
 
     internal static IReadOnlyList<string> BuildAudioPreviewArguments(string path, long startMs, long endMs)
