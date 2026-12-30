@@ -256,6 +256,8 @@ test('an end never crosses the other or leaves the movie', () => {
   assert.deepEqual(moveEnd('start', -5, sel), { startMs: 0, endMs: 12_000 });
   assert.deepEqual(moveEnd('end', 0, sel), { startMs: 10_000, endMs: 10_100 });
   assert.deepEqual(moveEnd('end', 99_000, sel, 60_000), { startMs: 10_000, endMs: 60_000 });
+  // A short (<100 ms) mark at the start of the movie (e.g. a 2-frame flash from Tools) must never produce a negative startMs.
+  assert.deepEqual(moveEnd('start', 0, { startMs: 0, endMs: 80 }, 60_000), { startMs: 0, endMs: 80 });
 });
 
 test('handles snap to a cut within 10 px and pull free beyond it', () => {

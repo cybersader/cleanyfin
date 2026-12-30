@@ -297,7 +297,7 @@ export function reachable(view, startMs, endMs) {
 /** Moves one end, keeping it inside the movie and on its own side of the other end. */
 export function moveEnd(which, ms, { startMs, endMs }, durationMs = null) {
   return which === 'start'
-    ? { startMs: Math.round(clamp(ms, 0, endMs - MIN_SELECTION_MS)), endMs }
+    ? { startMs: Math.round(clamp(ms, 0, Math.max(0, endMs - MIN_SELECTION_MS))), endMs }
     : { startMs, endMs: Math.round(clamp(ms, startMs + MIN_SELECTION_MS, length(durationMs))) };
 }
 

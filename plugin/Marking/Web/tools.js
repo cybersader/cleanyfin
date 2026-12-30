@@ -749,8 +749,8 @@ function setOut() {
   if ($('setOut').disabled) return;
   if (!frameNav()) { const now = currentMs(); if (now != null) { state.outMs = now; render(); } return; }
   if (state.frame == null) return;
-  // The end is exclusive: the start of the frame after the last affected one.
-  state.outMs = Math.ceil(frameStart(state.frame + 1));
+  // The end is exclusive: the start of the frame after the last affected one, clamped to the edition duration.
+  state.outMs = clampMs(Math.ceil(frameStart(state.frame + 1)));
   render();
 }
 
