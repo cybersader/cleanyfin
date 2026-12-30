@@ -8,9 +8,9 @@ enum class PhonePage(val label: String, val path: String, val description: Strin
         "Tap a button on your phone when something should be skipped or muted.",
     ),
     REVIEW(
-        "Review and publish",
+        "Check and turn on scenes",
         "/cleanyfin/review",
-        "Fix the timing of your marks, scan subtitles for words, and publish them so they take effect.",
+        "Set the start and end of each scene you marked, then turn the scenes on. Nothing is skipped before that.",
     ),
     PROFILES(
         "Family filters",

@@ -552,7 +552,7 @@ class QuickMarkAccessibilityService : AccessibilityService() {
         val tv = store.targetDeviceName
         val person = store.userName
         return when {
-            store.followAnyViewer && tv.isNotBlank() -> "Nothing is playing on \"$tv\". If that isn't this TV, pick its name in Cleanyfin Settings."
+            store.followAnyViewer && tv.isNotBlank() -> "Nothing is playing on \"$tv\". If this TV has another name, choose it in the Cleanyfin app."
             person.isNotBlank() && tv.isNotBlank() -> "$person isn't playing anything on $tv"
             person.isNotBlank() -> "$person isn't playing anything"
             else -> fallback

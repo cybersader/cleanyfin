@@ -150,9 +150,9 @@ class JellyfinClient(
         internal fun friendlyRefusalMessage(code: String): String = when (code) {
             "NoActiveSession" -> "No active TV playback"
             "AdminRequired" -> "Sign in as an administrator to follow everyone"
-            "DeviceNameRequired" -> "Choose this TV's name in Settings first"
-            "AmbiguousSession" -> "Two TVs playing: choose this TV's name in Settings"
-            "StaleSession" -> "Playback clock stale, try again"
+            "DeviceNameRequired" -> "Open the Cleanyfin app on this TV and choose the TV's name first"
+            "AmbiguousSession" -> "Two players are running. Choose this TV's name in the Cleanyfin app"
+            "StaleSession" -> "Jellyfin hasn't reported the movie's position yet. Try again in a few seconds"
             "FilteredItemNotSupported" -> "Filtered edition cannot be marked"
             "NotPermitted", "UnknownMember", "SecondReviewerRequired" -> "Not allowed to mark in this household"
             else -> "Could not mark ($code)"
@@ -290,6 +290,23 @@ class JellyfinClient(
         internal fun ownTvName(names: List<TvName>, androidName: String?): String? {
             val own = androidName?.trim().orEmpty()
             return if (own.isEmpty()) null else names.firstOrNull { it.name.trim().equals(own, ignoreCase = true) }?.name
+        }
+
+        /** Jellyfin answers 404 for a plugin that isn't installed or is switched off. */
+        internal fun parsePluginStatus(statusCode: Int, body: String): PluginStatus {
+            val json = try {
+                JSONObject(body)
+            } catch (_: Exception) {
+                null
+            }
+            return when {
+                statusCode == 401 || (statusCode == 403 && json?.optString("refusal") == "NotAPerson") -> PluginStatus.SIGN_IN_EXPIRED
+                statusCode == 404 -> PluginStatus.NOT_FOUND
+                statusCode == 403 -> PluginStatus.ON_BUT_MAY_NOT_MARK
+                statusCode !in 200..299 || json == null || !json.has("mayMark") -> PluginStatus.ERROR
+                json.optBoolean("mayMark", false) -> PluginStatus.ON
+                else -> PluginStatus.ON_BUT_MAY_NOT_MARK
+            }
         }
 
         internal fun parseTvNames(sessionsJson: String): List<TvName> {
@@ -534,6 +551,8 @@ class JellyfinClient(
         data class TransientError(val message: String) : ItemMutesOutcome()
     }
 
+    enum class PluginStatus { ON, ON_BUT_MAY_NOT_MARK, NOT_FOUND, SIGN_IN_EXPIRED, UNREACHABLE, ERROR }
+
     sealed class MarkingIdentityOutcome {
         data class Ok(val identity: MarkingIdentity) : MarkingIdentityOutcome()
         data object AuthExpired : MarkingIdentityOutcome()
@@ -734,6 +753,16 @@ class JellyfinClient(
         return MarkingIdentityOutcome.Ok(MarkingIdentity(serverRef, actor, userId, mayMark, isAdmin))
     }
 
+    /** Whether the Cleanyfin plugin answers on this Jellyfin server, for the status at the top of Settings. */
+    fun fetchPluginStatus(serverUrl: String, token: String, clientDeviceName: String, clientDeviceId: String): PluginStatus {
+        val resp = try {
+            request("GET", "$serverUrl/Cleanyfin/marking/me", clientDeviceName, clientDeviceId, token = token, jsonBody = null)
+        } catch (_: Exception) {
+            return PluginStatus.UNREACHABLE
+        }
+        return parsePluginStatus(resp.code, resp.body)
+    }
+
     fun fetchActivePlayback(
         serverUrl: String,
         token: String,
@@ -776,9 +805,9 @@ class JellyfinClient(
         }
         return when (resp.code) {
             in 200..299 -> TvNamesOutcome.Ok(parseTvNames(resp.body))
-            401 -> TvNamesOutcome.Failed("Your sign-in expired. Sign in again in step 2.")
-            403 -> TvNamesOutcome.Failed("This account can't list TVs. Sign in as an administrator, or type the name.")
-            else -> TvNamesOutcome.Failed("Jellyfin couldn't list TVs (error ${resp.code}).")
+            401 -> TvNamesOutcome.Failed("Your Jellyfin sign-in has expired. Sign in again under \"2. Sign in\".")
+            403 -> TvNamesOutcome.Failed("This Jellyfin account isn't allowed to see the list of players. Sign in as a Jellyfin administrator, or type the TV's name.")
+            else -> TvNamesOutcome.Failed("Jellyfin couldn't list its players (error ${resp.code}).")
         }
     }
 
@@ -792,7 +821,7 @@ class JellyfinClient(
     ): TvClockOutcome {
         val trimmed = targetDeviceName.trim()
         if (trimmed.isEmpty()) {
-            return TvClockOutcome.Refused("DeviceNameRequired", "Choose this TV's name in Settings first")
+            return TvClockOutcome.Refused("DeviceNameRequired", "Open the Cleanyfin app on this TV and choose the TV's name first")
         }
         val encoded = URLEncoder.encode(trimmed, StandardCharsets.UTF_8.name())
         val resp = try {
