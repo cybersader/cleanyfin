@@ -219,4 +219,38 @@ public sealed class QuickCaptureTests
         Assert.Equal(429, limited.Status);
         Assert.Contains("RateLimited", limited.Body);
     }
+
+    [Fact]
+    public void PausedLeftoverOnSameDeviceDoesNotHideActiveChildPlayback()
+    {
+        // Jellyfin 12+ keys sessions by (appName, deviceId, userId), so pausing and switching accounts on the same TV
+        // leaves the previous viewer's paused session alive on the same DeviceId for up to 5 minutes.
+        var parentPaused = Session(Alice, "sess-parent", "dev-tv", "Living Room TV", 2_400_000, paused: true,
+            checkIn: Now.AddSeconds(-30), itemId: "11111111111111111111111111111111");
+        var childPlaying = Session(Bob, "sess-child", "dev-tv", "Living Room TV", 10_000, paused: false,
+            checkIn: Now.AddSeconds(-1), itemId: "22222222222222222222222222222222");
+
+        var plan = QuickCapture.SelectAndBuild([parentPaused, childPlaying], Alice, "jf:user:alice", "srv:1",
+            new QuickCaptureRequest(null, "Living Room TV", null, "mark", AnyViewer: true), Now, () => true);
+
+        Assert.Null(plan.Refusal);
+        Assert.Equal("sess-child", plan.Session!.SessionId);
+        Assert.Equal(Bob, plan.Session.UserId);
+
+        // Two non-admin viewers on the same TV: paused leftover must not cause AmbiguousSession against active playback.
+        var carol = Guid.Parse("33333333-3333-4333-8333-333333333333");
+        var kid1Paused = parentPaused with { UserId = Bob, SessionId = "sess-kid1" };
+        var kid2Playing = childPlaying with { UserId = carol, SessionId = "sess-kid2" };
+        var kidPlan = QuickCapture.SelectAndBuild([kid1Paused, kid2Playing], Alice, "jf:user:alice", "srv:1",
+            new QuickCaptureRequest(null, "Living Room TV", null, "mark", AnyViewer: true), Now, () => true);
+        Assert.Null(kidPlan.Refusal);
+        Assert.Equal("sess-kid2", kidPlan.Session!.SessionId);
+
+        // Across two different TVs sharing a name (different DeviceIds), keep the caller-wins tie-breaker.
+        var otherTvPlaying = childPlaying with { DeviceId = "dev-tv-2" };
+        var twoTvs = QuickCapture.SelectAndBuild([parentPaused, otherTvPlaying], Alice, "jf:user:alice", "srv:1",
+            new QuickCaptureRequest(null, "Living Room TV", null, "mark", AnyViewer: true), Now, () => true);
+        Assert.Null(twoTvs.Refusal);
+        Assert.Equal("sess-parent", twoTvs.Session!.SessionId);
+    }
 }

@@ -367,8 +367,12 @@ class TvLiveMuteController(
                 stopLocked(shutdownExecutors = false)
                 return
             }
-            val decision = engine.evaluateTick(SystemClock.elapsedRealtime(), isStreamMutedSafe())
+            val mutedNow = isStreamMutedSafe()
+            val decision = engine.evaluateTick(SystemClock.elapsedRealtime(), mutedNow)
             applyDecisionLocked(decision)
+            if (!engine.autoMuted && !testMuteInProgress && store.cleanyfinOwnsMute && !mutedNow) {
+                store.cleanyfinOwnsMute = false
+            }
             if (unsupportedOutput) {
                 updateTickScheduleLocked()
             }
@@ -652,8 +656,12 @@ class TvLiveMuteController(
 
             applyDecisionLocked(engine.updatePlayback(nextAnchor, spans))
             if (!paused && spans.isNotEmpty() && !testMuteInProgress && !unsupportedOutput) {
-                val decision = engine.evaluateTick(SystemClock.elapsedRealtime(), isStreamMutedSafe())
+                val mutedNow = isStreamMutedSafe()
+                val decision = engine.evaluateTick(SystemClock.elapsedRealtime(), mutedNow)
                 applyDecisionLocked(decision)
+                if (!engine.autoMuted && store.cleanyfinOwnsMute && !mutedNow) {
+                    store.cleanyfinOwnsMute = false
+                }
             }
             updateTickScheduleLocked()
             if (!unsupportedOutput) {
@@ -685,7 +693,7 @@ class TvLiveMuteController(
                 lastHealthyPollElapsedMs > 0L &&
                 (now - lastHealthyPollElapsedMs) < MAX_TRANSIENT_ANCHOR_AGE_MS
             if (!keepAnchor) {
-                applyDecisionLocked(engine.releaseAutoMute())
+                applyDecisionLocked(engine.reset())
                 updateTickScheduleLocked()
                 LiveMuteBridge.liveStatus = "Server unreachable, retrying"
             }

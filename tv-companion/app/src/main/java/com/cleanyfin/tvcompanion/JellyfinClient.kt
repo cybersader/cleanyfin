@@ -200,6 +200,18 @@ class JellyfinClient(
                         if (matches.size > 1) {
                             val live = matches.filterTo(ArrayList()) { isLive(it, serverNowMs) }
                             if (live.isNotEmpty()) matches = live
+                            if (matches.size > 1) {
+                                val playingDevices = matches
+                                    .filter { it.optJSONObject("PlayState")?.optBoolean("IsPaused", false) != true }
+                                    .mapNotNull { it.text("DeviceId").lowercase(Locale.US).ifEmpty { null } }
+                                    .toSet()
+                                if (playingDevices.isNotEmpty()) {
+                                    matches = matches.filterTo(ArrayList()) {
+                                        it.optJSONObject("PlayState")?.optBoolean("IsPaused", false) != true ||
+                                            it.text("DeviceId").lowercase(Locale.US) !in playingDevices
+                                    }
+                                }
+                            }
                             val mine = matches.filterTo(ArrayList()) { userIdOf(it) == normUser }
                             if (matches.size > 1 && mine.size == 1) matches = mine
                         }
