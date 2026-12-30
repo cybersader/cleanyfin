@@ -35,6 +35,13 @@ internal sealed partial class FfmpegEdgeFinderMedia : IEdgeFinderMedia
 {
     internal const int MaxStillSidePx = 512;
     internal const int MaxStillBytes = 512 * 1024;
+    internal const int MaxPreviewStillWidthPx = 960;
+
+    // FFmpeg starts a thread for every processor of the machine, even where a container may use only two of eight. The
+    // threads then hold each other up: a cut search took twice as long that way, and stills made meanwhile three times.
+    // .NET knows the container's limit. The cut search leaves half of it to the person who is dragging.
+    internal static int StillThreads(int processors) => Math.Clamp(processors, 1, 16);
+    internal static int CutThreads(int processors) => Math.Clamp(processors / 2, 1, 16);
     internal const int CutDetectScalePx = 320;
     internal const long SeekLeadMs = 5_000;
     internal static readonly TimeSpan CutDetectTimeout = TimeSpan.FromSeconds(150); // a busy PC decoded 1080p film at about 3x real time
@@ -81,6 +88,8 @@ internal sealed partial class FfmpegEdgeFinderMedia : IEdgeFinderMedia
             "-copyts",
             // Files such as TV recordings don't start at 0. The player and the stills count from the first frame.
             "-start_at_zero",
+            "-threads", CutThreads(Environment.ProcessorCount).ToString(CultureInfo.InvariantCulture),
+            "-filter_threads", CutThreads(Environment.ProcessorCount).ToString(CultureInfo.InvariantCulture),
         };
         if (preSeekMs > 0)
         {
@@ -154,6 +163,33 @@ internal sealed partial class FfmpegEdgeFinderMedia : IEdgeFinderMedia
         args.Add("pipe:1");
         return args;
     }
+
+    /// <summary>
+    /// FFmpeg arguments for the picture the review page shows while its video is still loading. It seeks once, straight
+    /// to the moment, because a person is waiting; <paramref name="atMs"/> counts like the browser's player, from the
+    /// first frame. The size allows for pixels that are not square, as on DVDs.
+    /// </summary>
+    internal static IReadOnlyList<string> BuildPreviewStillArguments(string mediaPath, long atMs) =>
+    [
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel", "error",
+        "-threads", StillThreads(Environment.ProcessorCount).ToString(CultureInfo.InvariantCulture),
+        "-ss", FormatSeconds(Math.Max(0, atMs)),
+        "-protocol_whitelist", "file",
+        "-i", "file:" + mediaPath,
+        "-map", "0:v:0",
+        "-frames:v", "1",
+        "-an", "-sn", "-dn",
+        "-vf", string.Create(CultureInfo.InvariantCulture, $"scale=w='min({MaxPreviewStillWidthPx},iw*sar)':h=-2,setsar=1"),
+        "-c:v", "mjpeg",
+        "-q:v", "5",
+        "-f", "image2pipe",
+        "pipe:1",
+    ];
+
+    internal static Task<byte[]?> ExtractPreviewStillAsync(string ffmpegPath, string mediaPath, long atMs, CancellationToken cancellationToken) =>
+        ReadJpegAsync(ffmpegPath, BuildPreviewStillArguments(mediaPath, atMs), cancellationToken);
 
     internal static long? TryParseCutLineMs(string line)
     {
@@ -241,11 +277,14 @@ internal sealed partial class FfmpegEdgeFinderMedia : IEdgeFinderMedia
         return kept.Order().ToArray();
     }
 
-    public async Task<byte[]?> ExtractStillJpegAsync(
+    public Task<byte[]?> ExtractStillJpegAsync(
         string ffmpegPath,
         string mediaPath,
         long atMs,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        ReadJpegAsync(ffmpegPath, BuildStillArguments(mediaPath, atMs), cancellationToken);
+
+    private static async Task<byte[]?> ReadJpegAsync(string ffmpegPath, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
     {
         var info = new ProcessStartInfo(ffmpegPath)
         {
@@ -254,7 +293,7 @@ internal sealed partial class FfmpegEdgeFinderMedia : IEdgeFinderMedia
             RedirectStandardError = true,
             CreateNoWindow = true,
         };
-        foreach (var arg in BuildStillArguments(mediaPath, atMs))
+        foreach (var arg in arguments)
             info.ArgumentList.Add(arg);
 
         using var process = Process.Start(info);

@@ -79,6 +79,12 @@ export async function markingBlob(path, { signal } = {}) {
   return { status: res.status, blob: await res.blob(), refusal: null };
 }
 
+/** A small picture of one moment, in the video's own seconds: the frame on screen then, not the one after it. */
+export async function stillOf(itemId, t, frameRate, signal) {
+  const atMs = Math.max(0, Math.ceil(t * 1000 - (frameRate > 0 ? 1000 / frameRate - 1 : 0)));
+  return (await markingBlob(`items/${itemId}/still?atMs=${atMs}`, { signal })).blob;
+}
+
 /** The original, through Jellyfin's ordinary static stream. A video element cannot send headers, so the token rides in ApiKey. */
 export function streamUrl(itemId) {
   const s = session();
@@ -89,7 +95,13 @@ export function streamUrl(itemId) {
 const APPLE = navigator.vendor === 'Apple Computer, Inc.';
 const HLS = 'application/vnd.apple.mpegurl';
 const STALLED_MS = 25_000;
-const READY_BEFORE_S = 10;
+// How long the picture may trail the wanted moment before it is covered, and how long a finger rests before a jump that
+// is still loading is given up for the newest one. A converted stream takes seconds to start again after every jump, so
+// there the video waits for a longer rest and stills show the way.
+const TRAIL_MS = 250;
+const REST_MS = 150;
+const REST_CONVERTED_MS = 400;
+const SLOW_MS = 5000;
 
 /**
  * What Jellyfin should convert to. Always re-encoded: that puts a keyframe every second, so dragging stays quick and
@@ -129,9 +141,9 @@ async function askJellyfin(itemId, mustConvert) {
  */
 export function moviePlayer(video) {
   let run = 0;
-  let now = null; // { itemId, startS, converted, url, pieces, readyFrom }
+  let now = null; // { itemId, startS, converted, url }
   let stall = null;
-  const player = { failure: null, load, unload };
+  const player = { failure: null, load, unload, get converted() { return Boolean(now?.converted); } };
 
   function stopConverting() {
     if (!now?.converted || !now.url) return;
@@ -150,36 +162,6 @@ export function moviePlayer(video) {
     if (wanted) video.play().catch(() => {});
   }
 
-  /** The converted stream's pieces, as [start in seconds, address]. */
-  async function readPieces(url) {
-    const lines = async (at) => (await (await fetch(at)).text()).split('\n').map((l) => l.trim());
-    const list = new URL((await lines(url)).find((l) => l && !l.startsWith('#')), url).href;
-    const pieces = [];
-    let start = 0; let length = 0;
-    for (const l of await lines(list)) {
-      if (l.startsWith('#EXTINF:')) length = Number.parseFloat(l.slice(8));
-      else if (l && !l.startsWith('#')) { pieces.push([start, new URL(l, list).href]); start += length; }
-    }
-    return pieces;
-  }
-
-  /**
-   * Jellyfin converts forwards from the piece last asked for, so dragging a start earlier would restart it for every
-   * second passed. Asking once for a piece well before the picture on screen has that stretch ready.
-   */
-  async function readyBefore(t) {
-    if (!now?.converted || !now.url || player.failure || (t >= now.readyFrom + 2 && t < now.readyFrom + 120)) return;
-    const mine = now;
-    const from = Math.max(0, t - READY_BEFORE_S);
-    if (from === mine.readyFrom) return;
-    mine.readyFrom = from;
-    try {
-      mine.pieces ??= readPieces(new URL(mine.url, location.href).href);
-      const piece = (await mine.pieces).findLast(([start]) => start <= from);
-      if (piece && mine === now && mine.readyFrom === from) await (await fetch(piece[1])).arrayBuffer();
-    } catch { /* only means that dragging earlier is slower */ }
-  }
-
   function fail(why) {
     player.failure = why;
     video.dispatchEvent(new Event('error'));
@@ -195,7 +177,7 @@ export function moviePlayer(video) {
 
   function load(itemId, startS = 0) {
     unload();
-    now = { itemId, startS: Math.max(0, startS), converted: false, url: null, pieces: null, readyFrom: Infinity };
+    now = { itemId, startS: Math.max(0, startS), converted: false, url: null };
     if (APPLE && video.canPlayType(HLS)) void ask(false);
     else show(streamUrl(itemId), false);
   }
@@ -239,9 +221,195 @@ export function moviePlayer(video) {
   };
   for (const ev of ['play', 'waiting']) video.addEventListener(ev, watch);
   for (const ev of ['playing', 'pause']) video.addEventListener(ev, () => clearTimeout(stall));
-  video.addEventListener('seeked', () => void readyBefore(video.currentTime));
   window.addEventListener('pagehide', stopConverting);
   return player;
+}
+
+/**
+ * Knows which moment the picture on screen belongs to. A video element keeps showing the old picture until a new one has
+ * loaded, which looks as if the old picture were the wanted moment. `player` (the element around the video) gets
+ * data-behind="1" while the picture is not the wanted one, and "slow" when that takes long; the page covers it then.
+ * Jumps go out one at a time, always the newest, so dragging stays smooth. Once the wanted moment stays the same for a
+ * moment, a jump still loading is given up for it. Jumps made by setting currentTime directly are followed too.
+ *
+ * `getStill(t, signal)` answers a small picture of a moment as a Blob, or null. It is drawn on the canvas in the cover
+ * under the same rule as the video (data-still="1"), and `converted()` says whether the video itself is slow to jump.
+ * Then a still comes first and the video follows once it is there, so the two do not slow each other down. (Stopping
+ * Jellyfin's conversion during a drag would make stills quicker yet, but the video then often fails to come back.)
+ */
+export function pictureKeeper(video, player, { getStill = null, converted = () => false } = {}) {
+  const canvas = player.querySelector?.('.catching canvas');
+  const FRAMES = typeof video.requestVideoFrameCallback === 'function';
+  const patient = () => Boolean(getStill && canvas && converted());
+  let wanted = null;   // { t, at, next }: the newest wanted moment, when it was asked for, and what replaced it
+  let sent = null;     // the wanted moment the video element was last told to show
+  let since = null;    // when the picture on screen stopped being the wanted one; null while it is right
+  let landing = null;  // the jump whose picture is awaited
+  let frameAt = null;  // the start of the frame last painted, where the browser reports it
+  let coverTimer = null;
+  let restTimer = null;
+  let askTimer = null;
+  let still = null;    // the wanted moment the still on the canvas belongs to
+  let asking = null;   // { of, abort }: the still being made
+  let failed = null;   // the wanted moment no still could be made for
+  let stillTimer = null;
+  let rested = false;  // the finger has stopped, so a slow video may follow
+
+  function draw() {
+    clearTimeout(coverTimer);
+    const late = since == null ? 0 : performance.now() - since;
+    const behind = since != null && (late >= TRAIL_MS || still === wanted);
+    player.dataset.behind = !behind ? '0' : late < SLOW_MS ? '1' : 'slow';
+    if (since != null && late < SLOW_MS) coverTimer = setTimeout(draw, (late < TRAIL_MS ? TRAIL_MS : SLOW_MS) - late + 1);
+    clearTimeout(stillTimer);
+    const old = !still ? Infinity : still.next ? performance.now() - still.next.at : 0;
+    player.dataset.still = old < TRAIL_MS ? '1' : '0';
+    if (still?.next && old < TRAIL_MS) stillTimer = setTimeout(draw, TRAIL_MS - old + 1);
+    // A still of a moment left behind longer ago than this could never be shown, so it makes room for the newest one.
+    if (asking?.of.next) {
+      const left = performance.now() - asking.of.next.at;
+      clearTimeout(askTimer);
+      if (left >= TRAIL_MS) { asking.abort.abort(); asking = null; } else askTimer = setTimeout(draw, TRAIL_MS - left + 1);
+    }
+    if (since != null && (behind || converted())) void askStill();
+    if (rested && patient() && (still === wanted || failed === wanted)) send();
+  }
+
+  /** One still at a time, always of the newest moment. */
+  async function askStill() {
+    if (!getStill || !canvas || asking || !wanted || still === wanted || failed === wanted) return;
+    const mine = { of: wanted, abort: new AbortController() };
+    asking = mine;
+    let bitmap = null;
+    try {
+      const blob = await getStill(mine.of.t, mine.abort.signal);
+      if (blob) bitmap = await createImageBitmap(blob);
+    } catch { /* the cover says it is loading */ }
+    if (asking !== mine) { bitmap?.close(); return; }
+    asking = null;
+    if (bitmap) {
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext('2d').drawImage(bitmap, 0, 0);
+      bitmap.close();
+      still = mine.of;
+    } else {
+      failed = mine.of;
+    }
+    draw();
+  }
+  function dropStill() {
+    asking?.abort.abort();
+    asking = null;
+    still = null;
+    failed = null;
+  }
+
+  function want(t) {
+    // A finger that holds still, or a handle held by a camera cut, asks for the same moment over and over.
+    if (since != null && wanted && Math.abs(wanted.t - t) < 0.001) return;
+    const next = { t, at: performance.now(), next: null };
+    if (wanted) wanted.next = next;
+    wanted = next;
+    // The moment already on screen needs no loading.
+    if (since == null) {
+      if (video.readyState >= 2 && !video.seeking && Math.abs(video.currentTime - t) < 0.001) sent = next;
+      else since = next.at;
+    }
+    draw();
+  }
+
+  function send() {
+    if (!wanted || sent === wanted || video.readyState < 1) return;
+    sent = wanted;
+    const end = Number.isFinite(video.duration) ? Math.max(0, video.duration - 0.05) : Infinity;
+    video.currentTime = Math.min(wanted.t, end);
+  }
+
+  /** The picture of the jump last sent is on screen. */
+  function arrived() {
+    landing = null;
+    if (sent === wanted) { since = null; dropStill(); } else if (sent) since = sent.next.at;
+    draw();
+    // On a converted stream the video goes only where the finger rests; the rest timer sends it there.
+    if (!patient()) send();
+  }
+
+  /** 'seeked' can come before the new picture is painted, so wait for the painted one where the browser reports it. */
+  function awaitPicture() {
+    const mine = { painted: false, seeked: false };
+    landing = mine;
+    if (!FRAMES) return;
+    const painted = (_, frame) => {
+      frameAt = frame.mediaTime;
+      if (landing !== mine) return;
+      if (mine.seeked) arrived();
+      else if (Math.abs(frame.mediaTime - video.currentTime) < 0.1) mine.painted = true;
+      else video.requestVideoFrameCallback(painted);
+    };
+    video.requestVideoFrameCallback(painted);
+  }
+
+  video.addEventListener('seeking', () => {
+    // A jump the page made itself, such as the one inside a skip preview.
+    if (!sent || (Math.abs(video.currentTime - sent.t) > 0.1 && !(video.currentTime < sent.t && sent.t > video.duration - 0.1))) {
+      want(video.currentTime);
+      sent = wanted;
+    }
+    awaitPicture();
+  });
+  video.addEventListener('seeked', () => {
+    const mine = landing;
+    if (!mine) { if (!video.seeking) arrived(); return; }
+    mine.seeked = true;
+    // Nothing new is painted when the jump stays within the frame on screen.
+    const into = video.currentTime - (frameAt ?? Infinity);
+    if (mine.painted || !FRAMES || (video.paused && into >= 0 && into < 0.03)) { arrived(); return; }
+    // Nor in longer frames than that, or while the page is in the background.
+    setTimeout(() => { if (landing === mine && !video.seeking) arrived(); }, 200);
+  });
+  video.addEventListener('loadedmetadata', () => send());
+  video.addEventListener('loadeddata', () => { if (!video.seeking && !landing && (!wanted || sent === wanted)) arrived(); });
+  video.addEventListener('playing', () => { if (!video.seeking && !landing && since != null && sent === wanted) arrived(); });
+  // Play starts at the wanted moment, also when the video had not been sent there yet.
+  video.addEventListener('play', () => { frameAt = null; send(); });
+  video.addEventListener('pause', () => { frameAt = null; });
+  // Another stream takes over, so a jump sent to the last one is sent again. Without one the player itself goes on from
+  // where it was, which after playing for a while is not the moment last wanted.
+  video.addEventListener('emptied', () => {
+    sent = null;
+    landing = null;
+    frameAt = null;
+    if (since == null) wanted = null;
+    draw();
+  });
+
+  return {
+    /** Shows a moment, in the video's own seconds, as soon as the one still loading allows it. */
+    show(t) {
+      const before = wanted;
+      want(t);
+      if (wanted === before) return;
+      clearTimeout(restTimer);
+      rested = false;
+      if (patient()) restTimer = setTimeout(() => { rested = true; draw(); }, REST_CONVERTED_MS);
+      else if (!video.seeking && !landing) send();
+      else restTimer = setTimeout(send, REST_MS);
+    },
+    /** Goes to a moment at once, even when another one is still loading. */
+    jump(t) {
+      want(t);
+      clearTimeout(restTimer);
+      send();
+    },
+    /** Nothing is wanted any more: the movie was closed or cannot be played. */
+    clear() {
+      clearTimeout(restTimer);
+      dropStill();
+      wanted = null; sent = null; since = null; landing = null;
+      draw();
+    },
+  };
 }
 
 export const fmt = (ms, exact = false) => {

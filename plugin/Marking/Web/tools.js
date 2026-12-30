@@ -1,4 +1,4 @@
-import { $, fmt, loginForm, marking, markingBlob, moviePlayer, session, signOut } from './common.js';
+import { $, fmt, loginForm, marking, markingBlob, moviePlayer, pictureKeeper, session, stillOf, signOut } from './common.js';
 import {
   STANDARD_NOTE, auditionWindow, captureBracket, edgeFinderAnchorMs, edgeFinderConfirmMessage,
   effectiveMuted, formatEdgeFinderOutcome, formatEdgeFinderRefusal, isEdgePictureCategory,
@@ -12,6 +12,10 @@ const HINT = { language: 'profanity', violence: 'violence', sex_nudity: 'nudity'
 
 const video = $('video');
 const player = moviePlayer(video);
+const picture = pictureKeeper(video, video.closest('.player'), {
+  getStill: (t, signal) => stillOf(state.itemId, t, state.fps, signal),
+  converted: () => player.converted,
+});
 const audioPreview = $('audioPreview');
 const state = {
   me: null, itemId: null, detail: null, mark: null, frame: null, inMs: null, outMs: null,
@@ -674,6 +678,7 @@ async function loadItem(itemId, keepMark) {
     state.videoError = null;
     video.closest('.player')?.classList.remove('unplayable');
     $('videoNote').hidden = true;
+    picture.clear();
     player.load(itemId);
     // A file that cannot be played here must not stop the review: marks can still be typed.
     await new Promise((resolve) => {
@@ -1975,6 +1980,7 @@ video.addEventListener('loadeddata', () => { video.closest('.player')?.classList
 video.addEventListener('error', () => {
   const code = video.error?.code;
   state.videoError = code === 4 ? 'format not supported' : code === 3 ? 'decode error' : code === 2 ? 'network error' : 'cannot play';
+  picture.clear();
   video.closest('.player')?.classList.add('unplayable');
   const note = $('videoNote');
   note.textContent = `Direct preview is not playable in this browser (${state.videoError}; files such as MKV, HEVC or AC-3 often are not). ` +

@@ -1,6 +1,6 @@
 // The review page: movies with something to check, the scenes of one movie, and one scene to trim and approve.
 // The address bar holds where you are (?item=…&scene=…), so Back, reload and links from the TV all work.
-import { $, loginForm, marking, markingBlob, moviePlayer, session, signOut, streamUrl } from './common.js';
+import { $, loginForm, marking, markingBlob, moviePlayer, pictureKeeper, session, stillOf, signOut, streamUrl } from './common.js';
 import {
   CATEGORY_LABELS, MAIN_CATEGORIES, MORE_CATEGORIES, STATE_LABELS, blockedNote, buildScenes, canAct, clock, cutNeedsTools, cutsFrom,
   exactValues, fileNote, finderNote, fitView, growView, handleInset, HANDLE_PX, howLong, knownMarks, listHeading, mergeCuts,
@@ -11,6 +11,10 @@ import { auditionWindow, edgeFinderConfirmMessage, formatEdgeFinderRefusal, isEd
 
 const video = $('video');
 const player = moviePlayer(video);
+const picture = pictureKeeper(video, $('player'), {
+  getStill: (t, signal) => stillOf(S.itemId, t, S.detail?.item?.frameRate, signal),
+  converted: () => player.converted,
+});
 const wide = window.matchMedia('(min-width: 900px)');
 const S = {
   me: null, view: 'start', gen: 0, movies: [],
@@ -19,7 +23,7 @@ const S = {
   cur: null, lastSceneId: null, busy: false, undo: null, moreOpen: false,
   cuts: [], cutsState: 'none', cutsAbort: null, cutsCache: new Map(),
   find: null, consent: null,
-  videoItem: null, noVideo: false, want: null, drag: null, preview: null, sound: null,
+  videoItem: null, noVideo: false, drag: null, preview: null, sound: null,
   handoff: null, handoffGen: 0, needsListBehind: false,
 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -953,20 +957,15 @@ function loadVideo() {
 function unloadVideo() {
   if (!S.videoItem) return;
   S.videoItem = null;
+  picture.clear();
   player.unload();
 }
 
-/** Shows a moment. Seeks are sent one at a time, always the newest, so dragging stays smooth on a slow phone. */
+/** Shows a moment. The time on screen changes at once; the picture is covered until it is the picture of that time. */
 function seek(ms) {
-  S.want = Math.min(Math.max(0, ms), durationMs() ?? Infinity);
-  showNow(S.want);
-  pumpSeek();
-}
-function pumpSeek() {
-  if (S.want == null || S.noVideo || video.readyState < 1 || video.seeking) return;
-  const t = Math.max(0, toMedia(S.want));
-  S.want = null;
-  video.currentTime = Number.isFinite(video.duration) ? Math.min(t, Math.max(0, video.duration - 0.05)) : t;
+  const to = Math.min(Math.max(0, ms), durationMs() ?? Infinity);
+  showNow(to);
+  if (!S.noVideo) picture.show(Math.max(0, toMedia(to)));
 }
 
 let shownMs = 0;
@@ -990,14 +989,12 @@ function follow(run) {
     const step = previewStep(S.preview, now);
     video.muted = step === 'silent';
     if (step === 'stop') { stopPreview(); seek(S.cur.v.startMs); return; }
-    if (step === 'jump') video.currentTime = toMedia(S.preview.endMs) + 0.02;
+    if (step === 'jump') picture.jump(toMedia(S.preview.endMs) + 0.02);
   }
   showNow(nowMs());
   requestAnimationFrame(() => follow(run));
 }
 
-video.addEventListener('loadedmetadata', pumpSeek);
-video.addEventListener('seeked', () => { if (S.want == null && !S.drag && video.paused && S.cur) showNow(shownMs); pumpSeek(); });
 video.addEventListener('loadeddata', () => {
   $('player').dataset.loading = '0';
 });
@@ -1022,6 +1019,7 @@ video.addEventListener('error', async () => {
 function cannotPlay(why = null) {
   stopPreview();
   S.noVideo = true;
+  picture.clear();
   $('player').dataset.loading = '0';
   $('noVideoText').textContent = why === 'load'
     ? 'The movie did not load. Check the connection to Jellyfin, then try again.'
@@ -1047,8 +1045,7 @@ function drawPreviewButton() {
 
 function startPreview() {
   S.preview = previewPlan(S.cur.v, durationMs());
-  S.want = null;
-  video.currentTime = Math.max(0, toMedia(S.preview.fromMs));
+  picture.jump(Math.max(0, toMedia(S.preview.fromMs)));
   drawPreviewButton();
   video.play().catch(() => { stopPreview(); say('scene', 'The preview did not start. Tap Preview again.', 'bad'); });
 }
