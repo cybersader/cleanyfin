@@ -89,7 +89,7 @@ test('a converted stream that breaks after it has played is fetched again at the
   video.addEventListener('error', () => { seen++; });
   player.load('item1', 60);
   await settle();
-  for (let i = 1; i <= 3; i++) {
+  for (let i = 1; i <= 6; i++) {
     video.dispatchEvent(new Event('loadeddata'));
     video.currentTime = 100 + i;
     video.dispatchEvent(new Event('error'));
@@ -99,11 +99,11 @@ test('a converted stream that breaks after it has played is fetched again at the
   assert.deepEqual([seen, player.failure], [0, null]);
   video.dispatchEvent(new Event('loadeddata'));
   video.dispatchEvent(new Event('error'));
-  assert.deepEqual([seen, player.failure, asked], [1, 'format', 4]);
+  assert.deepEqual([seen, player.failure, asked], [1, 'format', 7]);
 
   // One that never showed a picture is not asked for again.
   player.load('item1', 60);
   await settle();
   video.dispatchEvent(new Event('error'));
-  assert.deepEqual([seen, player.failure, asked], [2, 'format', 5]);
+  assert.deepEqual([seen, player.failure, asked], [2, 'format', 8]);
 });

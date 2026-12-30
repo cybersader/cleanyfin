@@ -96,7 +96,7 @@ const APPLE = navigator.vendor === 'Apple Computer, Inc.';
 const HLS = 'application/vnd.apple.mpegurl';
 const STALLED_MS = 25_000;
 // A converted stream that breaks after it has played is asked for again, but not without end.
-const RETRIES = 3;
+const RETRIES = 6;
 const RETRIES_WITHIN_MS = 60_000;
 // How long the picture may trail the wanted moment before it is covered, and how long a finger rests before a jump that
 // is still loading is given up for the newest one. A converted stream takes seconds to start again after every jump, so
