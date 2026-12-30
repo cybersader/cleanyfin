@@ -34,7 +34,7 @@ The filtering data is **crowdsourced and federated**: people mark timestamps whi
 
 ## What stays local
 
-Cleanyfin applies filters during playback. It never creates a fixed edited copy, bypasses DRM, or sends audio, video, images or subtitle text to a Hub (R01). On `main`, an authorized household reviewer can listen to a local WAV preview of up to 15 seconds. Jellyfin decodes it on demand without saving a file. This provisional exception (R16) does not authorize wider audio processing. See the [decisions](docs/src/content/docs/project/decisions.md) and [legal background](https://cybersader.github.io/cleanyfin/research/legal/).
+Cleanyfin applies filters during playback. It never creates a fixed edited copy, bypasses DRM, or sends audio, video, images or subtitle text to a Hub (R01). On `main`, an authorized household reviewer can listen to a local WAV preview of up to 15 seconds decoded in memory without saving a file (R16), and the local edge finder decodes a short stretch of video in memory to find camera cuts (R20). Analysis stays inside the household by default; sending up to 24 small scene stills to an outside OpenAI-compatible picture model requires an administrator to configure that model and change the outside rule from **Never** (default) to **Ask each time** or **Always** (R20). See the [decisions](docs/src/content/docs/project/decisions.md) and [legal background](https://cybersader.github.io/cleanyfin/research/legal/).
 
 ## How it works
 
@@ -42,7 +42,7 @@ Cleanyfin applies filters during playback. It never creates a fixed edited copy,
   Marking Surfaces                                   Jellyfin Server (10.11 / 12.4)
   +-------------------------------------+            +----------------------------------------+
   | Jellyfin Web OSD (Shift+M / Shift+S)|----------->| Cleanyfin C# Plugin                    |
-  | Phone Capture (/cleanyfin)          |            |  - Household capture & /review editor  |
+  | Phone Capture (/cleanyfin)          |            |  - Household capture, /review & /tools |
   | Google TV Quick-Mark APK (remote)   |            |  - Local subtitle cross-rip alignment  |
   | Standalone Marking PWA (pwa/)       |            |  - Per-user Ed25519 Hub voting/sharing |
   +-------------------------------------+            |  - IMediaSegmentProvider (native skips)|
@@ -104,7 +104,7 @@ CLEANYFIN_MIRROR_SOURCE=https://your-upstream-hub.example.org \
 ### 4. Mark from the couch or browser
 
 - **Jellyfin Web:** Click the Cleanyfin icon in the video player bar or press `Shift+M` (quick mark) and `Shift+S` (start/end scene span).
-- **Phone or computer:** Scan the QR code in Jellyfin's Cleanyfin plugin settings to open `/cleanyfin` for 1-tap marking, `/cleanyfin/review` to trim, approve and turn on the scenes you marked, or `/cleanyfin/tools` to scan subtitles, import and export filters, and share with a Hub.
+- **Phone or computer:** Scan the QR code in Jellyfin's Cleanyfin plugin settings to open `/cleanyfin` for 1-tap marking, `/cleanyfin/review` to trim, approve and turn on the scenes you marked, or (on `main`) `/cleanyfin/tools` to scan subtitles, import and export filters, and share with a Hub.
 - **Android TV / Google TV:** Sideload the **Cleanyfin Quick-Mark** APK from [GitHub Releases](https://github.com/cybersader/cleanyfin/releases) to bind a spare remote button to an on-screen Quick-Mark menu (with offline QR phone handoff) or silent instant marking. See [On-TV Quick-Mark & Phone Handoff](https://cybersader.github.io/cleanyfin/design/tv-quick-mark/).
 
 ## What's shipped
@@ -115,11 +115,11 @@ CLEANYFIN_MIRROR_SOURCE=https://your-upstream-hub.example.org \
 - The [Go Hub](server/README.md) includes a Web console, signed moderation, public dumps, self-syncing mirrors and the `hubctl` command-line tool. The [standalone marking app](pwa/README.md) can submit signed segments.
 - The [TV companion](tv-companion/README.md) lets you mark a scene with a remote or hand it off to a phone.
 
-### Added on `main` after v0.2.0
+### Merged on `main` after v0.2.0 (unreleased; not yet tried end-to-end on a real screen)
 
-- Per-viewer profiles at `/cleanyfin/profiles` control native skips and live profanity muting in Jellyfin Web. The [experimental Google TV companion](tv-companion/README.md#live-profanity-muting-experimental) uses the plugin's millisecond `/Cleanyfin/marking/tv-clock` for live muting.
-- The Private Movie Catalog downloads the full public release index, revalidates it with an ETag and matches titles locally. Review can auto-align from one local subtitle track without a second SRT. Version 2 calibrations support speed and offset changes across a whole copy (affine) or separate intervals (piecewise).
-- Review requires CC0-1.0 confirmation for signed batch sharing and excludes external imports. Hub hardening (Wave A) adds verified-only submissions, pending limits, release-wide moderation, permanent emergency takedowns and WAL-safe backups.
+- Per-viewer profiles at `/cleanyfin/profiles` control native skips and live profanity muting in Jellyfin Web. The [experimental Google TV companion](tv-companion/README.md#mute-words-on-this-tv-experimental) uses the plugin's millisecond `/Cleanyfin/marking/tv-clock` for live muting.
+- The Private Movie Catalog downloads the full public release index, revalidates it with an ETag and matches titles locally. Tools (`/cleanyfin/tools`) can auto-align from one local subtitle track without a second SRT. Version 2 calibrations support speed and offset changes across a whole copy (affine) or separate intervals (piecewise).
+- Tools (`/cleanyfin/tools`) requires CC0-1.0 confirmation for signed batch sharing and excludes external imports. Hub hardening (Wave A) adds verified-only submissions, pending limits, release-wide moderation, permanent emergency takedowns and WAL-safe backups.
 
 ## Built on and interoperates with
 

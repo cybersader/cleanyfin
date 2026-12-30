@@ -15,7 +15,7 @@ Four marking surfaces feed the same household capture store on your Jellyfin ser
 
 - **Jellyfin Web OSD:** Click the Cleanyfin control in the video player bar, press `Shift+M` for an instant timestamp mark, or press `Shift+S` to start and close a scene span.
 - **Phone shortcut (`/cleanyfin`):** Open `/cleanyfin` from your phone home screen (QR code in Jellyfin plugin settings) to tap **Mark**, pick a rough category, or start/stop a span against whatever is playing in the household.
-- **Google TV / Android TV Quick-Mark:** Press your configured spare remote button to open the on-screen Quick-Mark drawer (capture, start/end scene span, or scan an offline QR code to jump into your phone) or fire a silent instant mark that can arm a 3-minute phone handoff banner.
+- **Google TV / Android TV Quick-Mark:** Press your configured spare remote button to open the on-screen Quick-Mark drawer (capture, start/end scene span, or scan an offline QR code that arms a 3-minute phone handoff) or fire a silent instant mark. Holding the button in **Show a menu** mode jumps straight to the QR code and arms the 3-minute handoff; holding it in **Mark instantly** mode opens the menu.
 - **Standalone PWA (`pwa/`):** Optional browser app for marking directly against Jellyfin `/Sessions` and submitting to a Hub.
 
 All timestamps are stored as **integer milliseconds relative to the release**, and no audio, video, screenshot, or subtitle text is ever transmitted to a Hub (R01).
@@ -33,7 +33,7 @@ After the movie (or via the 3-minute phone handoff), a household reviewer opens 
 7. **Cross-rip alignment (v1 fixed offset and v2 zero-second-SRT auto-align, R04):**
    - **Zero-second-SRT auto-align (`POST /Cleanyfin/marking/items/{itemId}/hub-align-auto`):** When a candidate release from the Private Movie Catalog already has approved Hub segments, Tools can align your local copy using only your local subtitle track plus the candidate's metadata and runtime, computing a versioned v2 affine or piecewise calibration (`POST /api/v1/calibrations/v2`) with exact duration checks.
    - **Two-subtitle comparison (`hub-calibrate-preview` / `hub-calibrate`):** Reviewers can also compare a local subtitle track against another rip's `.srt`/`.vtt` file strictly inside Jellyfin (`SubtitleAlignment.cs`) to compute a fixed millisecond offset or affine/piecewise mapping and publish a signed metadata-only calibration (`POST /api/v1/calibrations` or `POST /api/v1/calibrations/v2`).
-8. **Export portable files:** Download **MovieContentFilter `.mcf` (1.1.0)** or **Kodi/mpv `.edl`** files directly from Tools or from the Hub's embedded Web UI.
+8. **Export portable files:** Download **MovieContentFilter `.mcf` (1.1.0)** or **Kodi/MPlayer `.edl`** files directly from Tools or from the Hub's embedded Web UI (mpv uses its own `# mpv EDL v0` format, not 3-column Kodi/MPlayer `.edl`).
 
 ## 3. Hub moderation and embedded Web UI (`/`)
 
@@ -46,8 +46,8 @@ Every Go Hub serves a zero-external-dependency Web UI at `/` with three tabs: **
 | **Moderator approval** | New submissions start `pending` and are never served by default until a configured moderator (`CLEANYFIN_MODERATOR_KEYS`) marks them `approved` (per segment or across a whole release via `POST /api/v1/releases/{fingerprint}/status`). | Stops unvetted or hostile skips from reaching households. |
 | **Optional invite-only policy** | Setting `CLEANYFIN_SUBMISSION_POLICY=verified` restricts new submissions (single, batch, calibrations, title links) to `verified` contributors and moderators. | Lets public or community Hubs defend against anonymous spam waves without adding account walls. |
 | **Verified-voter takedown quorum** | Taking down an `approved` segment (`approved -> hidden`) requires at least `CLEANYFIN_HIDE_QUORUM` verified/moderator downvotes and more verified downvotes than upvotes. | Prevents unilateral takedowns while keeping vandalism easy to reverse. |
-| **Permanent DMCA / emergency takedowns** | Moderators can issue permanent takedowns via `POST /api/v1/takedowns` (recorded in the `takedown` table), hiding affected entries and blocking re-submission with HTTP `451`. | Supports DMCA §512 and emergency abuse compliance cleanly. |
-| **Public moderation audit log** | Every status, trust, release, and takedown action is appended to `moderation_log` and readable via `GET /api/v1/moderation/log`. | Makes Hub governance transparent and auditable by mirrors and households. |
+| **Permanent DMCA / emergency takedowns** | Moderators can issue permanent takedowns via `POST /api/v1/takedowns` (recorded in the `takedown` table), permanently deleting the targeted segments (along with their votes, curator endorsements, and orphaned v2 calibrations or release titles) and blocking re-submission with HTTP `451`. | Supports DMCA §512 and emergency abuse compliance cleanly. |
+| **Moderator audit log** | Every status, trust, release, and takedown action is appended to `moderation_log` and readable only via signed moderator requests to `GET /api/v1/moderation/log` on the upstream Hub (non-moderators and read-only mirrors receive HTTP `403`, and replies set `Cache-Control: private, no-store`). | Gives Hub moderators a private, auditable record of governance decisions without exposing moderation notes publicly. |
 | **Rate limits and size caps** | Per-IP and per-key write rate limits, new-key row budgets, batch cap (up to 200 segments per Hub HTTP call), span caps (at most 10 minutes and 20% of runtime), and optional SQLite `CLEANYFIN_MAX_DB_BYTES` guard. | Protects self-hosted Hubs on modest hardware. |
 
 ## 4. Curators, self-syncing mirrors, and signed Git bundles (R09)

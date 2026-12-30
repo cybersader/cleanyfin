@@ -28,13 +28,13 @@ Every segment names exactly one **category** from a **fixed set of 9** (closed f
 
 `profanity`, `sexual_dialogue`, `sex_scene`, `nudity`, `violence`, `gore`, `disturbing`, `substance_use`, and `crude`.
 
-Each also carries an ordinal **severity 0 to 3**, mirroring ClearPlay's ladder: `0` none/absent, `1` mild/implied, `2` strong/explicit, and `3` extreme/graphic. Severity lets 9 sliders replace VidAngel's ~80 per-title toggles. A viewer's profile sets a *max-allowed* severity per category; any segment above that threshold is filtered.
+Each also carries an ordinal **severity 0 to 3**, mirroring ClearPlay's ladder: `0` none/absent, `1` mild/implied, `2` strong/explicit, and `3` extreme/graphic. Severity lets 9 sliders replace VidAngel's ~80 per-title toggles. A viewer's profile enables or disables filtering per category and sets a minimum severity (`0` to `3`); when filtering is enabled for a category, any segment at or above that threshold is filtered.
 
 ## ACTION — what the player does (R06, R07)
 
 The **action** enum specifies how a filtered segment is handled: `mute` (silence audio while keeping the picture and plot), `skip` (jump past the span), or `mark` (flag without cutting). `blur` and `crop` are schema-reserved for future video-masking support and are not implemented for cooperative playback. Each segment stores a default action (`profanity`, `sexual_dialogue`, and `crude` default to `mute`; `sex_scene`, `nudity`, `violence`, `gore`, and `disturbing` default to `skip`; `substance_use` defaults to `mark`), and the viewer's profile resolves what applies at playback.
 
-Because native Jellyfin Media Segments still have no built-in mute action (upstream request #3396), Cleanyfin emits `skip` segments as Jellyfin Media Segments (default `Commercial`) while serving `mute` spans separately on `/Cleanyfin/marking/items/{itemId}/mutes` for shipped **live Jellyfin Web profanity muting** (`osd.js`), the **experimental Google TV live muting prototype** (`TvLiveMuteController`), and portable Kodi/mpv `.edl` and `.mcf` exports (R07). `mute` segments are never silently converted into skips.
+Because native Jellyfin Media Segments still have no built-in mute action (upstream request #3396), Cleanyfin emits `skip` segments as Jellyfin Media Segments (default `Commercial`) while serving `mute` spans separately on `/Cleanyfin/marking/items/{itemId}/mutes` for **live Jellyfin Web profanity muting** (`osd.js`) and the **experimental Google TV live muting prototype** (`TvLiveMuteController`), both merged on `main` (unreleased and not yet tried end-to-end on a real screen), alongside portable Kodi/MPlayer `.edl` and `.mcf` exports (R07; mpv uses its own `# mpv EDL v0` format, not 3-column Kodi/MPlayer `.edl`). `mute` segments are never silently converted into skips.
 
 ## RELEASE + FINGERPRINT + CALIBRATION — matching the right file (R04)
 
@@ -46,7 +46,7 @@ When a household owns a different rip of the same film, the plugin can discover 
 
 A **profile** (configured per Jellyfin account at `/cleanyfin/profiles`, with **Kids**, **Teens**, **Adults / Unfiltered**, and custom presets, plus optional fallback to Jellyfin's built-in parental-rating limits) sets each viewer's per-category severity thresholds. On `GET /MediaSegments/{itemId}`, `MediaSegmentsActionFilter` filters Cleanyfin's emitted skip segments for the signed-in viewer while leaving segments from other providers untouched, and `/Cleanyfin/marking/items/{itemId}/mutes` resolves the viewer's live mute spans.
 
-Per [R17](/cleanyfin/project/decisions/), per-viewer profiles are the primary way households give different family members different rules on the same server; viewer-initiated routine "ask for a bypass" or temporary per-movie unlock flows are intentionally deprioritized. Under [R13](/cleanyfin/project/decisions/), these cooperative client profiles ship first while server-side bypass-resistant enforcement remains on the longer-term roadmap.
+Per [R17](/cleanyfin/project/decisions/), per-viewer profiles are the primary way households give different family members different rules on the same server; viewer-initiated routine "ask for a bypass" or temporary per-movie unlock flows are intentionally deprioritized. Under [R13](/cleanyfin/project/decisions/), these cooperative client profiles (merged on `main`) come first while server-side bypass-resistant enforcement remains on the longer-term roadmap.
 
 ## CURATOR / trust circle — whose standards you follow (R09)
 
@@ -54,7 +54,7 @@ A **curator** is a verified contributor whose segment set households can *subscr
 
 ## SUBMITTER — pseudonymous signed identity (R08)
 
-A **submitter** is identified by a local **Ed25519 signing key** (`ed25519:<32 hex>`), with no email or password account wall. Lookups use **5-character SHA-256 hash-prefix k-anonymity queries** so the Hub never learns which title a household is playing. Abuse resistance comes from Ed25519 request signing (`cleanyfin-request-v1`), **mandatory moderator approval** (pending rows are never served by default), **verified-voter takedown quorum** (`CLEANYFIN_HIDE_QUORUM`), permanent DMCA/emergency takedowns, per-IP and per-key rate limits, and optional invite-only submission policy (`CLEANYFIN_SUBMISSION_POLICY=verified`). Automated subtitle scans enter strictly as local proposals and require human confirmation before becoming active skips, mutes, or Hub submissions (R10).
+A **submitter** is identified by a local **Ed25519 signing key** (`ed25519:<32 hex>`), with no email or password account wall. Lookups use **5-character SHA-256 hash-prefix k-anonymity queries** to reduce disclosure of which title a household is playing (a small bucket can still identify a release). Abuse resistance comes from Ed25519 request signing (`cleanyfin-request-v1`), **mandatory moderator approval** (pending rows are never served by default), **verified-voter takedown quorum** (`CLEANYFIN_HIDE_QUORUM`), permanent DMCA/emergency takedowns, per-IP and per-key rate limits, and optional invite-only submission policy (`CLEANYFIN_SUBMISSION_POLICY=verified`). Automated subtitle scans enter strictly as local proposals and require human confirmation before becoming active skips, mutes, or Hub submissions (R10).
 
 ---
 

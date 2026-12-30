@@ -38,7 +38,7 @@ The start screen shows a QR code and a typeable address for each page: **Mark sc
 
 ## Mark with the remote
 
-- **Show a menu** is the default. Tap to open a focusable menu and use the D-pad to mark a moment, tag it or start and stop a scene. Hold to open a QR code for your phone. A successful capture also offers a three-minute handoff. Open `/cleanyfin` or `/cleanyfin/review` on your phone as the same user to edit the moment.
+- **Show a menu** is the default. Tap to open a focusable menu and use the D-pad to mark a moment, tag it or start and stop a scene. Choosing **Open on phone (QR code)** in the menu, or holding the button, opens a QR code for your phone and arms a three-minute handoff. Open `/cleanyfin` or `/cleanyfin/review` on your phone as the same user to edit the moment.
 - **Mark instantly** changes a tap to an immediate mark with a small confirmation overlay. Hold to open the menu instead.
 
 ## Mute words on this TV (experimental)
