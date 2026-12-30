@@ -95,6 +95,9 @@ export function streamUrl(itemId) {
 const APPLE = navigator.vendor === 'Apple Computer, Inc.';
 const HLS = 'application/vnd.apple.mpegurl';
 const STALLED_MS = 25_000;
+// A converted stream that breaks after it has played is asked for again, but not without end.
+const RETRIES = 6;
+const RETRIES_WITHIN_MS = 60_000;
 // How long the picture may trail the wanted moment before it is covered, and how long a finger rests before a jump that
 // is still loading is given up for the newest one. A converted stream takes seconds to start again after every jump, so
 // there the video waits for a longer rest and stills show the way.
@@ -141,7 +144,7 @@ async function askJellyfin(itemId, mustConvert) {
  */
 export function moviePlayer(video) {
   let run = 0;
-  let now = null; // { itemId, startS, converted, url }
+  let now = null; // { itemId, startS, converted, url, played, retries }
   let stall = null;
   const player = { failure: null, load, unload, get converted() { return Boolean(now?.converted); } };
 
@@ -177,7 +180,7 @@ export function moviePlayer(video) {
 
   function load(itemId, startS = 0) {
     unload();
-    now = { itemId, startS: Math.max(0, startS), converted: false, url: null };
+    now = { itemId, startS: Math.max(0, startS), converted: false, url: null, played: false, retries: [] };
     if (APPLE && video.canPlayType(HLS)) void ask(false);
     else show(streamUrl(itemId), false);
   }
@@ -200,14 +203,32 @@ export function moviePlayer(video) {
     return true;
   }
 
+  /**
+   * Chrome now and then reports a broken stream after a jump into a part Jellyfin has just converted. The movie itself is
+   * fine, so ask for a new stream and go on from the same moment. True when that is being tried.
+   */
+  function askAgain() {
+    if (!now?.converted || !now.played || player.failure) return false;
+    const at = performance.now();
+    now.retries = now.retries.filter((t) => at - t < RETRIES_WITHIN_MS);
+    if (now.retries.length >= RETRIES) return false;
+    now.retries.push(at);
+    now.played = false;
+    if (Number.isFinite(video.currentTime)) now.startS = Math.max(0, video.currentTime);
+    stopConverting();
+    void ask(true);
+    return true;
+  }
+
   video.addEventListener('error', (e) => {
     clearTimeout(stall);
-    if (!now || convertInstead()) { e.stopImmediatePropagation(); return; }
+    if (!now || convertInstead() || askAgain()) { e.stopImmediatePropagation(); return; }
     player.failure ??= 'format';
   });
   // Some browsers play the sound of a file whose picture they cannot decode.
   video.addEventListener('loadeddata', (e) => {
-    if (!now || video.videoWidth > 0) return;
+    if (!now) return;
+    if (video.videoWidth > 0) { now.played = true; return; }
     e.stopImmediatePropagation();
     if (!convertInstead()) fail('format');
   });

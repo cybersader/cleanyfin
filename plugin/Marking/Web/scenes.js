@@ -984,6 +984,8 @@ function drawPlayhead() {
 let following = 0;
 function follow(run) {
   if (run !== following || video.paused || !S.cur) return;
+  // The movie is being fetched again and has no time of its own yet.
+  if (video.readyState < 1) { requestAnimationFrame(() => follow(run)); return; }
   const now = nowMs();
   if (S.preview && !video.seeking) {
     const step = previewStep(S.preview, now);
@@ -1047,7 +1049,8 @@ function startPreview() {
   S.preview = previewPlan(S.cur.v, durationMs());
   picture.jump(Math.max(0, toMedia(S.preview.fromMs)));
   drawPreviewButton();
-  video.play().catch(() => { stopPreview(); say('scene', 'The preview did not start. Tap Preview again.', 'bad'); });
+  // AbortError: it was paused, or the movie is being fetched again and starts by itself.
+  video.play().catch((err) => { if (err?.name === 'AbortError') return; stopPreview(); say('scene', 'The preview did not start. Tap Preview again.', 'bad'); });
 }
 function stopPreview() {
   if (!S.preview) return;
