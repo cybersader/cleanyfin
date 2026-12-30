@@ -116,6 +116,16 @@ class MainActivity : Activity() {
     private lateinit var phoneUrlText: TextView
     private lateinit var findTvButton: TvButton
     private lateinit var tvNameNoteText: TextView
+    private lateinit var tvNameValue: TextView
+    private lateinit var tvAppRow: LinearLayout
+    private lateinit var statusSection: LinearLayout
+    private lateinit var readyDot: View
+    private lateinit var readyTitleText: TextView
+    private val statusDots = mutableListOf<View>()
+    private val statusValues = mutableListOf<TextView>()
+    private var pluginStatus: JellyfinClient.PluginStatus? = null
+    private var pluginStatusFor: Long = -1L
+    private var connectedPlayers: List<JellyfinClient.TvName>? = null
     private lateinit var tvNameList: LinearLayout
     private val tvNameButtons = mutableMapOf<String, TvButton>()
     private var tvNamesLookedUpFor: Long = -1L
@@ -160,6 +170,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refreshUi()
+        checkConnections()
         if (!initialFocusApplied) {
             initialFocusApplied = true
             focusPrimaryAction()
@@ -305,25 +316,18 @@ class MainActivity : Activity() {
                 bottomMargin = dp(12)
             }
         }
-        readyHeader.addView(
-            View(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(9), dp(9)).apply {
-                    rightMargin = dp(8)
-                }
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(Color.parseColor("#68B87E"))
-                }
-            },
-        )
-        readyHeader.addView(
-            TextView(this).apply {
-                text = "Ready"
-                setTextColor(Color.parseColor("#F5F5F7"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
-                setTypeface(typeface, Typeface.BOLD)
-            },
-        )
+        readyDot = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(9), dp(9)).apply {
+                rightMargin = dp(8)
+            }
+        }
+        readyHeader.addView(readyDot)
+        readyTitleText = TextView(this).apply {
+            setTextColor(Color.parseColor("#F5F5F7"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        readyHeader.addView(readyTitleText)
         readyMetaText = TextView(this).apply {
             setTextColor(Color.parseColor("#A6A6AE"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
@@ -349,7 +353,7 @@ class MainActivity : Activity() {
             settingsExpanded = !settingsExpanded
             refreshUi()
             // Bring the settings themselves into view, not just the button that opened them.
-            if (settingsExpanded) findTvNames()
+            if (settingsExpanded) checkConnections()
             if (settingsExpanded) scrollView.post { scrollView.smoothScrollTo(0, settingsRow.top - dp(44)) }
         }
         settingsRow.addView(settingsButton.root)
@@ -363,6 +367,9 @@ class MainActivity : Activity() {
 
         setupSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(setupSection)
+
+        statusSection = buildStatusSection()
+        setupSection.addView(statusSection)
 
         // ---- 1. Server ----
         setupSection.addView(makeDivider())
@@ -535,16 +542,27 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(16), 0, dp(18))
         }
-        tvSec.addView(
+        val tvHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        tvHeader.addView(
             TextView(this).apply {
-                text = "This TV"
+                text = "This TV's name in Jellyfin"
                 setTextColor(Color.parseColor("#F5F5F7"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
                 setTypeface(typeface, Typeface.BOLD)
-                setPadding(0, 0, 0, dp(10))
             },
         )
-        tvSec.addView(makeCaption("Pick the name Jellyfin uses for this TV. Cleanyfin only acts on this one, so another room can't be marked or muted by mistake."))
+        tvNameValue = TextView(this).apply {
+            setTextColor(Color.parseColor("#A6A6AE"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        tvHeader.addView(tvNameValue)
+        tvSec.addView(tvHeader)
+        tvSec.addView(makeCaption("Jellyfin gives every player a name. Choose the one that belongs to the TV you're looking at. Cleanyfin then ignores movies playing in other rooms."))
         tvNameList = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -563,7 +581,7 @@ class MainActivity : Activity() {
             }
         }
         deviceFilterInput = EditText(this).apply {
-            hint = "Name shown in Jellyfin"
+            hint = "The TV's name in Jellyfin"
             inputType = InputType.TYPE_CLASS_TEXT
             isSingleLine = true
             background = null
@@ -579,8 +597,21 @@ class MainActivity : Activity() {
         }
         filterBar.addView(deviceFilterInput)
 
-        val tvNameRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        findTvButton = makeTvButton("Look again") { findTvNames() }
+        // What to do comes before the ways to look again or type.
+        tvNameNoteText = makeNoteText().apply { setPadding(0, 0, 0, dp(2)) }
+        tvSec.addView(tvNameNoteText)
+        tvAppRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, 0)
+            visibility = View.GONE
+        }
+        tvSec.addView(tvAppRow)
+
+        val tvNameRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        findTvButton = makeTvButton("Check again") { checkConnections() }
         tvNameRow.addView(findTvButton.root)
         tvNameRow.addView(spaceX(10))
         // Typing on a remote is the fallback, so the field stays out of the way until asked for.
@@ -603,8 +634,6 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT),
         )
         tvSec.addView(typeRow)
-        tvNameNoteText = makeNoteText()
-        tvSec.addView(tvNameNoteText)
 
         tvSec.addView(makeCaption("Whose movies Cleanyfin works on").apply { setPadding(0, dp(16), 0, dp(8)) })
         val viewerRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -959,7 +988,9 @@ class MainActivity : Activity() {
 
         settingsButton.labelView.text = if (settingsExpanded) "Hide settings" else "Settings"
         settingsStatusText.text = when {
-            store.targetDeviceName.isBlank() -> "Open this to choose which TV this is."
+            settingsExpanded -> ""
+            pluginStatus == JellyfinClient.PluginStatus.NOT_FOUND -> "Open Settings to see how to turn Cleanyfin on in Jellyfin."
+            store.targetDeviceName.isBlank() -> "Open Settings to choose this TV's name in Jellyfin."
             store.liveMuteEnabled -> "Word muting on this TV is on."
             else -> "Word muting on this TV is off."
         }
@@ -972,6 +1003,12 @@ class MainActivity : Activity() {
             val who = store.userName.ifBlank { "Signed in" }
             headerSummaryText.text = "Press ${currentBoundKeyLabel().substringBefore(" (code")} on your remote while watching to mark a scene."
             readyMetaText.text = "Signed in as $who"
+            val (tone, title) = readiness()
+            readyTitleText.text = title
+            readyDot.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor(tone.color))
+            }
             populateLaunchButtons()
             readySection.visibility = View.VISIBLE
         } else {
@@ -981,23 +1018,25 @@ class MainActivity : Activity() {
 
         updateLayoutForSetup(complete = doneCount == 4, hasServer = hasServer)
         updatePhoneQr()
+        updateStatus(hasServer = hasServer, signedIn = signedIn)
 
         val liveMuteOn = store.liveMuteEnabled
         val hasTargetDevice = store.targetDeviceName.isNotBlank()
+        tvNameValue.text = store.targetDeviceName.ifBlank { "Not chosen" }
         val anyViewer = store.followAnyViewer
         setTvButtonEnabled(findTvButton, signedIn)
         for ((name, btn) in tvNameButtons) {
             setTvButtonSelected(btn, name.equals(store.targetDeviceName, ignoreCase = true))
         }
         // Once per sign-in, look without being asked, so the choice is ready or already made.
-        if (signedIn && tvNamesLookedUpFor != authGeneration.get()) findTvNames()
+        if (signedIn && tvNamesLookedUpFor != authGeneration.get()) checkConnections()
         setTvButtonSelected(anyViewerButton, anyViewer)
         setTvButtonSelected(ownViewerButton, !anyViewer)
         val me = store.userName.ifBlank { "the signed-in account" }
         viewerCaptionText.text = when {
             !anyViewer -> "Marking and word muting only work while $me is the one watching."
-            !hasTargetDevice -> "Choose this TV's name above to turn this on. Until then, only movies played by $me count."
-            else -> "The remote button marks whatever is playing here, and word muting uses the watcher's own rules. The account signed in to Cleanyfin must be a Jellyfin administrator."
+            !hasTargetDevice -> "This needs the TV's name, which you choose above. Until then, Cleanyfin only works on movies played by $me."
+            else -> "The remote button marks whatever is playing on this TV. Word muting uses the filters of the person watching. You must be signed in to Cleanyfin as a Jellyfin administrator."
         }
         val padMs = store.liveMutePadMs
         setTvButtonSelected(liveMuteOffButton, !liveMuteOn)
@@ -1009,8 +1048,8 @@ class MainActivity : Activity() {
         val liveText = LiveMuteBridge.liveStatus.ifBlank { if (liveMuteOn) "On" else "Off" }
         liveMuteStatusValue.text = if (liveMuteOn) liveText else "Off"
         liveMuteCaptionText.text = when {
-            !svcActive -> "Finish steps 1 to 3 first."
-            !hasTargetDevice -> "Choose this TV's name above first."
+            !svcActive -> "To use this, first finish steps 1 to 3 on this screen: server, sign-in and the remote button."
+            !hasTargetDevice -> "First choose this TV's name in Jellyfin, above."
             else -> "Mutes words using the rules of the person watching. If the test doesn't silence your sound, change the TV's audio output to PCM, because Android can't mute Dolby or DTS sent straight to a soundbar or receiver."
         }
     }
@@ -1036,10 +1075,10 @@ class MainActivity : Activity() {
         }
 
         // Choosing this TV needs a sign-in, so it follows the steps until they're done and leads after.
-        val tvIsFirst = setupSection.indexOfChild(tvNameSection) == 0
+        val tvIsFirst = setupSection.indexOfChild(tvNameSection) == 1
         if (tvIsFirst != complete) {
             setupSection.removeView(tvNameSection)
-            setupSection.addView(tvNameSection, if (complete) 0 else setupSection.indexOfChild(keySection) + 1)
+            setupSection.addView(tvNameSection, if (complete) 1 else setupSection.indexOfChild(keySection) + 1)
         }
         if (justFinished) focusPrimaryAction()
     }
@@ -1430,18 +1469,203 @@ class MainActivity : Activity() {
     private fun saveTvName(name: String) {
         store.targetDeviceName = name
         deviceFilterInput.setText(store.targetDeviceName)
-        setNote(tvNameNoteText, if (name.isBlank()) "Name cleared." else "Saved.", isError = false)
+        setNote(tvNameNoteText, if (name.isBlank()) "Name removed." else "Saved. Cleanyfin now works on movies playing on \"${store.targetDeviceName}\".", isError = false)
         LiveMuteBridge.notifyConfigChanged()
         refreshUi()
     }
 
     /** Removing a focused button makes Android jump to the top of the screen, so focus moves first. */
     private fun clearTvNameList() {
-        if (tvNameList.hasFocus() && !findTvButton.root.requestFocus()) deviceFilterInput.requestFocus()
+        if ((tvNameList.hasFocus() || tvAppRow.hasFocus()) && !findTvButton.root.requestFocus()) deviceFilterInput.requestFocus()
         tvNameList.visibility = View.GONE
         tvNameList.removeAllViews()
+        tvAppRow.visibility = View.GONE
+        tvAppRow.removeAllViews()
         tvNameButtons.clear()
+        connectedPlayers = null
         setNote(tvNameNoteText, "", isError = false)
+    }
+
+    /** Asks Jellyfin whether Cleanyfin is on and which players are connected, for the status and the list of names. */
+    private fun checkConnections() {
+        val serverUrl = store.serverUrl
+        if (!store.hasStoredTokenFor(serverUrl)) return
+        val gen = authGeneration.get()
+        ioExecutor.execute {
+            val token = store.loadToken(serverUrl)
+            val status = if (token.isNullOrBlank()) {
+                JellyfinClient.PluginStatus.SIGN_IN_EXPIRED
+            } else {
+                client.fetchPluginStatus(serverUrl, token, store.clientDeviceName(), store.getOrCreateDeviceId())
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || authGeneration.get() != gen) return@runOnUiThread
+                pluginStatus = status
+                pluginStatusFor = gen
+                refreshUi()
+            }
+        }
+        findTvNames()
+    }
+
+    private fun buildStatusSection(): LinearLayout {
+        val sec = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(16), 0, dp(18))
+        }
+        sec.addView(
+            TextView(this).apply {
+                text = "Is Cleanyfin working?"
+                setTextColor(Color.parseColor("#F5F5F7"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+                setTypeface(typeface, Typeface.BOLD)
+                setPadding(0, 0, 0, dp(12))
+            },
+        )
+        for (label in listOf("In Jellyfin", "On this TV", "Skipping scenes")) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, 0, 0, dp(10))
+            }
+            val dot = View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply {
+                    topMargin = dp(6)
+                    rightMargin = dp(10)
+                }
+            }
+            row.addView(dot)
+            row.addView(
+                TextView(this).apply {
+                    text = label
+                    setTextColor(Color.parseColor("#F5F5F7"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    layoutParams = LinearLayout.LayoutParams(dp(136), LinearLayout.LayoutParams.WRAP_CONTENT)
+                },
+            )
+            val value = TextView(this).apply {
+                setTextColor(Color.parseColor("#C9C9CF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            row.addView(value)
+            statusDots.add(dot)
+            statusValues.add(value)
+            sec.addView(row)
+        }
+        sec.addView(
+            makeCaption(
+                "The settings below are saved on this TV only. What each person skips is set in Jellyfin: open \"Family filters\" on your phone or computer.",
+            ).apply { setPadding(0, dp(4), 0, 0) },
+        )
+        return sec
+    }
+
+    private enum class StatusTone(val color: String) { GOOD("#68B87E"), TODO("#D9B26A"), BAD("#E5837A"), INFO("#6A6A74") }
+
+    private fun setStatus(row: Int, tone: StatusTone, text: String) {
+        statusDots[row].background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor(tone.color))
+        }
+        statusValues[row].text = text
+    }
+
+    /** The start screen's one-line answer. "Ready" only once Jellyfin has confirmed that Cleanyfin is on. */
+    private fun readiness(): Pair<StatusTone, String> =
+        when (if (pluginStatusFor == authGeneration.get()) pluginStatus else null) {
+            null -> StatusTone.INFO to "Checking Jellyfin..."
+            JellyfinClient.PluginStatus.ON ->
+                if (store.targetDeviceName.isBlank()) StatusTone.TODO to "Almost ready: choose this TV's name in Settings" else StatusTone.GOOD to "Ready"
+            JellyfinClient.PluginStatus.ON_BUT_MAY_NOT_MARK -> StatusTone.TODO to "This account may not mark scenes"
+            JellyfinClient.PluginStatus.NOT_FOUND -> StatusTone.BAD to "Cleanyfin is off in Jellyfin"
+            JellyfinClient.PluginStatus.SIGN_IN_EXPIRED -> StatusTone.BAD to "Sign in to Jellyfin again"
+            JellyfinClient.PluginStatus.UNREACHABLE -> StatusTone.BAD to "Can't reach Jellyfin"
+            JellyfinClient.PluginStatus.ERROR -> StatusTone.BAD to "Jellyfin answered with an error"
+        }
+
+    private fun updateStatus(hasServer: Boolean, signedIn: Boolean) {
+        val host = store.serverUrl.removePrefix("http://").removePrefix("https://")
+        val known = if (pluginStatusFor == authGeneration.get()) pluginStatus else null
+        val who = store.userName.ifBlank { "This account" }
+        when {
+            !hasServer -> setStatus(0, StatusTone.TODO, "Unknown until you enter your Jellyfin server's address.")
+            !signedIn -> setStatus(0, StatusTone.TODO, "Unknown until you sign in to Jellyfin.")
+            known == null -> setStatus(0, StatusTone.INFO, "Checking...")
+            known == JellyfinClient.PluginStatus.ON -> setStatus(0, StatusTone.GOOD, "On. The Cleanyfin plugin is running on $host.")
+            known == JellyfinClient.PluginStatus.ON_BUT_MAY_NOT_MARK ->
+                setStatus(0, StatusTone.TODO, "On, but $who isn't allowed to mark scenes. Sign in as a Jellyfin administrator.")
+            known == JellyfinClient.PluginStatus.NOT_FOUND ->
+                setStatus(0, StatusTone.BAD, "Off. $host doesn't have the Cleanyfin plugin running. In Jellyfin's Dashboard, open Plugins, install or enable Cleanyfin, and restart Jellyfin.")
+            known == JellyfinClient.PluginStatus.SIGN_IN_EXPIRED ->
+                setStatus(0, StatusTone.BAD, "Your Jellyfin sign-in has expired. Sign out below, then sign in again.")
+            known == JellyfinClient.PluginStatus.UNREACHABLE ->
+                setStatus(0, StatusTone.BAD, "This TV can't reach $host. Check that Jellyfin is running and that the TV is on your home network.")
+            else -> setStatus(0, StatusTone.BAD, "$host answered with an error. Try \"Check again\" in a minute.")
+        }
+
+        val name = store.targetDeviceName
+        val player = connectedPlayers?.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        val app = player?.app?.ifBlank { null }
+        when {
+            name.isBlank() -> setStatus(1, StatusTone.TODO, "Not set up yet. Choose this TV's name in Jellyfin, below.")
+            player?.playing == true -> setStatus(1, StatusTone.GOOD, "Ready. A movie is open on \"$name\"${if (app != null) " in $app" else ""}.")
+            player != null -> setStatus(1, StatusTone.GOOD, "Ready. \"$name\" is connected${if (app != null) " through $app" else ""}.")
+            else -> setStatus(1, StatusTone.INFO, "Set to \"$name\". Its player app isn't connected to Jellyfin right now, which is normal while the app is closed.")
+        }
+        setStatus(
+            2,
+            StatusTone.INFO,
+            if (isInstalled(WHOLPHIN)) {
+                "Your player does this, and Cleanyfin can't see whether it's on. In Wholphin's settings, set \"Skip commercials behavior\" to \"Skip automatically\"."
+            } else {
+                "Your player app does this, and Cleanyfin can't see whether it's on. In the player's settings, turn on skipping for commercials."
+            },
+        )
+    }
+
+    private fun isInstalled(packages: List<String>): Boolean = packages.any { launchIntentFor(it) != null }
+
+    private fun launchIntentFor(pkg: String): Intent? =
+        packageManager.getLeanbackLaunchIntentForPackage(pkg) ?: packageManager.getLaunchIntentForPackage(pkg)
+
+    /** With no players connected there is nothing to pick from, so offer the likely name and a way to connect one. */
+    private fun showNoPlayers() {
+        val saved = store.targetDeviceName
+        val androidName = Settings.Global.getString(contentResolver, "device_name")?.trim().orEmpty()
+        val player = if (isInstalled(WHOLPHIN)) "Wholphin" else if (isInstalled(JELLYFIN_APP)) "Jellyfin" else null
+        val open = "open ${player ?: "your Jellyfin player app"} on this TV and start any movie, then come back to this screen"
+        if (saved.isNotBlank()) {
+            setNote(tvNameNoteText, "No players are connected to Jellyfin right now, so there's no list to show. \"$saved\" is still saved.", isError = false)
+        } else {
+            setNote(
+                tvNameNoteText,
+                "No players are connected to Jellyfin right now. That's normal after Jellyfin restarts. " +
+                    if (androidName.isNotEmpty()) {
+                        "This TV is called \"$androidName\" in Android's settings, and players usually use that name. To be sure, $open."
+                    } else {
+                        "To see this TV in the list, $open."
+                    },
+                isError = false,
+            )
+        }
+        if (saved.isBlank() && androidName.isNotEmpty()) {
+            tvAppRow.addView(makeTvButton("Use \"$androidName\"") { saveTvName(androidName) }.root)
+            tvAppRow.addView(spaceX(10))
+        }
+        val intent = (WHOLPHIN + JELLYFIN_APP).firstNotNullOfOrNull(::launchIntentFor)
+        if (player != null && intent != null) {
+            tvAppRow.addView(
+                makeTvButton("Open $player") {
+                    try {
+                        startActivity(intent)
+                    } catch (_: Exception) {
+                        goHome()
+                    }
+                }.root,
+            )
+        }
+        tvAppRow.visibility = if (tvAppRow.childCount > 0) View.VISIBLE else View.GONE
+        allowFocusGrowth(tvAppRow)
     }
 
     private fun findTvNames() {
@@ -1453,7 +1677,7 @@ class MainActivity : Activity() {
         ioExecutor.execute {
             val token = store.loadToken(serverUrl)
             val outcome = if (token.isNullOrBlank()) {
-                JellyfinClient.TvNamesOutcome.Failed("Sign in above first.")
+                JellyfinClient.TvNamesOutcome.Failed("Sign in to Jellyfin first, under \"2. Sign in\".")
             } else {
                 client.fetchTvNames(serverUrl, token, store.clientDeviceName(), store.getOrCreateDeviceId())
             }
@@ -1475,8 +1699,10 @@ class MainActivity : Activity() {
             }
             is JellyfinClient.TvNamesOutcome.Ok -> outcome.names
         }
+        connectedPlayers = names
         if (names.isEmpty()) {
-            setNote(tvNameNoteText, "Jellyfin hasn't seen this TV yet. Start a movie here, then try again.", isError = false)
+            showNoPlayers()
+            refreshUi()
             return
         }
         // Player apps usually report the name set in Android, so a match needs no picking.
@@ -1496,13 +1722,13 @@ class MainActivity : Activity() {
         allowFocusGrowth(tvNameList)
         if (chooseOwn) {
             saveTvName(own.orEmpty())
-            setNote(tvNameNoteText, "Chosen for you, because it matches this TV's name in Android settings.", isError = false)
+            setNote(tvNameNoteText, "Cleanyfin chose \"${own.orEmpty()}\" because that is this TV's name in Android's settings.", isError = false)
         } else {
             val saved = store.targetDeviceName
             if (saved.isNotBlank() && names.none { it.name.equals(saved, ignoreCase = true) }) {
-                setNote(tvNameNoteText, "Jellyfin doesn't list a TV called \"$saved\" right now. If you typed it, pick a name above instead.", isError = true)
+                setNote(tvNameNoteText, "\"$saved\" is saved, but it isn't connected to Jellyfin right now. That's normal while its player app is closed. If you typed the name yourself, check it against the names above.", isError = false)
             } else if (saved.isBlank()) {
-                setNote(tvNameNoteText, "If you're unsure, start a movie here, then select Look again and pick the one marked \"playing now\".", isError = false)
+                setNote(tvNameNoteText, "Not sure which one? Start any movie on this TV, come back to this screen, and choose the name that says \"playing now\".", isError = false)
             }
             refreshUi()
         }
@@ -1680,5 +1906,10 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    private companion object {
+        val WHOLPHIN = listOf("com.github.damontecres.wholphin", "com.github.damontecres.wholphin.debug")
+        val JELLYFIN_APP = listOf("org.jellyfin.androidtv", "org.jellyfin.androidtv.debug")
     }
 }

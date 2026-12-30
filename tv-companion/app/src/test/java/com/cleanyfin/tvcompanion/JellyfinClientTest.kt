@@ -194,6 +194,16 @@ class JellyfinClientTest {
         assertNull(JellyfinClient.ownTvName(names, "GoogleTV"))
         assertNull(JellyfinClient.ownTvName(names, null))
 
+        // The status in Settings: a missing plugin is told apart from a sign-in or server problem.
+        val on = JellyfinClient.PluginStatus.ON
+        assertEquals(on, JellyfinClient.parsePluginStatus(200, "{\"mayMark\":true}"))
+        assertEquals(JellyfinClient.PluginStatus.ON_BUT_MAY_NOT_MARK, JellyfinClient.parsePluginStatus(200, "{\"mayMark\":false}"))
+        assertEquals(JellyfinClient.PluginStatus.NOT_FOUND, JellyfinClient.parsePluginStatus(404, ""))
+        assertEquals(JellyfinClient.PluginStatus.SIGN_IN_EXPIRED, JellyfinClient.parsePluginStatus(401, ""))
+        assertEquals(JellyfinClient.PluginStatus.SIGN_IN_EXPIRED, JellyfinClient.parsePluginStatus(403, "{\"refusal\":\"NotAPerson\"}"))
+        assertEquals(JellyfinClient.PluginStatus.ERROR, JellyfinClient.parsePluginStatus(502, "<html>"))
+        assertEquals(JellyfinClient.PluginStatus.ERROR, JellyfinClient.parsePluginStatus(200, "<html>"))
+
         // Build strict capture-v1 span JSON.
         val spanJson = JellyfinClient.buildSpanCaptureJson(
             ref = "cap:test123",
