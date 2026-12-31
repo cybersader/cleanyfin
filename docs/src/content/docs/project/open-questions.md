@@ -36,8 +36,8 @@ Cleanyfin ships the 9-category ordinal severity ladder (`0`–`3`, R05) so house
 - *Sources:* [legal-and-ip-landscape](/cleanyfin/research/legal/).
 
 ### S8 — Lightweight ClearPlay post-2015 patent freedom-to-operate check
-ClearPlay's foundational patents have expired, leaving narrower post-2015 patents (`US9762963`, `US10313744`, `US11750887`).
-- **Current lean:** Run a focused, low-cost freedom-to-operate review before any funded promotion, donations, or large-scale public campaign.
+*Corrected 2026-12-31:* the three patents this page used to name are not the open risk. On Google Patents, [US9762963](https://patents.google.com/patent/US9762963B2/en) and [US10313744](https://patents.google.com/patent/US10313744B2/en) are listed as expired, and [US11750887](https://patents.google.com/patent/US11750887B2/en) belongs to Black Wave Adventures LLC, not ClearPlay, and covers placing advertisements. Other ClearPlay patents are still listed as active, so this is not a clearance. Google Patents calls its status and owner entries assumptions, so the USPTO records decide.
+- **Current lean:** Run a focused, low-cost freedom-to-operate review that starts from ClearPlay's whole portfolio instead of those three, before any funded promotion, donations, or large-scale public campaign.
 - *Sources:* [legal-and-ip-landscape](/cleanyfin/research/legal/).
 
 ### S10 — Cross-border legal guidance
