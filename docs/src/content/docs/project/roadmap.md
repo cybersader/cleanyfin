@@ -79,6 +79,7 @@ Released in `v0.2.0` (with `/cleanyfin/tools` and newer refinements merged on `m
 - **Slow first check for TV live muting:** While nothing is playing, the Google TV companion looks for playback only every 5 seconds, so a marked word in the first few seconds after pressing play can be heard.
 - **Quick-Mark menu with a real remote:** Nobody has opened the Google TV Quick-Mark menu with a remote button on a screen yet; only its code paths are tested.
 - **Public database and pipeline readiness:** Remaining open items before operating a public community Hub: evaluation of local word-tightening and acoustic alignment after testing the provisional R16 boundary, public hosting with U.S. DMCA §512 agent hygiene, ClearPlay post-2015 patent freedom-to-operate check, and Jellyfin FLOSS naming check (`team@jellyfin.org`).
+- **Simplified documentation:** Write shorter, plain-language setup and daily-use guides for households alongside the deeper technical docs.
 - **Catalog and release polish:** Evaluate native Go cross-compilation in `server/Dockerfile` to speed up multi-arch releases and cut `v0.2.1` / `v0.3.0` once household dogfooding checks pass.
 
 ---
