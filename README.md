@@ -12,7 +12,7 @@ Skip the scenes your household doesn't want to see, on your own [Jellyfin](https
 
 <sub>The same movie for two people in one household. The movie file never changes.</sub>
 
-[Get started](#quick-start) | [Documentation](https://cybersader.github.io/cleanyfin/) | [What's shipped](#whats-shipped) | [Roadmap](https://cybersader.github.io/cleanyfin/project/roadmap/)
+[Get started](#quick-start) | [More screens](#more-screens) | [Documentation](https://cybersader.github.io/cleanyfin/) | [What's shipped](#whats-shipped) | [Roadmap](https://cybersader.github.io/cleanyfin/project/roadmap/)
 
 [![docs](https://github.com/cybersader/cleanyfin/actions/workflows/deploy-docs.yml/badge.svg)](https://cybersader.github.io/cleanyfin/)
 [![server CI](https://github.com/cybersader/cleanyfin/actions/workflows/server-ci.yml/badge.svg)](https://github.com/cybersader/cleanyfin/actions/workflows/server-ci.yml)
@@ -32,9 +32,13 @@ Skip the scenes your household doesn't want to see, on your own [Jellyfin](https
 
 ### 1. Mark a scene while you watch
 
-Press <kbd>Shift</kbd>+<kbd>S</kbd> when it starts and again when it ends. You can also mark from your phone, or with a remote button on Google TV.
+In Jellyfin's web player, press <kbd>Shift</kbd>+<kbd>S</kbd> when a scene starts and again when it ends.
 
 <img src="assets/demo/mark.webp" width="720" alt="Marking a scene in Jellyfin's web player: a note says the scene is being recorded, then that it was saved for review." />
+
+Watching on the TV instead? Open `/cleanyfin` on your phone to start, tag, and stop a scene without pausing the movie, or bind a spare button on your Google TV remote.
+
+<img src="assets/demo/phone-mark.webp" width="300" alt="Marking a scene from a phone while Big Buck Bunny plays: a finger taps Start scene, tags it as Violence, and taps Stop scene to save it." />
 
 ### 2. Trim it on your phone
 
@@ -44,7 +48,29 @@ Drag the ends, which snap to camera cuts. Preview the skip, then approve it and 
 
 ### 3. Everyone gets their own filters
 
-Choose what each Jellyfin account skips: violence, nudity, language and more. Their player jumps past those scenes, as in the video at the top.
+Assign **Kids**, **Teens**, **Adults (Unfiltered)**, or custom category rules to each Jellyfin account. Their player jumps past the scenes their profile filters, as in the demo at the top.
+
+<img src="assets/demo/profiles.webp" width="760" alt="Setting per-viewer filter profiles in Cleanyfin: assigning Adults (Unfiltered) and Kids to household accounts, saving, and adjusting the nine category severity levels." />
+
+## More screens
+
+### Desktop editor and tools (`/cleanyfin/tools`)
+
+When you want finer control than the phone trimmer, `/cleanyfin/tools` adds frame-by-frame stepping, local audio auditioning, subtitle profanity scanning, cross-rip calibration, `.mcf` and `.edl` import and export, and optional CC0 sharing to a Hub.
+
+<img src="assets/demo/tools.png" width="820" alt="Cleanyfin Tools desktop editor showing Big Buck Bunny with frame-stepping controls, audio auditioning, start and end timestamps, category, severity, and approve or reject buttons." />
+
+### Google TV companion (`tv-companion/`)
+
+The Android TV app lets you mark scenes with a spare remote button and checks at a glance whether Cleanyfin is on in Jellyfin and ready for that TV. Captured on a TV-sized Android emulator connected to a local test server.
+
+<img src="assets/demo/tv-settings.png" width="760" alt="Cleanyfin Google TV app settings showing green status indicators for the Jellyfin plugin and the LivingRoomTV player, plus setup guidance for automatic skipping." />
+
+### Self-hosted Hub console (`cleanyfin-api`)
+
+Sharing is optional, and anyone can run a Hub. The Go server ships with an embedded web interface for looking up release fingerprints, exporting `.mcf` or `.edl` files directly, browsing curators, and moderating signed submissions.
+
+<img src="assets/demo/hub.png" width="760" alt="Cleanyfin Hub web interface showing live segment counts, a release fingerprint lookup with three approved segments, and Export .mcf and Export .edl buttons." />
 
 ## Good to know
 
